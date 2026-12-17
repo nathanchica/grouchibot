@@ -1,7 +1,7 @@
 from collections.abc import Iterable
 from datetime import datetime
 
-from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
+from data.common.types import SnowflakeInput, UUIDInput
 from data.party.constants import PartyAccess
 from data.rotation.models import Rotation
 from data.rotation.mutation_handlers.hooks import handle_vacate_rotation_shifts_for_users
@@ -61,6 +61,7 @@ from data.rotation.types import (
     SyncRotationShiftsResult,
     VacateRotationShiftsForUsersResult,
 )
+from utils.types import UNSET, UnsetType
 
 
 async def create_rotation(

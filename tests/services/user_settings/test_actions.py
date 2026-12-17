@@ -345,3 +345,43 @@ async def test_timezone_and_availability_mutations_share_per_user_lock(
         ),
     )
     assert max_concurrent == 1
+
+
+async def test_user_settings_timezone_mutations_notify_rotation_hooks_only_when_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from services.rotation_hooks import register_rotation_hook_listeners
+
+    t0 = datetime(2026, 1, 15, 18, 0, tzinfo=UTC)
+    events: list[tuple[int, int | None]] = []
+    register_rotation_hook_listeners(on_user_updated=lambda uid, sid: events.append((uid, sid)))
+
+    get_settings_mock = AsyncMock(
+        side_effect=[
+            UserSettings(user_id=222, timezone=None),
+            UserSettings(user_id=222, timezone="UTC"),
+            UserSettings(user_id=222, timezone="UTC"),
+            UserSettings(user_id=222, timezone=None),
+        ]
+    )
+    update_mock = AsyncMock(
+        side_effect=[
+            UserSettings(user_id=222, timezone="UTC"),
+            UserSettings(user_id=222, timezone="UTC"),
+            UserSettings(user_id=222, timezone=None),
+        ]
+    )
+    monkeypatch.setattr(actions, "get_user_settings", get_settings_mock)
+    monkeypatch.setattr(actions, "update_user_settings", update_mock)
+    monkeypatch.setattr(
+        actions,
+        "get_user_availability",
+        AsyncMock(return_value=UserAvailabilitySnapshot(user_id=222)),
+    )
+
+    await actions.set_user_timezone(user=222, raw_timezone="UTC", curr_time=t0)
+    await actions.set_user_timezone(user=222, raw_timezone="UTC", curr_time=t0)
+    await actions.clear_user_timezone(user=222, curr_time=t0)
+    await actions.clear_user_timezone(user=222, curr_time=t0)
+
+    assert events == [(222, None), (222, None)]

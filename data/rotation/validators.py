@@ -6,7 +6,6 @@ from uuid import UUID
 from pydantic import AfterValidator, BeforeValidator, Field, model_validator
 from pydantic_core import PydanticCustomError
 
-from data.common.types import UNSET, UnsetType
 from data.common.validators import (
     BigInt,
     DataInputModel,
@@ -45,6 +44,7 @@ from data.rotation.constants import (
     RotationStatus,
 )
 from data.rotation.types import RotationShiftEndUpdate, RotationShiftWrite
+from utils.types import UNSET, UnsetType
 
 RotationStatusField = Annotated[RotationStatus, str_enum_validator(RotationStatus)]
 

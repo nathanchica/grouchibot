@@ -7,11 +7,11 @@ from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from data.common.types import UNSET, UnsetType
 from data.common.validators import ensure_utc_datetime
 from data.party.constants import PartyAccess, PartyCategory, PartyKind, PartyMembershipType
 from data.party.models import Party, PartyLeader, PartyMember
 from data.party.types import ExpiredPartyMembers, PartyListEntry, PartyRoleSnapshot, PartySummary
+from utils.types import UNSET, UnsetType
 
 
 def _active_member_predicate(*, curr_time: datetime) -> object:

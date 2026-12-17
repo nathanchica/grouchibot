@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError, NoResultFound
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.errors import RoleOverlapError, is_check_violation, is_unique_violation
-from data.common.types import UNSET, SnowflakeInput, UnsetType
+from data.common.types import SnowflakeInput
 from data.server_config import executors
 from data.server_config.cache import (
     delete_cached_server_config,
@@ -19,6 +19,7 @@ from data.server_config.validators import (
     UpdateServerConfigInput,
     ensure_disjoint_roles,
 )
+from utils.types import UNSET, UnsetType
 
 
 async def handle_update_server_config(

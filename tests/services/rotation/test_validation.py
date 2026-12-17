@@ -6,7 +6,6 @@ import discord
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from data.common.types import UNSET
 from data.party.constants import (
     PARTY_ALIAS_MAX_LENGTH,
     PARTY_DESCRIPTION_MAX_LENGTH,
@@ -55,6 +54,7 @@ from tests.services.rotation.helpers import (
     make_text_channel,
     make_thread_channel,
 )
+from utils.types import UNSET
 
 
 def test_rotation_metadata_validators() -> None:

@@ -4,7 +4,6 @@ from typing import Annotated
 from pydantic import Field, model_validator
 
 from data.common.errors import RoleOverlapError
-from data.common.types import UNSET, UnsetType
 from data.common.validators import (
     DataInputModel,
     NormalizedEmoji,
@@ -19,6 +18,7 @@ from data.server_config.constants import (
     EmbedColor,
 )
 from utils.emoji import emoji_comparison_key
+from utils.types import UNSET, UnsetType
 
 
 def ensure_disjoint_roles(

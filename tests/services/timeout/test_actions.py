@@ -329,3 +329,31 @@ async def test_list_server_timeouts():
         assert await list_server_timeouts(ctx=ctx, extra="   ") == expected
 
     mock_list.assert_awaited_once_with(server_id=111, curr_time=NOW)
+
+
+async def test_timeout_mutations_notify_rotation_hooks_with_server_scope() -> None:
+    from services.rotation_hooks import register_rotation_hook_listeners
+
+    events: list[tuple[int, int | None]] = []
+    register_rotation_hook_listeners(on_user_updated=lambda uid, sid: events.append((uid, sid)))
+
+    ctx = GuildContext(guild_id=111, curr_time=NOW)
+    saved = make_user_timeout(
+        server_id=111,
+        user_id=TARGET_ID,
+        moderator_id=ADMIN_ID,
+        expires_at=NOW + timedelta(minutes=15),
+    )
+
+    with pytest.raises(TimeoutServiceError):
+        await apply_user_timeout(ctx=ctx, moderator=ADMIN_ID, target=TARGET_ID, raw_duration="10s")
+    assert events == []
+
+    with patch("services.timeout.actions.update_user_timeout", new=AsyncMock(return_value=saved)):
+        await apply_user_timeout(ctx=ctx, moderator=ADMIN_ID, target=TARGET_ID, raw_duration="15m")
+
+    with patch("services.timeout.actions.delete_user_timeout", new=AsyncMock(side_effect=[saved, None])):
+        await cancel_timeout_for_user(ctx=ctx, moderator=ADMIN_ID, target=TARGET_ID)
+        await cancel_timeout_for_user(ctx=ctx, moderator=ADMIN_ID, target=TARGET_ID)
+
+    assert events == [(TARGET_ID, 111), (TARGET_ID, 111)]

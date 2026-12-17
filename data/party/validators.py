@@ -7,7 +7,6 @@ from typing import Annotated
 from pydantic import BeforeValidator, Field, TypeAdapter, model_validator
 from pydantic_core import PydanticCustomError
 
-from data.common.types import UNSET, UnsetType
 from data.common.validators import (
     BigInt,
     DataInputModel,
@@ -41,6 +40,7 @@ from data.party.types import (
     PermanentMembership,
     TemporaryMembership,
 )
+from utils.types import UNSET, UnsetType
 
 _PARTY_ALIAS_RE = re.compile(PARTY_ALIAS_PATTERN)
 

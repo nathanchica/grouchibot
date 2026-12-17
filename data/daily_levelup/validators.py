@@ -2,7 +2,6 @@ from typing import Annotated
 
 from pydantic import Field
 
-from data.common.types import UNSET, UnsetType
 from data.common.validators import (
     DataInputModel,
     SnowflakeId,
@@ -15,6 +14,7 @@ from data.daily_levelup.constants import (
     DAILY_LEVELUP_MAX_ALLOWED_ROLES,
     DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
 )
+from utils.types import UNSET, UnsetType
 
 
 def _coerce_daily_levelup_message(value: object) -> str | None:

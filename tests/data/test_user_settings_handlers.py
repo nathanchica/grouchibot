@@ -13,7 +13,6 @@ from data.availability.cache import (
     get_cached_user_availability,
     peek_cached_user_availability,
 )
-from data.common.types import UNSET
 from data.user_settings import cache as user_settings_cache
 from data.user_settings import executors
 from data.user_settings.cache import clear_user_settings_cache, peek_cached_user_settings
@@ -21,6 +20,7 @@ from data.user_settings.constants import USER_TIMEZONE_MAX_LENGTH
 from data.user_settings.models import UserSettings
 from data.user_settings.mutations import delete_user_settings, update_user_settings
 from data.user_settings.queries import get_user_settings
+from utils.types import UNSET
 
 
 @pytest.fixture(autouse=True)

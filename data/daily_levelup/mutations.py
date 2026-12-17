@@ -1,12 +1,13 @@
 from collections.abc import Iterable
 from datetime import datetime
 
-from data.common.types import UNSET, SnowflakeInput, UnsetType
+from data.common.types import SnowflakeInput
 from data.daily_levelup.models import ServerDailyLevelupConfig
 from data.daily_levelup.mutation_handlers import (
     handle_delete_daily_levelup_config,
     handle_update_daily_levelup_config,
 )
+from utils.types import UNSET, UnsetType
 
 
 async def update_daily_levelup_config(

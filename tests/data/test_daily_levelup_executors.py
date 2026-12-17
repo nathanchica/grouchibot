@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock, MagicMock
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.common.types import UNSET
 from data.daily_levelup.executors import (
     delete_daily_levelup_config_row,
     select_active_daily_levelup_configs,
@@ -13,6 +12,7 @@ from data.daily_levelup.executors import (
     upsert_daily_levelup_config_row,
 )
 from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevelupRole
+from utils.types import UNSET
 
 
 def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:

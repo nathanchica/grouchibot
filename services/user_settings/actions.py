@@ -11,6 +11,7 @@ from services.availability.types import DEFAULT_AVAILABILITY_LOCKS
 from services.common import resolve_action_now, resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.metrics import record_user_scoped_metric
+from services.rotation_hooks import notify_rotation_user_updated
 from services.user_settings.errors import UserSettingsError
 from services.user_settings.types import (
     TimezoneClearImpact,
@@ -124,6 +125,7 @@ async def set_user_timezone(
             user=user,
             ctx=ctx,
         )
+        notify_rotation_user_updated(user_id=user_id)
     return UpdateTimezoneResult(
         settings=saved,
         previous_timezone=previous_timezone,
@@ -183,6 +185,7 @@ async def clear_user_timezone(
             user=user,
             ctx=ctx,
         )
+    notify_rotation_user_updated(user_id=user_id)
     return UpdateTimezoneResult(
         settings=saved,
         previous_timezone=previous_timezone,

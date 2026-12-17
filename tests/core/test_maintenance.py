@@ -224,3 +224,46 @@ async def test_run_daily_maintenance_loop_stops_when_closed_before_start_or_afte
     mock_sweep.assert_awaited_once()
     mock_prune.assert_called_once()
     mock_sleep.assert_awaited_once()
+
+
+async def test_run_daily_maintenance_peeks_before_pruning_and_notifies_expired_timeouts():
+    from services.rotation_hooks import register_rotation_hook_listeners
+
+    call_order: list[str] = []
+    notified: list[tuple[int, int | None]] = []
+
+    def _on_user_updated(user_id: int, server_id: int | None) -> None:
+        call_order.append(f"notify:{server_id}:{user_id}")
+        notified.append((user_id, server_id))
+
+    def _peek(*, curr_time: datetime) -> list[tuple[int, int]]:
+        assert curr_time == CURR_TIME
+        call_order.append("peek")
+        return [(111, 222), (333, 444)]
+
+    def _prune(*, curr_time: datetime) -> int:
+        assert curr_time == CURR_TIME
+        call_order.append("prune")
+        return 2
+
+    register_rotation_hook_listeners(on_user_updated=_on_user_updated)
+
+    with (
+        patch("core.maintenance.sweep_expired_special_availability", new=AsyncMock()),
+        patch("core.maintenance.peek_cached_expired_user_timeouts", side_effect=_peek),
+        patch("core.maintenance.prune_cached_expired_user_timeouts", side_effect=_prune),
+    ):
+        await run_daily_maintenance(curr_time=CURR_TIME, connect_db=False)
+
+    assert call_order == ["peek", "prune", "notify:111:222", "notify:333:444"]
+    assert notified == [(222, 111), (444, 333)]
+
+    # No expired timeouts -> no notifications.
+    notified.clear()
+    with (
+        patch("core.maintenance.sweep_expired_special_availability", new=AsyncMock()),
+        patch("core.maintenance.peek_cached_expired_user_timeouts", return_value=[]),
+        patch("core.maintenance.prune_cached_expired_user_timeouts", return_value=0),
+    ):
+        await run_daily_maintenance(curr_time=CURR_TIME, connect_db=False)
+    assert notified == []

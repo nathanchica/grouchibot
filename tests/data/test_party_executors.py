@@ -7,7 +7,6 @@ import pytest
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.common.types import UNSET
 from data.party.constants import PartyAccess, PartyCategory, PartyKind, PartyMembershipType
 from data.party.executors import (
     count_parties,
@@ -36,6 +35,7 @@ from data.party.executors import (
 )
 from data.party.models import Party, PartyLeader, PartyMember
 from data.party.types import ExpiredPartyMembers, PartyListEntry, PartyRoleSnapshot, PartySummary
+from utils.types import UNSET
 
 
 def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:

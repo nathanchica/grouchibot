@@ -521,3 +521,66 @@ async def test_vacate_rotation_shifts_for_users_missing_noop_and_batch(
             user_ids=(),
             curr_time=now,
         )
+
+
+async def test_peek_cached_expired_user_timeouts_authoritative_fallback_and_non_mutating(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_client: _StatefulFakeSession,
+) -> None:
+    del fake_client
+    from data.timeout import cache as timeout_cache
+    from data.timeout import executors as timeout_executors
+    from data.timeout.models import UserTimeout
+
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+    est = timezone(timedelta(hours=-5))
+    now_est = now.astimezone(est)
+
+    def _timeout(server_id: int, user_id: int, expires_at: datetime) -> UserTimeout:
+        return UserTimeout(
+            server_id=server_id,
+            user_id=user_id,
+            moderator_id=999,
+            created_at=now - timedelta(hours=2),
+            expires_at=expires_at,
+        )
+
+    # Fallback mode: populate via get_cached_user_timeout + put_cached_user_timeout.
+    monkeypatch.setattr(
+        timeout_executors,
+        "select_server_timeouts",
+        AsyncMock(return_value=[]),
+    )
+    await timeout_cache.get_cached_user_timeout(server_id=200, user_id=1, curr_time=now - timedelta(hours=1))
+    await timeout_cache.get_cached_user_timeout(server_id=100, user_id=1, curr_time=now - timedelta(hours=1))
+    assert timeout_cache.put_cached_user_timeout(timeout=_timeout(200, 30, now - timedelta(minutes=1))) is True
+    assert timeout_cache.put_cached_user_timeout(timeout=_timeout(100, 20, now)) is True  # boundary == curr_time
+    assert timeout_cache.put_cached_user_timeout(timeout=_timeout(100, 10, now - timedelta(seconds=1))) is True
+    assert timeout_cache.put_cached_user_timeout(timeout=_timeout(100, 40, now + timedelta(seconds=1))) is True
+
+    # Non-UTC curr_time normalizes to UTC and returns sorted (server_id, user_id) pairs.
+    expected = [(100, 10), (100, 20), (200, 30)]
+    assert timeout_cache.peek_cached_expired_user_timeouts(curr_time=now_est) == expected
+    # Calling twice is non-mutating and subsequent prune still removes all 3.
+    assert timeout_cache.peek_cached_expired_user_timeouts(curr_time=now) == expected
+    assert timeout_cache.peek_cached_expired_user_timeouts(curr_time=now, scope=(True, 99999)) == []
+    assert timeout_cache.prune_cached_expired_user_timeouts(curr_time=now) == 3
+    assert timeout_cache.peek_cached_expired_user_timeouts(curr_time=now) == []
+
+    # Authoritative mode: load_user_timeout_cache then advance curr_time past some expirations.
+    t_load = now - timedelta(minutes=10)
+    monkeypatch.setattr(
+        timeout_executors,
+        "select_all_active_user_timeouts",
+        AsyncMock(
+            return_value=[
+                _timeout(300, 50, now),
+                _timeout(150, 25, now - timedelta(minutes=1)),
+                _timeout(150, 75, now + timedelta(minutes=5)),
+            ]
+        ),
+    )
+    assert await timeout_cache.load_user_timeout_cache(curr_time=t_load) == 3
+    assert timeout_cache.peek_cached_expired_user_timeouts(curr_time=now) == [(150, 25), (300, 50)]
+    assert timeout_cache.prune_cached_expired_user_timeouts(curr_time=now) == 2
+    assert timeout_cache.peek_cached_expired_user_timeouts(curr_time=now) == []

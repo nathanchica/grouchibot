@@ -564,3 +564,33 @@ async def test_authoritative_cache_run_mutation_invokes_on_ambiguous_error(
         )
     assert ambiguous_scopes == [(True, 1)]
     assert cache.peek(1) == (False, None)
+
+
+async def test_authoritative_cache_peek_active_entries_non_mutating(
+    scoped_client: list[tuple[bool, int]],
+):
+    cache: AuthoritativeCache[int, _Entry] = AuthoritativeCache(
+        default_factory=lambda _key: _Entry(version=0),
+    )
+    # Fallback mode returns only active-scope entries without clearing _inflight.
+    cache.set(1, value=_Entry(version=1, items=(10,)))
+    sentinel = object()
+    cache._inflight[99] = sentinel
+    assert cache.peek_active_entries() == [(1, _Entry(version=1, items=(10,)))]
+    assert cache._inflight.get(99) is sentinel
+    assert cache.peek_active_entries(scope=(True, 999)) == []
+
+    # Authoritative mode returns stored entries for active scope and [] on scope mismatch.
+    assert (
+        await cache.load_all(
+            loader=AsyncMock(return_value={2: _Entry(version=2), 3: _Entry(version=3)}),
+        )
+        is True
+    )
+    assert sorted(cache.peek_active_entries(), key=lambda pair: pair[0]) == [
+        (2, _Entry(version=2)),
+        (3, _Entry(version=3)),
+    ]
+    assert cache.peek_active_entries(scope=(True, 999)) == []
+    scoped_client[0] = (True, 2)
+    assert cache.peek_active_entries() == []

@@ -1,8 +1,9 @@
 from datetime import datetime
 
-from data.common.types import UNSET, SnowflakeInput, UnsetType
+from data.common.types import SnowflakeInput
 from data.user_settings.models import UserSettings
 from data.user_settings.mutation_handlers import handle_delete_user_settings, handle_update_user_settings
+from utils.types import UNSET, UnsetType
 
 
 async def update_user_settings(

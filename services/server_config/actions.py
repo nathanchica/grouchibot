@@ -7,6 +7,7 @@ import discord
 
 from data.common.errors import RoleOverlapError
 from data.party.queries import get_party_role_ids
+from data.server_config.cache import peek_cached_server_config
 from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from data.server_config.models import ServerConfig
 from data.server_config.mutations import update_server_config
@@ -25,6 +26,7 @@ from services.errors import (
     RestrictionVerificationError,
     is_database_error,
 )
+from services.rotation_hooks import notify_rotation_server_config_updated
 from services.server_config.common import (
     build_updated_fame_emojis,
     ensure_not_blocking_self,
@@ -75,6 +77,19 @@ async def _raise_overlap_from_latest_config(
         role_ids=overlap or proposed_role_ids,
         overlap_target=overlap_target,
     ) from err
+
+
+def _notify_if_blocked_roles_changed(
+    *,
+    server_id: int,
+    previous_config: ServerConfig | None,
+    saved_config: ServerConfig,
+) -> None:
+    """Notifies rotation listeners when blocked roles changed or the prior cache state was cold."""
+    if previous_config is None or frozenset(saved_config.blocked_role_ids) != frozenset(
+        previous_config.blocked_role_ids
+    ):
+        notify_rotation_server_config_updated(server_id=server_id)
 
 
 async def update_embed_color(
@@ -147,8 +162,9 @@ async def update_blocked_roles(
         if party_role_ids:
             raise ServerConfigError.blocked_party_role(role_ids=party_role_ids)
 
+    previous_config = peek_cached_server_config(server_id=ctx.guild_id)
     try:
-        return await update_server_config(
+        saved = await update_server_config(
             server_id=ctx.guild_id,
             curr_time=resolve_now(curr_time=ctx.curr_time),
             blocked_role_ids=role_ids,
@@ -160,6 +176,13 @@ async def update_blocked_roles(
             overlap_target="blocked",
             err=err,
         )
+    # Notify when the blocked role set actually changed or when the cache was cold before saving.
+    _notify_if_blocked_roles_changed(
+        server_id=ctx.guild_id,
+        previous_config=previous_config,
+        saved_config=saved,
+    )
+    return saved
 
 
 async def update_party_divider_role(
@@ -223,7 +246,8 @@ async def reset_server_config(
 ) -> ServerConfig:
     """Validates non-self-lockout and resets all server configuration settings to defaults."""
     ensure_not_self_lockout(user=actor, proposed_role_ids=[])
-    return await update_server_config(
+    previous_config = peek_cached_server_config(server_id=ctx.guild_id)
+    saved = await update_server_config(
         server_id=ctx.guild_id,
         curr_time=resolve_now(curr_time=ctx.curr_time),
         embed_color=DEFAULT_EMBED_COLOR,
@@ -233,6 +257,12 @@ async def reset_server_config(
         fame_emoji_id=None,
         defame_emoji_id=None,
     )
+    _notify_if_blocked_roles_changed(
+        server_id=ctx.guild_id,
+        previous_config=previous_config,
+        saved_config=saved,
+    )
+    return saved
 
 
 async def process_emoji_picker_reaction(

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -7,7 +7,6 @@ import pytest
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.common.types import UNSET
 from data.party.constants import PartyAccess, PartyCategory, PartyKind, PartyMembershipType
 from data.party.models import Party, PartyLeader, PartyMember
 from data.rotation.constants import RotationCheckinStatus, RotationFillStatus, RotationStatus
@@ -40,6 +39,7 @@ from data.rotation.executors.rotations import (
 )
 from data.rotation.models import Rotation, RotationTeam
 from data.rotation.types import CachedChannelBinding, RotationListEntry, RotationSummary, RotationTeamSummary
+from utils.types import UNSET
 
 
 def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:
@@ -597,3 +597,15 @@ async def test_rotation_write_and_cleanup_executors():
     batch_sql, batch_params = _compile_pg(session.execute.await_args.args[0])
     assert "rotation_shifts.user_id IN" in batch_sql
     assert batch_params["user_id_1"] == [333, 444]
+
+    # vacate_rotation_shifts_for_users: normalizes non-UTC aware curr_time to UTC in SQL predicates
+    session.execute.reset_mock()
+    session.execute.return_value = empty_batch_res
+    t0_est = t0.astimezone(timezone(timedelta(hours=-5)))
+    assert (
+        await vacate_rotation_shifts_for_users(session=session, rotation_id=rid, user_ids=(333,), curr_time=t0_est)
+        == []
+    )
+    norm_sql, norm_params = _compile_pg(session.execute.await_args.args[0])
+    assert "rotation_shifts.end_utc >" in norm_sql
+    assert norm_params["end_utc_1"] == t0

@@ -4,7 +4,6 @@ from uuid import UUID
 from sqlalchemy import delete, exists, func, literal, literal_column, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.common.types import UNSET, UnsetType
 from data.common.validators import ensure_utc_datetime
 from data.party.constants import PartyAccess, PartyKind, PartyMembershipType
 from data.party.models import Party, PartyMember
@@ -30,6 +29,7 @@ from data.rotation.types import (
     RotationSummary,
     RotationTeamSummary,
 )
+from utils.types import UNSET, UnsetType
 
 
 async def select_rotation(

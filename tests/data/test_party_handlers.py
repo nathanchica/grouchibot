@@ -16,7 +16,6 @@ from data.common.errors import (
     PartyChannelAlreadyAssignedError,
     PartyLeaderCapacityError,
 )
-from data.common.types import UNSET
 from data.party import executors
 from data.party.constants import (
     PARTY_MAX_LEADERS,
@@ -56,6 +55,7 @@ from data.party.types import (
     PermanentMembership,
     TemporaryMembership,
 )
+from utils.types import UNSET
 
 
 class _StatefulFakeSession:

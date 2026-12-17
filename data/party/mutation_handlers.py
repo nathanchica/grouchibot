@@ -16,7 +16,7 @@ from data.common.errors import (
     is_unique_violation,
 )
 from data.common.retry import run_transaction
-from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
+from data.common.types import SnowflakeInput, UUIDInput
 from data.common.validators import ensure_utc_datetime
 from data.party import executors
 from data.party.constants import (
@@ -57,6 +57,7 @@ from data.rotation.cache import (
     run_rotation_channel_mutation,
     sync_cached_party_channel_binding,
 )
+from utils.types import UNSET, UnsetType
 
 
 def _translate_party_unique_error(

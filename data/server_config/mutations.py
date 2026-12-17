@@ -1,10 +1,11 @@
 from collections.abc import Iterable
 from datetime import datetime
 
-from data.common.types import UNSET, SnowflakeInput, UnsetType
+from data.common.types import SnowflakeInput
 from data.server_config.constants import EmbedColor
 from data.server_config.models import ServerConfig
 from data.server_config.mutation_handlers import handle_delete_server_config, handle_update_server_config
+from utils.types import UNSET, UnsetType
 
 
 async def update_server_config(

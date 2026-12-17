@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, MagicMock
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.common.types import UNSET
 from data.user_settings.executors import (
     delete_user_settings_row,
     lock_user_settings_for_update,
@@ -14,6 +13,7 @@ from data.user_settings.executors import (
     upsert_user_settings_row,
 )
 from data.user_settings.models import UserSettings
+from utils.types import UNSET
 
 
 def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:

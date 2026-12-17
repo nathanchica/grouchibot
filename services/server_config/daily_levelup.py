@@ -5,7 +5,6 @@ from typing import Final
 
 import discord
 
-from data.common.types import UNSET, UnsetType
 from data.common.validators import normalize_multiline
 from data.daily_levelup.constants import (
     DAILY_LEVELUP_MAX_ALLOWED_ROLES,
@@ -25,6 +24,7 @@ from services.server_config.common import normalize_role_ids
 from services.server_config.errors import ServerConfigError
 from utils.discord import resolve_guild_channel, validate_guild_channel_selection
 from utils.perms import get_missing_channel_permissions
+from utils.types import UNSET, UnsetType
 
 ALLOWED_DAILY_LEVELUP_CHANNEL_TYPES: Final[tuple[discord.ChannelType, ...]] = (
     discord.ChannelType.text,

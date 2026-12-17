@@ -18,12 +18,12 @@ from data.common.errors import (
     is_unique_violation,
 )
 from data.common.retry import run_transaction
-from data.common.types import UNSET, UnsetType
 from data.rotation.cache import run_rotation_channel_mutation
 from data.rotation.constants import RotationStatus
 from data.rotation.executors import common as common_executors
 from data.rotation.executors import rotations as rotation_executors
 from data.rotation.models import Rotation, RotationSlot, RotationTeam
+from utils.types import UNSET, UnsetType
 
 
 @dataclass(frozen=True, slots=True)

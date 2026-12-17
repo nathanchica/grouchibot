@@ -548,3 +548,85 @@ async def test_process_emoji_picker_reaction_retry_save_error_and_saved():
         fame_emoji_id="555001",
         defame_emoji_id="👎",
     )
+
+
+async def test_blocked_roles_and_reset_notify_rotation_hooks_only_when_blocked_roles_change_or_cold() -> None:
+    from services.rotation_hooks import register_rotation_hook_listeners
+
+    events: list[int] = []
+    register_rotation_hook_listeners(on_server_config_updated=lambda sid: events.append(sid))
+
+    ctx = GuildContext(guild_id=111, curr_time=NOW)
+    mod_actor = _make_member(moderate_members=True)
+    saved_777 = make_server_config(server_id=111, blocked_role_ids=[777])
+    saved_reordered = make_server_config(server_id=111, blocked_role_ids=[888, 777])
+    saved_empty = make_server_config(server_id=111, blocked_role_ids=[])
+
+    # Cold cache: update_blocked_roles notifies, and reset_server_config notifies.
+    with (
+        patch("services.server_config.actions.peek_cached_server_config", return_value=None),
+        patch("services.server_config.actions.get_server_config", new=AsyncMock(return_value=saved_empty)),
+        patch("services.server_config.actions.get_party_role_ids", new=AsyncMock(return_value=[])),
+        patch("services.server_config.actions.update_server_config", new=AsyncMock(return_value=saved_777)),
+    ):
+        await update_blocked_roles(ctx=ctx, actor=mod_actor, proposed_role_ids=[777])
+    assert events == [111]
+
+    with (
+        patch("services.server_config.actions.peek_cached_server_config", return_value=None),
+        patch("services.server_config.actions.update_server_config", new=AsyncMock(return_value=saved_empty)),
+    ):
+        await reset_server_config(ctx=ctx, actor=mod_actor)
+    assert events == [111, 111]
+
+    # Warm cache: same blocked role set (even reordered) skips; changed set notifies.
+    with (
+        patch(
+            "services.server_config.actions.peek_cached_server_config",
+            return_value=make_server_config(server_id=111, blocked_role_ids=[777, 888]),
+        ),
+        patch("services.server_config.actions.get_server_config", new=AsyncMock(return_value=saved_empty)),
+        patch("services.server_config.actions.get_party_role_ids", new=AsyncMock(return_value=[])),
+        patch("services.server_config.actions.update_server_config", new=AsyncMock(return_value=saved_reordered)),
+    ):
+        await update_blocked_roles(ctx=ctx, actor=mod_actor, proposed_role_ids=[888, 777])
+    assert events == [111, 111]
+
+    with (
+        patch(
+            "services.server_config.actions.peek_cached_server_config",
+            return_value=make_server_config(server_id=111, blocked_role_ids=[777]),
+        ),
+        patch("services.server_config.actions.get_server_config", new=AsyncMock(return_value=saved_empty)),
+        patch("services.server_config.actions.get_party_role_ids", new=AsyncMock(return_value=[])),
+        patch("services.server_config.actions.update_server_config", new=AsyncMock(return_value=saved_reordered)),
+    ):
+        await update_blocked_roles(ctx=ctx, actor=mod_actor, proposed_role_ids=[888, 777])
+    assert events == [111, 111, 111]
+
+    # Validation error skips notification.
+    with (
+        patch(
+            "services.server_config.actions.get_server_config",
+            new=AsyncMock(return_value=make_server_config(server_id=111, admin_role_ids=[777])),
+        ),
+        patch("services.server_config.actions.update_server_config", new=AsyncMock()),
+        pytest.raises(ServerConfigError),
+    ):
+        await update_blocked_roles(ctx=ctx, actor=mod_actor, proposed_role_ids=[777])
+    assert events == [111, 111, 111]
+
+    # Warm cache reset: empty blocked_role_ids skips; non-empty notifies.
+    with (
+        patch("services.server_config.actions.peek_cached_server_config", return_value=saved_empty),
+        patch("services.server_config.actions.update_server_config", new=AsyncMock(return_value=saved_empty)),
+    ):
+        await reset_server_config(ctx=ctx, actor=mod_actor)
+    assert events == [111, 111, 111]
+
+    with (
+        patch("services.server_config.actions.peek_cached_server_config", return_value=saved_777),
+        patch("services.server_config.actions.update_server_config", new=AsyncMock(return_value=saved_empty)),
+    ):
+        await reset_server_config(ctx=ctx, actor=mod_actor)
+    assert events == [111, 111, 111, 111]

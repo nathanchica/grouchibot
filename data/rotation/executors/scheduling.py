@@ -6,7 +6,6 @@ from uuid import UUID, uuid4
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.common.types import UNSET, UnsetType
 from data.common.validators import ensure_utc_datetime
 from data.party.models import Party
 from data.rotation.constants import (
@@ -27,6 +26,7 @@ from data.rotation.types import (
     RotationShiftWrite,
     RunningRotationRef,
 )
+from utils.types import UNSET, UnsetType
 
 
 async def select_rotation_shifts_in_window(
