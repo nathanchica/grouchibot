@@ -330,6 +330,7 @@ async def recompute_running_rotation_locked(
     now_utc: datetime,
     recompute_start_utc: datetime | None = None,
     extend_horizon_end_utc: datetime | None = None,
+    eligibility: ServerEligibilityState | None = None,
 ) -> RecomputeRotationScheduleResult | None:
     """Recomputes unlocked future blocks for a running rotation while `ctx.locks` is already held."""
     resolved_now = ensure_utc_datetime(now_utc)
@@ -402,6 +403,7 @@ async def recompute_running_rotation_locked(
             deleted_count=0,
             updated_count=0,
             inserted_count=0,
+            horizon_extended=True,
         )
 
     # Phase 2: Filter eligible roster members in memory and batch-load availability/character/rank snapshots.
@@ -412,6 +414,7 @@ async def recompute_running_rotation_locked(
         probe_end_utc=target_horizon + SHIFT_STEP,
         opt_outs=snapshot.opt_outs,
         now_utc=resolved_now,
+        eligibility=eligibility,
     )
 
     # Phase 3: Run the pure deterministic solver over [target_recompute_start, target_horizon).
@@ -466,6 +469,7 @@ async def recompute_running_rotation_locked(
         deleted_count=sync_result.deleted_count,
         updated_count=sync_result.updated_count,
         inserted_count=len(sync_result.inserted_shifts),
+        horizon_extended=horizon_extended,
     )
 
 

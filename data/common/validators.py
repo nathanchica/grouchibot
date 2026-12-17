@@ -1,3 +1,4 @@
+import math
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, date, datetime, timedelta
@@ -31,6 +32,13 @@ def validate_positive_snowflake(*, value: int, field_name: str) -> None:
     """Checks that a Discord snowflake ID is a whole number greater than zero."""
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(f"{field_name} must be a positive integer")
+
+
+def validate_positive_float(*, value: float, name: str) -> float:
+    """Checks that `value` is a finite positive number (rejecting booleans) and returns it as `float`."""
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a positive finite number")
+    return float(value)
 
 
 class DataInputModel(BaseModel):

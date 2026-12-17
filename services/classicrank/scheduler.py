@@ -1,7 +1,6 @@
 import asyncio
 import inspect
 import logging
-import math
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -20,6 +19,7 @@ from data.classicrank.queries import (
 )
 from data.classicrank.validators import normalize_classicrank_world
 from data.client import is_client_initialized
+from data.common.validators import validate_positive_float
 from data.daily_levelup.models import ServerDailyLevelupConfig
 from data.daily_levelup.queries import get_active_daily_levelup_configs
 from data.user_characters.models import UserCharacter
@@ -113,12 +113,6 @@ async def _sleep_with(*, delay: float, sleep_fn: Callable[[float], Awaitable[Non
         await sleep_fn(delay)
 
 
-def _validate_positive_float(*, value: float, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
-        raise ValueError(f"{name} must be a positive finite number")
-    return float(value)
-
-
 def _validate_grace_window(*, grace_window: timedelta) -> timedelta:
     if not isinstance(grace_window, timedelta) or grace_window <= timedelta(0):
         raise ValueError("grace_window must be a positive timedelta")
@@ -163,7 +157,7 @@ def compute_daily_levelup_sleep_seconds(
     grace_window: timedelta = DAILY_LEVELUP_GRACE_WINDOW,
 ) -> float:
     """Computes sleep duration until either the next grace-window retry or next UTC 00:00:01."""
-    validated_backoff = _validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
+    validated_backoff = validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
     validated_window = _validate_grace_window(grace_window=grace_window)
     started_utc = resolve_now(curr_time=started_at)
     finished_utc = resolve_now(curr_time=finished_at)
@@ -448,7 +442,7 @@ async def run_daily_levelup_pass(
 ) -> DailyLevelupPassResult:
     """Runs one grace-window daily history capture and pending per-server announcement delivery pass."""
     validated_window = _validate_grace_window(grace_window=grace_window)
-    validated_backoff = _validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
+    validated_backoff = validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
     normalized_world = normalize_classicrank_world(world=world)
 
     utc_time = resolve_now(curr_time=curr_time) if curr_time is not None else _resolve_loop_now(now_fn=now_fn)
@@ -662,7 +656,7 @@ async def run_daily_levelup_loop(
 ) -> None:
     """Runs daily ClassicRank history capture and level-up posts at 00:00 UTC with startup grace catch-up."""
     validated_window = _validate_grace_window(grace_window=grace_window)
-    validated_backoff = _validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
+    validated_backoff = validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
     normalized_world = normalize_classicrank_world(world=world)
     last_completed_capture_day: date | None = None
     unrecorded_sent_posts: tuple[UnrecordedDailyLevelupPost, ...] = ()

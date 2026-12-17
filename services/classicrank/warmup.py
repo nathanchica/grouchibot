@@ -14,14 +14,14 @@ logger = logging.getLogger(__name__)
 _warmup_tasks: set[asyncio.Task[None]] = set()
 
 
-async def _run_classicrank_warmup(
+async def warmup_classicrank_characters(
     *,
-    character_names: tuple[str, ...],
-    world: str,
-    curr_time: datetime | None,
-    log_context: str | None,
+    character_names: Sequence[str],
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+    curr_time: datetime | None = None,
+    log_context: str | None = None,
 ) -> None:
-    """Best-effort refreshes ClassicRank snapshots in the background, suppressing expected failures."""
+    """Best-effort refreshes ClassicRank snapshots, suppressing expected lookup and auth errors."""
     context_suffix = f" ({log_context})" if log_context else ""
     try:
         await lookup_classicrank_characters(
@@ -75,7 +75,7 @@ def schedule_classicrank_warmup(
         return None
 
     task = loop.create_task(
-        _run_classicrank_warmup(
+        warmup_classicrank_characters(
             character_names=tuple(cleaned_names),
             world=world,
             curr_time=curr_time,

@@ -1140,3 +1140,65 @@ def test_resolve_rotation_effective_horizon_end_and_member_restriction_fallback(
         )
         == "restricted"
     )
+
+
+async def test_recompute_result_has_changes_and_preloaded_eligibility(monkeypatch: pytest.MonkeyPatch) -> None:
+    rot = make_rotation(id=uuid4(), server_id=GUILD_ID, channel_id=CHANNEL_ID_1, status=RotationStatus.RUNNING)
+    noop = RecomputeRotationScheduleResult(
+        rotation=rot,
+        horizon_end_utc=NOW + timedelta(hours=24),
+        deleted_count=0,
+        updated_count=0,
+        inserted_count=0,
+    )
+    assert noop.horizon_extended is False
+    assert noop.has_changes is False
+
+    horizon_only = RecomputeRotationScheduleResult(
+        rotation=rot,
+        horizon_end_utc=NOW + timedelta(hours=24),
+        deleted_count=0,
+        updated_count=0,
+        inserted_count=0,
+        horizon_extended=True,
+    )
+    assert horizon_only.has_changes is True
+
+    team = make_rotation_team(rotation_id=rot.id, name="Team 1", sort_order=1)
+    slot = RotationSlot(id=uuid4(), rotation_id=rot.id, team_id=team.id, name="Top", sort_order=1)
+    team.slots = [slot]
+    rot.teams = [team]
+    rot.horizon_end_utc = NOW + timedelta(hours=24)
+
+    preloaded = rotation_scheduling.ServerEligibilityState(
+        guild=None,
+        is_guild_chunked=False,
+        active_timeouts={},
+        blocked_role_ids=frozenset(),
+    )
+    load_candidates_mock = AsyncMock(return_value=())
+    monkeypatch.setattr(rotation_scheduling, "load_engine_candidates", load_candidates_mock)
+    monkeypatch.setattr(
+        rotation_scheduling,
+        "get_rotation_scheduling_snapshot",
+        AsyncMock(
+            return_value=RotationSchedulingSnapshot(
+                rotation=rot,
+                rotation_shifts=(),
+                other_running_server_shifts=(),
+                opt_outs=(),
+            )
+        ),
+    )
+
+    ctx = RotationActionContext(guild_id=GUILD_ID, bot=MagicMock())
+    res = await recompute_running_rotation_locked(
+        ctx=ctx,
+        rotation_id=rot.id,
+        now_utc=NOW,
+        eligibility=preloaded,
+    )
+
+    assert res is not None
+    assert res.has_changes is False
+    assert load_candidates_mock.await_args.kwargs["eligibility"] is preloaded
