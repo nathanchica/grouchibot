@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict
 
 from data.classicrank.types import ClassicRankCharacter
-from data.common.validators import validate_positive_snowflake
+from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.party.constants import PartyAccess
 from data.party.models import PartyMember
 from data.party.validators import (
@@ -571,3 +571,101 @@ class AutoStopRotationOutcome:
     rotation_id: UUID
     alias: str | None = None
     channel_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OverlapConflictContext:
+    """Structured details of an existing shift that blocks a manual slot override."""
+
+    conflict_alias: str
+    conflict_team_name: str
+    conflict_slot_name: str
+    conflict_start_utc: datetime
+    conflict_end_utc: datetime
+    is_same_rotation: bool
+
+    def __post_init__(self) -> None:
+        start_utc = ensure_utc_datetime(self.conflict_start_utc)
+        end_utc = ensure_utc_datetime(self.conflict_end_utc)
+        if end_utc <= start_utc:
+            raise ValueError("conflict_end_utc must be after conflict_start_utc")
+        # Frozen dataclasses block normal assignment, so write normalized UTC timestamps via object.__setattr__.
+        object.__setattr__(self, "conflict_start_utc", start_utc)
+        object.__setattr__(self, "conflict_end_utc", end_utc)
+
+
+@dataclass(frozen=True, slots=True)
+class DisplacedShiftSummary:
+    """Summary of an upcoming or active shift overwritten during a manual slot override."""
+
+    team_name: str
+    slot_name: str
+    user_id: int
+    start_utc: datetime
+    end_utc: datetime
+
+    def __post_init__(self) -> None:
+        validate_positive_snowflake(value=self.user_id, field_name="user_id")
+        start_utc = ensure_utc_datetime(self.start_utc)
+        end_utc = ensure_utc_datetime(self.end_utc)
+        if end_utc <= start_utc:
+            raise ValueError("end_utc must be after start_utc")
+        # Frozen dataclasses block normal assignment, so write normalized UTC timestamps via object.__setattr__.
+        object.__setattr__(self, "start_utc", start_utc)
+        object.__setattr__(self, "end_utc", end_utc)
+
+
+@dataclass(frozen=True, slots=True)
+class AssignRotationSlotOutcome:
+    """Outcome of pre-seeding a stopped slot or manually assigning a running slot."""
+
+    mode: Literal["seeded", "assigned"]
+    rotation: Rotation
+    team: RotationTeam
+    slot: RotationSlot
+    target_user_id: int
+    seeded_duration_seconds: int | None = None
+    previous_seeded_user_id: int | None = None
+    start_utc: datetime | None = None
+    end_utc: datetime | None = None
+    should_ping_target: bool = False
+    displaced_shifts: tuple[DisplacedShiftSummary, ...] = ()
+    superseded_checkin_message_ids: tuple[int, ...] = ()
+    cancelled_fill_prompt_message_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class UnassignRotationSlotOutcome:
+    """Outcome of clearing a stopped slot seed or vacating a running slot shift chain."""
+
+    mode: Literal["seed_cleared", "unassigned"]
+    rotation: Rotation
+    team: RotationTeam
+    slot: RotationSlot
+    cleared_seed: bool = False
+    previous_seeded_user_id: int | None = None
+    removed_user_id: int | None = None
+    vacated_start_utc: datetime | None = None
+    vacated_end_utc: datetime | None = None
+    superseded_checkin_message_ids: tuple[int, ...] = ()
+    cancelled_fill_prompt_message_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class SwapRotationSlotsOutcome:
+    """Outcome of immediately swapping active shift holders between two slots."""
+
+    rotation: Rotation
+    team_a: RotationTeam
+    slot_a: RotationSlot
+    team_b: RotationTeam
+    slot_b: RotationSlot
+    swapped_at: datetime
+    moved_from_a_user_id: int | None
+    moved_from_a_end_utc: datetime | None
+    moved_from_b_user_id: int | None
+    moved_from_b_end_utc: datetime | None
+    mention_user_ids: tuple[int, ...]
+    displaced_shifts: tuple[DisplacedShiftSummary, ...] = ()
+    superseded_checkin_message_ids: tuple[int, ...] = ()
+    cancelled_fill_prompt_message_ids: tuple[int, ...] = ()

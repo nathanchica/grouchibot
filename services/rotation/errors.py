@@ -1,8 +1,10 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import Literal, Self
 
+from data.common.validators import ensure_utc_datetime
 from data.party.constants import (
     PARTY_ALIAS_MAX_LENGTH,
     PARTY_DESCRIPTION_MAX_LENGTH,
@@ -19,7 +21,19 @@ from data.rotation.constants import (
     ROTATION_TEAM_NAME_MAX_LENGTH,
 )
 from services.errors import EMPTY_ERROR_CONTEXT, CommonErrorCode, EmptyErrorContext, ServiceError
-from services.rotation.types import RotationPrerequisiteFailure
+from services.rotation.types import OverlapConflictContext, RotationPrerequisiteFailure
+
+
+class RotationShiftDurationReason(StrEnum):
+    """Structured diagnostic reasons for rotation shift duration validation failures."""
+
+    MISSING = "missing"
+    MISSING_UNIT = "missing_unit"
+    UNPARSEABLE = "unparseable"
+    NON_POSITIVE = "non_positive"
+    TOO_SHORT = "too_short"
+    TOO_LONG = "too_long"
+    INVALID_INCREMENT = "invalid_increment"
 
 
 class RotationErrorCode(StrEnum):
@@ -84,6 +98,20 @@ class RotationErrorCode(StrEnum):
     ALREADY_STOPPED = "rotation_already_stopped"
     NO_SLOTS_CONFIGURED = "rotation_no_slots_configured"
 
+    # Overrides
+    INVALID_SHIFT_DURATION = "rotation_invalid_shift_duration"
+    STOPPED_WHEN_NOT_ALLOWED = "rotation_stopped_when_not_allowed"
+    WHEN_OUTSIDE_HORIZON = "rotation_when_outside_horizon"
+    SLOT_SEED_DUPLICATE_USER = "rotation_slot_seed_duplicate_user"
+    TARGET_RESTRICTED = "rotation_target_restricted"
+    TARGET_PREREQUISITES_NOT_MET = "rotation_target_prerequisites_not_met"
+    ASSIGN_OFF_SCHEDULE_DURATION_REQUIRED = "rotation_assign_off_schedule_duration_required"
+    SHIFT_OVERLAP_CONFLICT = "rotation_shift_overlap_conflict"
+    SLOT_ALREADY_OPEN = "rotation_slot_already_open"
+    SWAP_REQUIRES_RUNNING = "rotation_swap_requires_running"
+    SWAP_SAME_SLOT = "rotation_swap_same_slot"
+    SWAP_NO_ACTIVE_HOLDER = "rotation_swap_no_active_holder"
+
 
 @dataclass(frozen=True, slots=True)
 class RotationErrorContext:
@@ -107,6 +135,13 @@ class RotationErrorContext:
     slot_name: str | None = None
     matching_team_names: tuple[str, ...] = ()
     available_team_names: tuple[str, ...] = ()
+    duration_reason: RotationShiftDurationReason | None = None
+    raw_value: str | None = None
+    target_utc: datetime | None = None
+    horizon_end_utc: datetime | None = None
+    overlap_conflict: OverlapConflictContext | None = None
+    slot_names: tuple[str, ...] = ()
+    team_names: tuple[str, ...] = ()
 
     @property
     def user_id(self) -> str | None:
@@ -614,4 +649,189 @@ class RotationError(ServiceError[RotationCode, RotationContext]):
         return cls(
             code=RotationErrorCode.NO_SLOTS_CONFIGURED,
             context=RotationErrorContext(alias=alias),
+        )
+
+    @classmethod
+    def invalid_shift_duration(
+        cls,
+        *,
+        reason: RotationShiftDurationReason,
+        raw_value: str | None = None,
+    ) -> Self:
+        """Builds an error when a shift duration string is malformed, out of range, or not a 30m multiple."""
+        return cls(
+            code=RotationErrorCode.INVALID_SHIFT_DURATION,
+            context=RotationErrorContext(duration_reason=reason, raw_value=raw_value),
+        )
+
+    @classmethod
+    def stopped_when_not_allowed(
+        cls,
+        *,
+        action: str | None = None,
+        alias: str | None = None,
+    ) -> Self:
+        """Builds an error when a non-now `when` offset is supplied while the rotation is stopped."""
+        return cls(
+            code=RotationErrorCode.STOPPED_WHEN_NOT_ALLOWED,
+            context=RotationErrorContext(action=action, alias=alias),
+        )
+
+    @classmethod
+    def when_outside_horizon(
+        cls,
+        *,
+        target_utc: datetime | None = None,
+        horizon_end_utc: datetime | None = None,
+    ) -> Self:
+        """Builds an error when a requested override timestamp falls outside `[now_utc, horizon_end_utc)`."""
+        normalized_target = ensure_utc_datetime(target_utc) if target_utc is not None else None
+        normalized_horizon = ensure_utc_datetime(horizon_end_utc) if horizon_end_utc is not None else None
+        return cls(
+            code=RotationErrorCode.WHEN_OUTSIDE_HORIZON,
+            context=RotationErrorContext(
+                target_utc=normalized_target,
+                horizon_end_utc=normalized_horizon,
+            ),
+        )
+
+    @classmethod
+    def slot_seed_duplicate_user(
+        cls,
+        *,
+        user_id: int | str,
+        slot_name: str,
+        team_name: str | None = None,
+        alias: str | None = None,
+    ) -> Self:
+        """Builds an error when pre-seeding a user who is already seeded on another slot."""
+        return cls(
+            code=RotationErrorCode.SLOT_SEED_DUPLICATE_USER,
+            context=RotationErrorContext(
+                user_ids=(str(user_id),),
+                slot_name=slot_name,
+                team_name=team_name,
+                alias=alias,
+            ),
+        )
+
+    @classmethod
+    def target_restricted(cls, *, user_id: int | str, alias: str | None = None) -> Self:
+        """Builds an error when a target player has an active timeout or blocked role."""
+        return cls(
+            code=RotationErrorCode.TARGET_RESTRICTED,
+            context=RotationErrorContext(user_ids=(str(user_id),), alias=alias),
+        )
+
+    @classmethod
+    def target_prerequisites_not_met(
+        cls,
+        *,
+        user_id: int | str,
+        missing_prerequisites: Sequence[RotationPrerequisiteFailure],
+        alias: str | None = None,
+    ) -> Self:
+        """Builds an error when a target player is missing required rotation prerequisites."""
+        resolved_failures = tuple(dict.fromkeys(missing_prerequisites))
+        if not resolved_failures:
+            raise ValueError("missing_prerequisites must contain at least one failure")
+        return cls(
+            code=RotationErrorCode.TARGET_PREREQUISITES_NOT_MET,
+            context=RotationErrorContext(
+                user_ids=(str(user_id),),
+                missing_prerequisites=resolved_failures,
+                alias=alias,
+            ),
+        )
+
+    @classmethod
+    def assign_off_schedule_duration_required(
+        cls,
+        *,
+        user_id: int | str,
+        slot_name: str | None = None,
+        target_utc: datetime | None = None,
+    ) -> Self:
+        """Builds an error when assigning without a duration for a player who is off-schedule at start."""
+        normalized_target = ensure_utc_datetime(target_utc) if target_utc is not None else None
+        return cls(
+            code=RotationErrorCode.ASSIGN_OFF_SCHEDULE_DURATION_REQUIRED,
+            context=RotationErrorContext(
+                user_ids=(str(user_id),),
+                slot_name=slot_name,
+                target_utc=normalized_target,
+            ),
+        )
+
+    @classmethod
+    def shift_overlap_conflict(
+        cls,
+        *,
+        user_id: int | str,
+        conflict: OverlapConflictContext | None = None,
+    ) -> Self:
+        """Builds an error when a manual assignment overlaps another running shift for the same user."""
+        return cls(
+            code=RotationErrorCode.SHIFT_OVERLAP_CONFLICT,
+            context=RotationErrorContext(
+                user_ids=(str(user_id),),
+                overlap_conflict=conflict,
+            ),
+        )
+
+    @classmethod
+    def slot_already_open(
+        cls,
+        *,
+        slot_name: str | None = None,
+        team_name: str | None = None,
+        target_utc: datetime | None = None,
+    ) -> Self:
+        """Builds an error when unassigning a slot that has no scheduled shift at `target_utc`."""
+        normalized_target = ensure_utc_datetime(target_utc) if target_utc is not None else None
+        return cls(
+            code=RotationErrorCode.SLOT_ALREADY_OPEN,
+            context=RotationErrorContext(
+                slot_name=slot_name,
+                team_name=team_name,
+                target_utc=normalized_target,
+            ),
+        )
+
+    @classmethod
+    def swap_requires_running(cls, *, alias: str | None = None) -> Self:
+        """Builds an error when swapping slots while the rotation is stopped."""
+        return cls(
+            code=RotationErrorCode.SWAP_REQUIRES_RUNNING,
+            context=RotationErrorContext(alias=alias),
+        )
+
+    @classmethod
+    def swap_same_slot(
+        cls,
+        *,
+        slot_name: str | None = None,
+        team_name: str | None = None,
+    ) -> Self:
+        """Builds an error when attempting to swap a slot with itself."""
+        return cls(
+            code=RotationErrorCode.SWAP_SAME_SLOT,
+            context=RotationErrorContext(slot_name=slot_name, team_name=team_name),
+        )
+
+    @classmethod
+    def swap_no_active_holder(
+        cls,
+        *,
+        slot_a_name: str | None = None,
+        slot_b_name: str | None = None,
+        team_a_name: str | None = None,
+        team_b_name: str | None = None,
+    ) -> Self:
+        """Builds an error when neither target slot in a swap has an active shift holder."""
+        slot_names = (slot_a_name, slot_b_name) if slot_a_name is not None and slot_b_name is not None else ()
+        team_names = (team_a_name, team_b_name) if team_a_name is not None and team_b_name is not None else ()
+        return cls(
+            code=RotationErrorCode.SWAP_NO_ACTIVE_HOLDER,
+            context=RotationErrorContext(slot_names=slot_names, team_names=team_names),
         )

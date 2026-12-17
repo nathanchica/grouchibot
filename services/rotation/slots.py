@@ -55,6 +55,7 @@ from services.rotation.types import (
     UpdateSlotPrioritiesOutcome,
 )
 from services.rotation.validation import (
+    find_rotation_team_and_slot,
     resolve_rotation_slot,
     resolve_rotation_team,
     validate_rotation_slot_name,
@@ -141,8 +142,11 @@ async def add_rotation_slot(
             rotation=res.rotation,
             now_utc=locked_now,
         )
-        updated_team = next((item for item in updated.teams if item.id == res.team.id), res.team)
-        updated_slot = next((item for item in updated_team.slots if item.id == res.slot.id), res.slot)
+        updated_team, updated_slot = find_rotation_team_and_slot(
+            rotation=updated,
+            fallback_team=res.team,
+            fallback_slot=res.slot,
+        )
 
     return CreateRotationSlotOutcome(
         rotation=updated,
@@ -414,8 +418,11 @@ async def update_slot_priorities(
                 now_utc=locked_now,
             )
 
-        updated_team = next((item for item in updated.teams if item.id == resolved_team.id), resolved_team)
-        updated_slot = next((item for item in updated_team.slots if item.id == res.slot.id), res.slot)
+        updated_team, updated_slot = find_rotation_team_and_slot(
+            rotation=updated,
+            fallback_team=resolved_team,
+            fallback_slot=res.slot,
+        )
 
     display_names = await _resolve_guild_display_names(
         ctx=rotation_ctx,

@@ -41,11 +41,13 @@ from services.rotation.members import (
     remove_member_from_rotation,
 )
 from services.rotation.scheduling import (
+    ServerEligibilityState,
     filter_eligible_roster_members,
     load_engine_candidates,
     recompute_rotation_if_running_locked,
     recompute_running_rotation,
     recompute_running_rotation_locked,
+    resolve_rotation_effective_horizon_end,
 )
 from services.rotation.slots import add_rotation_slot, delete_rotation_slot, update_slot_priorities
 from services.rotation.teams import delete_rotation_team
@@ -1111,3 +1113,30 @@ async def test_live_recompute_wired_into_team_and_slot_mutations(
         )
         assert recompute_calls == expected_calls
         assert prio_res.rotation.horizon_end_utc == (refreshed_horizon if expect_recompute else None)
+
+
+def test_resolve_rotation_effective_horizon_end_and_member_restriction_fallback() -> None:
+    default_horizon = NOW + timedelta(hours=24)
+    active_horizon = NOW + timedelta(hours=18)
+    stale_horizon = NOW + timedelta(minutes=15)
+
+    assert resolve_rotation_effective_horizon_end(current_horizon=None, now_utc=NOW) == default_horizon
+    assert resolve_rotation_effective_horizon_end(current_horizon=stale_horizon, now_utc=NOW) == default_horizon
+    assert resolve_rotation_effective_horizon_end(current_horizon=active_horizon, now_utc=NOW) == active_horizon
+
+    unchunked_guild = make_guild_with_roles(guild_id=GUILD_ID, members=[])
+    unchunked_guild.chunked = False
+    state = ServerEligibilityState(
+        guild=unchunked_guild,
+        is_guild_chunked=False,
+        active_timeouts={},
+        blocked_role_ids=frozenset({BLOCKED_ROLE_ID}),
+    )
+    assert state.check_restriction(user_id=USER_2_ID) is None
+    assert (
+        state.check_restriction(
+            user_id=USER_2_ID,
+            member=make_member(user_id=USER_2_ID, role_ids=(BLOCKED_ROLE_ID,)),
+        )
+        == "restricted"
+    )
