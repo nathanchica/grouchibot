@@ -62,6 +62,7 @@ DEFAULT_ROTATION_LOCKS: Final[KeyedAsyncLock[int]] = KeyedAsyncLock()
 RotationAutocompleteScope = Literal["all", "admin"]
 RotationChannelAutocompleteScope = Literal["all", "leader_or_admin"]
 SkippedSeedReason = Literal["not_member", "departed", "restricted", "prerequisites_not_met", "already_booked"]
+VacatedGapReason = Literal["restricted", "ineligible", "departed"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -535,6 +536,12 @@ class RecomputeRotationScheduleResult:
     deleted_count: int
     updated_count: int
     inserted_count: int
+    horizon_extended: bool = False
+
+    @property
+    def has_changes(self) -> bool:
+        """Returns True when recomputation modified any shifts or advanced the schedule horizon."""
+        return bool(self.deleted_count or self.updated_count or self.inserted_count or self.horizon_extended)
 
 
 @dataclass(frozen=True, slots=True)
@@ -669,3 +676,37 @@ class SwapRotationSlotsOutcome:
     displaced_shifts: tuple[DisplacedShiftSummary, ...] = ()
     superseded_checkin_message_ids: tuple[int, ...] = ()
     cancelled_fill_prompt_message_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class VacatedGapEvent:
+    """Structured metadata for an immediate (< 15m) gap vacated during hook or departure reconciliation."""
+
+    server_id: int
+    rotation_id: UUID
+    slot_id: UUID
+    user_id: int
+    vacated_start_utc: datetime
+    vacated_end_utc: datetime
+    was_active: bool
+    reason: VacatedGapReason
+    checkin_message_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RotationHookReconcileSummary:
+    """Outcome of a user-update, server-config, or member-departure reconciliation pass."""
+
+    recomputed_rotation_ids: tuple[UUID, ...] = ()
+    changed_rotation_ids: tuple[UUID, ...] = ()
+    vacated_gaps: tuple[VacatedGapEvent, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class OfflineDepartureReconcileSummary:
+    """Outcome of startup offline-departure reconciliation across chunked bot guilds."""
+
+    guilds_checked: int = 0
+    departed_users_cleaned: int = 0
+    rotations_updated: int = 0
+    vacated_gaps: tuple[VacatedGapEvent, ...] = ()

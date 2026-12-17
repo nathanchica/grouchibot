@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from data.availability.queries import get_users_availability
 from data.availability.types import UserAvailabilityBatchEntry
@@ -10,6 +10,7 @@ from data.user_characters.models import UserCharacter
 from data.user_characters.queries import get_first_user_characters
 from services.availability.projection import has_active_overrides
 from services.rotation.types import RotationPrerequisiteCheck, RotationPrerequisiteFailure
+from utils.timezone import try_parse_zoneinfo
 
 
 def evaluate_rotation_prerequisites_from_snapshots(
@@ -30,16 +31,10 @@ def evaluate_rotation_prerequisites_from_snapshots(
         entry = entries_by_user.get(uid)
         missing: list[RotationPrerequisiteFailure] = []
 
-        valid_tz: str | None = None
-        tz_info: ZoneInfo | None = None
-        if entry is None or entry.timezone is None:
+        tz_info: ZoneInfo | None = try_parse_zoneinfo(timezone=entry.timezone if entry is not None else None)
+        valid_tz: str | None = entry.timezone if tz_info is not None and entry is not None else None
+        if tz_info is None:
             missing.append(RotationPrerequisiteFailure.MISSING_TIMEZONE)
-        else:
-            try:
-                tz_info = ZoneInfo(entry.timezone)
-                valid_tz = entry.timezone
-            except (ZoneInfoNotFoundError, ValueError):
-                missing.append(RotationPrerequisiteFailure.MISSING_TIMEZONE)
 
         char = first_chars.get(uid)
         if char is None:

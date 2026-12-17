@@ -753,3 +753,13 @@ def search_timezones(
                 break
 
     return [get_timezone_info(iana=tz, curr_time=ref_utc) for tz in matched[:resolved_limit]]
+
+
+def try_parse_zoneinfo(*, timezone: str | None) -> ZoneInfo | None:
+    """Parses a non-empty IANA timezone string into `ZoneInfo`, returning `None` if unset or invalid."""
+    if timezone is None or not timezone.strip():
+        return None
+    try:
+        return ZoneInfo(timezone)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
