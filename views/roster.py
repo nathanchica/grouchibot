@@ -17,7 +17,6 @@ from views.common import (
     defer_and_authorize_caller_interaction,
     edit_view_from_interaction,
     format_select_option_text,
-    format_user_profile_link,
     require_positive_int,
     safe_edit_layout_view,
 )
@@ -25,7 +24,6 @@ from views.common import (
 DEFAULT_ROSTER_PAGE_SIZE: Final[int] = 15
 ROSTER_VIEW_TIMEOUT_SECONDS: Final[float] = 300.0
 DEFAULT_EMPTY_CHARACTER_LABEL: Final[str] = "*No character registered*"
-MAX_ROSTER_USER_DISPLAY_NAME_LENGTH: Final[int] = 32
 # Non-breaking space keeps exact 1-digit monospace width without being stripped by Discord inline code.
 ROSTER_INDEX_PAD_CHAR: Final[str] = "\u00a0"
 ROSTER_MIN_INDEX_WIDTH: Final[int] = 2
@@ -87,7 +85,6 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
         plural: str = "characters",
         body_heading: str | None = None,
         empty_character_label: str = DEFAULT_EMPTY_CHARACTER_LABEL,
-        max_user_name_length: int = MAX_ROSTER_USER_DISPLAY_NAME_LENGTH,
         show_footer_when_empty: bool = False,
         page_size: int = DEFAULT_ROSTER_PAGE_SIZE,
         is_ephemeral: bool = False,
@@ -96,7 +93,6 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
         context_label: str = "character roster",
     ) -> None:
         require_positive_int(value=page_size, name="page_size")
-        require_positive_int(value=max_user_name_length, name="max_user_name_length")
 
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx
@@ -107,7 +103,6 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
         self.plural = plural
         self.body_heading = body_heading
         self.empty_character_label = empty_character_label
-        self.max_user_name_length = max_user_name_length
         self.show_footer_when_empty = show_footer_when_empty
         self.page_size = page_size
         self.is_ephemeral = is_ephemeral
@@ -189,7 +184,6 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
             empty_text=self.empty_text,
             heading=self.body_heading,
             empty_character_label=self.empty_character_label,
-            max_user_name_length=self.max_user_name_length,
             start_index=start + 1,
         )
         items = build_paginated_card_items(
@@ -246,7 +240,6 @@ def format_character_roster_details(
 def format_character_roster_row(
     *,
     user_id: int,
-    display_name: str | None,
     character_name: str | None,
     character_job: str | None = None,
     character_level: int | None = None,
@@ -254,9 +247,8 @@ def format_character_roster_row(
     index: int = 1,
     index_width: int | None = None,
     empty_character_label: str = DEFAULT_EMPTY_CHARACTER_LABEL,
-    max_user_name_length: int = MAX_ROSTER_USER_DISPLAY_NAME_LENGTH,
 ) -> str:
-    """Formats one code-numbered two-line roster row with character first and owner profile link indented below."""
+    """Formats one code-numbered two-line roster row with character first and owner mention indented below."""
     row_index = require_positive_int(value=index, name="index")
     base_width = (
         require_positive_int(value=index_width, name="index_width")
@@ -279,18 +271,14 @@ def format_character_roster_row(
     padded_index = str(row_index).rjust(width, ROSTER_INDEX_PAD_CHAR)
     header_line = f"`{padded_index}` {top_text}"
 
-    # Line 2: Code-block indent matching line 1's index width + clickable Discord profile link + optional role badge.
+    # Line 2: Code-block indent matching line 1's index width + non-pinging Discord user mention + optional role badge.
     detail_indent = f"`{ROSTER_INDEX_PAD_CHAR * width}` "
-    profile_link = format_user_profile_link(
-        user_id=user_id,
-        display_name=display_name,
-        max_length=max_user_name_length,
-    )
+    user_mention = f"<@{user_id}>"
     normalized_badge = normalize_single_line(text=badge) if badge is not None else None
     badge_suffix = (
         f" ({escape_discord_text(text=normalized_badge, escape_brackets=True)})" if normalized_badge is not None else ""
     )
-    return f"{header_line}\n{detail_indent}{profile_link}{badge_suffix}"
+    return f"{header_line}\n{detail_indent}{user_mention}{badge_suffix}"
 
 
 def format_character_roster_entries(
@@ -299,7 +287,6 @@ def format_character_roster_entries(
     empty_text: str,
     heading: str | None = None,
     empty_character_label: str = DEFAULT_EMPTY_CHARACTER_LABEL,
-    max_user_name_length: int = MAX_ROSTER_USER_DISPLAY_NAME_LENGTH,
     start_index: int = 1,
 ) -> str:
     """Formats a sequence of `CharacterRosterEntry` rows with uniform code-block number alignment."""
@@ -312,7 +299,6 @@ def format_character_roster_entries(
     rows = [
         format_character_roster_row(
             user_id=entry.user_id,
-            display_name=entry.display_name,
             character_name=entry.character_name,
             character_job=entry.character_job,
             character_level=entry.character_level,
@@ -320,7 +306,6 @@ def format_character_roster_entries(
             index=row_index,
             index_width=index_width,
             empty_character_label=empty_character_label,
-            max_user_name_length=max_user_name_length,
         )
         for row_index, entry in enumerate(entries, start=resolved_start)
     ]
