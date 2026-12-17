@@ -224,6 +224,32 @@ def make_rotation_team(
     )
 
 
+def make_rotation_slot(
+    *,
+    id: UUID | None = None,
+    team_id: UUID | None = None,
+    name: str = "Main",
+    sort_order: int = 1,
+    seeded_user_id: int | None = None,
+    seeded_duration_seconds: int | None = None,
+    created_at: datetime = _DEFAULT_CREATED_AT,
+    updated_at: datetime = _DEFAULT_CREATED_AT,
+) -> RotationSlot:
+    """Builds an in-memory `RotationSlot` ORM model."""
+    resolved_team_id = uuid4() if team_id is None else team_id
+    slot_id = uuid4() if id is None else id
+    return RotationSlot(
+        id=slot_id,
+        team_id=resolved_team_id,
+        name=name,
+        sort_order=sort_order,
+        seeded_user_id=seeded_user_id,
+        seeded_duration_seconds=seeded_duration_seconds,
+        created_at=created_at,
+        updated_at=updated_at,
+    )
+
+
 def make_rotation(
     *,
     id: UUID | None = None,

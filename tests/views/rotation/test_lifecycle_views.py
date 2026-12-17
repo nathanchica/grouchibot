@@ -14,7 +14,8 @@ from services.rotation.types import (
     StopRotationOutcome,
 )
 from tests.factories import make_rotation
-from views.rotation.formatting.common import MAX_DISCORD_ALLOWED_USER_MENTIONS, MAX_LAYOUT_VIEW_TEXT_CHARS
+from views.common import MAX_DISCORD_ALLOWED_USER_MENTIONS
+from views.rotation.formatting.common import MAX_LAYOUT_VIEW_TEXT_CHARS
 from views.rotation.lifecycle_views import (
     RotationStartedView,
     RotationStoppedView,

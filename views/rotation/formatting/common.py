@@ -6,9 +6,12 @@ from data.rotation.constants import (
     DEFAULT_ROTATION_MEMBERS_PAGE_SIZE,
     DEFAULT_ROTATION_PAGE_SIZE,
     MAX_TEAM_SLOTS,
+    ROTATION_SLOT_NAME_MAX_LENGTH,
+    ROTATION_TEAM_NAME_MAX_LENGTH,
     RotationStatus,
 )
 from data.server_config.constants import DEFAULT_EMBED_COLOR
+from utils.text import escape_discord_text, format_bounded_discord_text
 from views.common import format_pagination_footer
 from views.party.formatting import format_party_title
 
@@ -20,7 +23,6 @@ ROTATION_PAGE_SIZE: Final[int] = DEFAULT_ROTATION_PAGE_SIZE
 ROTATION_MEMBERS_PAGE_SIZE: Final[int] = DEFAULT_ROTATION_MEMBERS_PAGE_SIZE
 MAX_ROTATION_INLINE_SLOTS: Final[int] = MAX_TEAM_SLOTS
 MAX_LAYOUT_VIEW_TEXT_CHARS: Final[int] = 4000
-MAX_DISCORD_ALLOWED_USER_MENTIONS: Final[int] = 100
 MAX_SKIPPED_SEED_WARNINGS_CHARS: Final[int] = 1000
 MAX_COMPACT_START_MENTIONS_CHARS: Final[int] = 1500
 
@@ -56,6 +58,43 @@ def format_rotation_access_label(*, access: PartyAccess) -> str:
 def format_rotation_title(*, alias: str, name: str) -> str:
     """Formats the shared `## [alias] Name` heading for rotation cards."""
     return format_party_title(alias=alias, name=name)
+
+
+def format_rotation_card_heading(
+    *,
+    title: str,
+    alias: str,
+    name: str,
+    status: RotationStatus | None = None,
+) -> str:
+    """Formats `## <Title> - [alias] Name` with an optional trailing status badge."""
+    escaped_alias = escape_discord_text(text=alias, escape_brackets=True)
+    escaped_name = escape_discord_text(text=name, escape_brackets=True)
+    status_suffix = f" `{format_rotation_status_label(status=status)}`" if status is not None else ""
+    return f"## {title} - [{escaped_alias}] {escaped_name}{status_suffix}"
+
+
+def format_rotation_slot_label(
+    *,
+    slot_name: str,
+    team_name: str | None = None,
+    max_team_len: int = ROTATION_TEAM_NAME_MAX_LENGTH,
+    max_slot_len: int = ROTATION_SLOT_NAME_MAX_LENGTH,
+) -> str:
+    """Formats `**Slot**` or `**[Team] Slot**` with bounded, escaped Discord markdown."""
+    escaped_slot = format_bounded_discord_text(
+        text=slot_name,
+        max_length=max_slot_len,
+        escape_brackets=True,
+    )
+    if team_name is not None:
+        escaped_team = format_bounded_discord_text(
+            text=team_name,
+            max_length=max_team_len,
+            escape_brackets=True,
+        )
+        return f"**[{escaped_team}] {escaped_slot}**"
+    return f"**{escaped_slot}**"
 
 
 def format_rotation_slot_duration(*, seconds: int) -> str:
@@ -118,3 +157,55 @@ def truncate_section_to_budget(*, text: str, max_chars: int) -> str:
     if newline_pos > 0:
         return f"{text[:newline_pos]}{suffix}"
     return f"{text[:cutoff]}{suffix}"
+
+
+def format_bounded_bullet_section(
+    *,
+    heading: str,
+    lines: Sequence[str],
+    max_chars: int | None,
+    item_singular: str,
+    item_plural: str | None = None,
+) -> str | None:
+    """Packs `heading` + bullet `lines` within `max_chars`, appending a count tail or compact fallback."""
+    if not lines:
+        return None
+    if max_chars is not None and max_chars <= 0:
+        return None
+
+    if max_chars is None:
+        return f"{heading}\n" + "\n".join(lines)
+
+    # Greedily pack as many lines as fit while reserving space for a `(+N more ...)` tail if any remain.
+    total = len(lines)
+    included: list[str] = []
+    used_chars = len(heading)
+    for idx, line in enumerate(lines):
+        remaining_after = total - (idx + 1)
+        if remaining_after > 0:
+            tail_noun = pluralize(count=remaining_after, singular=item_singular, plural=item_plural)
+            tail = f"\n-# (+{remaining_after} more {tail_noun})"
+        else:
+            tail = ""
+        if used_chars + 1 + len(line) + len(tail) <= max_chars:
+            included.append(line)
+            used_chars += 1 + len(line)
+        else:
+            break
+
+    if included:
+        remaining = total - len(included)
+        if remaining > 0:
+            tail_noun = pluralize(count=remaining, singular=item_singular, plural=item_plural)
+            return f"{heading}\n" + "\n".join(included) + f"\n-# (+{remaining} more {tail_noun})"
+        return f"{heading}\n" + "\n".join(included)
+
+    # Fallback when even a single bullet line cannot fit inside max_chars.
+    total_noun = pluralize(count=total, singular=item_singular, plural=item_plural)
+    compact_notice = f"{heading}\n-# {total} {total_noun} omitted due to length."
+    if len(compact_notice) <= max_chars:
+        return compact_notice
+    short_tail = f"-# (+{total} {total_noun})"
+    if len(short_tail) <= max_chars:
+        return short_tail
+    return None
