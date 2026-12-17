@@ -27,6 +27,7 @@ from data.rotation.executors.roster import (
     insert_rotation_member_rows,
     select_rotation_members_page,
     vacate_rotation_shifts_for_user,
+    vacate_rotation_shifts_for_users,
 )
 from data.rotation.executors.rotations import (
     count_rotations,
@@ -571,3 +572,28 @@ async def test_rotation_write_and_cleanup_executors():
     del_shift_sql, del_shift_params = _compile_pg(session.execute.await_args_list[3].args[0])
     assert "DELETE FROM rotation_shifts WHERE" in del_shift_sql
     assert del_shift_params["id_1"] == [shift_id_future]
+
+    # vacate_rotation_shifts_for_users: empty user_ids short-circuits with zero SQL queries
+    session.execute.reset_mock()
+    assert await vacate_rotation_shifts_for_users(session=session, rotation_id=rid, user_ids=(), curr_time=t0) == []
+    assert session.execute.await_count == 0
+
+    # vacate_rotation_shifts_for_users: deduplicates user_ids and queries via IN in one batch
+    session.execute.reset_mock()
+    session.execute.side_effect = None
+    empty_batch_res = MagicMock()
+    empty_batch_res.all.return_value = []
+    session.execute.return_value = empty_batch_res
+    assert (
+        await vacate_rotation_shifts_for_users(
+            session=session,
+            rotation_id=rid,
+            user_ids=(333, 444, 333),
+            curr_time=t0,
+        )
+        == []
+    )
+    assert session.execute.await_count == 1
+    batch_sql, batch_params = _compile_pg(session.execute.await_args.args[0])
+    assert "rotation_shifts.user_id IN" in batch_sql
+    assert batch_params["user_id_1"] == [333, 444]

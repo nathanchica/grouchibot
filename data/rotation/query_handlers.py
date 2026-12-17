@@ -17,6 +17,9 @@ from data.rotation.executors import (
     common as common_executors,
 )
 from data.rotation.executors import (
+    hooks as hook_executors,
+)
+from data.rotation.executors import (
     overrides as override_executors,
 )
 from data.rotation.executors import (
@@ -33,6 +36,7 @@ from data.rotation.executors import (
 )
 from data.rotation.models import Rotation, RotationSlot, RotationTeam
 from data.rotation.types import (
+    GuildRotationMemberEntry,
     RotationListPage,
     RotationMembersPage,
     RotationSchedulingSnapshot,
@@ -42,12 +46,15 @@ from data.rotation.types import (
     RotationTeamAutocompleteEntry,
     RotationTeamInspectorSnapshot,
     RunningRotationRef,
+    UserRotationRef,
     UserShiftOverlapConflict,
 )
 from data.rotation.validators import (
     FindUserShiftOverlapInput,
+    GetGuildRotationRosterMembersInput,
     GetRotationInput,
     GetRotationMembersInput,
+    GetRotationScheduledHolderIdsInput,
     GetRotationSchedulingSnapshotInput,
     GetRotationsInput,
     GetRotationSlotInput,
@@ -57,6 +64,7 @@ from data.rotation.validators import (
     GetRotationTeamsInput,
     GetRotationTeamSlotsInput,
     GetRunningRotationsInput,
+    GetUserRotationsInput,
     SearchRotationSlotsInput,
     SearchRotationTeamsInput,
 )
@@ -565,6 +573,76 @@ async def handle_find_user_shift_overlap_conflict(
             end_utc=params.end_utc,
             exclude_rotation_id=params.exclude_rotation_id,
             exclude_slot_ids=params.exclude_slot_ids,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_user_rotations(
+    *,
+    user_id: SnowflakeInput,
+    curr_time: datetime,
+    server_id: SnowflakeInput | None = None,
+) -> list[UserRotationRef]:
+    """Validates lookup args and returns rotations where `user_id` is a member or shift holder."""
+    params = GetUserRotationsInput(
+        user_id=user_id,
+        curr_time=curr_time,
+        server_id=server_id,
+    )
+
+    async def _read(session: AsyncSession) -> list[UserRotationRef]:
+        return await hook_executors.select_user_rotations(
+            session=session,
+            user_id=params.user_id,
+            curr_time=params.curr_time,
+            server_id=params.server_id,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_guild_rotation_roster_members(
+    *,
+    server_id: SnowflakeInput,
+) -> list[GuildRotationMemberEntry]:
+    """Validates `server_id` and returns all permanent rotation roster members in that server."""
+    params = GetGuildRotationRosterMembersInput(server_id=server_id)
+
+    async def _read(session: AsyncSession) -> list[GuildRotationMemberEntry]:
+        return await hook_executors.select_guild_rotation_roster_members(
+            session=session,
+            server_id=params.server_id,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_rotation_scheduled_holder_ids(
+    *,
+    rotation_id: UUIDInput,
+    server_id: SnowflakeInput,
+    curr_time: datetime,
+) -> list[int] | None:
+    """Validates IDs and returns distinct user IDs holding shifts ending after `curr_time`."""
+    params = GetRotationScheduledHolderIdsInput(
+        rotation_id=rotation_id,
+        server_id=server_id,
+        curr_time=curr_time,
+    )
+
+    async def _read(session: AsyncSession) -> list[int] | None:
+        resolved_rotation_id = await common_executors.resolve_rotation_id(
+            session=session,
+            server_id=params.server_id,
+            rotation_id=params.rotation_id,
+        )
+        if resolved_rotation_id is None:
+            return None
+        return await hook_executors.select_rotation_scheduled_holder_ids(
+            session=session,
+            rotation_id=resolved_rotation_id,
+            curr_time=params.curr_time,
         )
 
     return await run_read(_read)

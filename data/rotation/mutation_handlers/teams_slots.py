@@ -19,15 +19,14 @@ from data.rotation.constants import (
     MAX_TEAM_SLOTS,
     RotationStatus,
 )
-from data.rotation.executors import common as common_executors
 from data.rotation.executors import teams_slots as team_slot_executors
 from data.rotation.models import RotationSlot, RotationTeam
 from data.rotation.mutation_handlers.common import (
     LockedRotationContext,
     find_slot_by_id,
     find_team_by_id,
-    reload_rotation_after_write,
     run_locked_rotation_tx,
+    touch_and_reload_rotation,
     translate_slot_unique_error,
     translate_team_unique_error,
 )
@@ -98,16 +97,12 @@ async def handle_create_rotation_team(
                 raise translated from err
             raise
 
-        await common_executors.touch_rotation_updated_at(
-            session=ctx.session,
-            rotation_id=params.rotation_id,
-            curr_time=params.curr_time,
-            touch_party=True,
-        )
-        refreshed = await reload_rotation_after_write(
+        refreshed = await touch_and_reload_rotation(
             session=ctx.session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
+            curr_time=params.curr_time,
+            touch_party=True,
         )
         created_team = find_team_by_id(rotation=refreshed, team_id=team_id)
         if created_team is None:
@@ -182,16 +177,12 @@ async def handle_rename_rotation_team(
         if not updated:
             return None
 
-        await common_executors.touch_rotation_updated_at(
-            session=ctx.session,
-            rotation_id=params.rotation_id,
-            curr_time=params.curr_time,
-            touch_party=True,
-        )
-        refreshed = await reload_rotation_after_write(
+        refreshed = await touch_and_reload_rotation(
             session=ctx.session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
+            curr_time=params.curr_time,
+            touch_party=True,
         )
         reloaded_team = find_team_by_id(rotation=refreshed, team_id=params.team_id)
         if reloaded_team is None:
@@ -246,16 +237,12 @@ async def handle_delete_rotation_team(
         if not deleted:
             return None
 
-        await common_executors.touch_rotation_updated_at(
-            session=ctx.session,
-            rotation_id=params.rotation_id,
-            curr_time=params.curr_time,
-            touch_party=True,
-        )
-        refreshed = await reload_rotation_after_write(
+        refreshed = await touch_and_reload_rotation(
             session=ctx.session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
+            curr_time=params.curr_time,
+            touch_party=True,
         )
         return DeleteRotationTeamResult(
             rotation=refreshed,
@@ -324,16 +311,12 @@ async def handle_create_rotation_slot(
                 raise translated from err
             raise
 
-        await common_executors.touch_rotation_updated_at(
-            session=ctx.session,
-            rotation_id=params.rotation_id,
-            curr_time=params.curr_time,
-            touch_party=True,
-        )
-        refreshed = await reload_rotation_after_write(
+        refreshed = await touch_and_reload_rotation(
             session=ctx.session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
+            curr_time=params.curr_time,
+            touch_party=True,
         )
         found = find_slot_by_id(rotation=refreshed, slot_id=slot_id)
         if found is None:
@@ -409,16 +392,12 @@ async def handle_rename_rotation_slot(
         if not updated:
             return None
 
-        await common_executors.touch_rotation_updated_at(
-            session=ctx.session,
-            rotation_id=params.rotation_id,
-            curr_time=params.curr_time,
-            touch_party=True,
-        )
-        refreshed = await reload_rotation_after_write(
+        refreshed = await touch_and_reload_rotation(
             session=ctx.session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
+            curr_time=params.curr_time,
+            touch_party=True,
         )
         reloaded = find_slot_by_id(rotation=refreshed, slot_id=params.slot_id)
         if reloaded is None:
@@ -475,16 +454,12 @@ async def handle_delete_rotation_slot(
         if not deleted:
             return None
 
-        await common_executors.touch_rotation_updated_at(
-            session=ctx.session,
-            rotation_id=params.rotation_id,
-            curr_time=params.curr_time,
-            touch_party=True,
-        )
-        refreshed = await reload_rotation_after_write(
+        refreshed = await touch_and_reload_rotation(
             session=ctx.session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
+            curr_time=params.curr_time,
+            touch_party=True,
         )
         reloaded_team = find_team_by_id(rotation=refreshed, team_id=target_team_id)
         if reloaded_team is None:
@@ -550,16 +525,12 @@ async def handle_set_rotation_slot_priorities(
             user_ids=target_user_ids,
             curr_time=params.curr_time,
         )
-        await common_executors.touch_rotation_updated_at(
-            session=ctx.session,
-            rotation_id=params.rotation_id,
-            curr_time=params.curr_time,
-            touch_party=True,
-        )
-        refreshed = await reload_rotation_after_write(
+        refreshed = await touch_and_reload_rotation(
             session=ctx.session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
+            curr_time=params.curr_time,
+            touch_party=True,
         )
         reloaded = find_slot_by_id(rotation=refreshed, slot_id=params.slot_id)
         if reloaded is None:

@@ -83,6 +83,7 @@ from data.rotation.types import (
     CreateRotationLeadersResult,
     CreateRotationMembersResult,
     DeleteRotationLeadersResult,
+    GuildRotationMemberEntry,
     RemoveRotationMemberResult,
     RotationListEntry,
     RotationListPage,
@@ -90,7 +91,9 @@ from data.rotation.types import (
     RotationSummary,
     RotationTeamSummary,
     StickyChannelState,
+    UserRotationRef,
     VacatedRotationShift,
+    VacateRotationShiftsForUsersResult,
 )
 
 EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
@@ -224,6 +227,9 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "find_user_shift_overlap_conflict",
         "search_rotation_teams_autocomplete",
         "search_rotation_slots_autocomplete",
+        "get_user_rotations",
+        "get_guild_rotation_roster_members",
+        "get_rotation_scheduled_holder_ids",
     },
     "data.rotation.mutations": {
         "create_rotation",
@@ -248,6 +254,7 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "apply_rotation_slot_assign",
         "apply_rotation_slot_unassign",
         "apply_rotation_slot_swap",
+        "vacate_rotation_shifts_for_users",
     },
 }
 
@@ -376,6 +383,11 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "lock_rotation_for_update",
         "touch_rotation_updated_at",
     },
+    "data.rotation.executors.hooks": {
+        "select_user_rotations",
+        "select_guild_rotation_roster_members",
+        "select_rotation_scheduled_holder_ids",
+    },
     "data.rotation.executors.roster": {
         "count_rotation_members",
         "select_rotation_members_page",
@@ -384,6 +396,7 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "delete_rotation_slot_priorities_for_user",
         "clear_rotation_slot_seeds_for_user",
         "vacate_rotation_shifts_for_user",
+        "vacate_rotation_shifts_for_users",
         "insert_rotation_leader_rows",
         "delete_rotation_leader_rows",
     },
@@ -1010,6 +1023,36 @@ def test_rotation_result_dataclasses_are_frozen():
         (
             DeleteRotationLeadersResult(rotation=rotation, deleted_user_ids=(222,), skipped_user_ids=()),
             "deleted_user_ids",
+            (),
+        ),
+        (
+            UserRotationRef(
+                server_id=111,
+                rotation_id=rotation_id,
+                status=RotationStatus.RUNNING,
+                started_at=curr_time,
+                is_roster_member=True,
+                has_active_or_future_shift=False,
+            ),
+            "is_roster_member",
+            False,
+        ),
+        (
+            GuildRotationMemberEntry(
+                rotation_id=rotation_id,
+                status=RotationStatus.STOPPED,
+                started_at=None,
+                user_id=222,
+            ),
+            "user_id",
+            333,
+        ),
+        (
+            VacateRotationShiftsForUsersResult(
+                rotation=rotation,
+                vacated_shifts=(vacated_shift,),
+            ),
+            "vacated_shifts",
             (),
         ),
     ):

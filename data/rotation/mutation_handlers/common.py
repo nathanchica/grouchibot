@@ -192,3 +192,27 @@ async def reload_rotation_after_write(
     if reloaded is None:
         raise NoResultFound(f"Rotation missing after write for rotation_id={rotation_id}, server_id={server_id}")
     return reloaded
+
+
+async def touch_and_reload_rotation(
+    *,
+    session: AsyncSession,
+    server_id: int,
+    rotation_id: UUID,
+    curr_time: datetime,
+    touch_party: bool = True,
+    clear_sticky_message_id: bool = False,
+) -> Rotation:
+    """Updates rotation (and optionally party) `updated_at` timestamps and reloads the full rotation graph."""
+    await common_executors.touch_rotation_updated_at(
+        session=session,
+        rotation_id=rotation_id,
+        curr_time=curr_time,
+        touch_party=touch_party,
+        clear_sticky_message_id=clear_sticky_message_id,
+    )
+    return await reload_rotation_after_write(
+        session=session,
+        server_id=server_id,
+        rotation_id=rotation_id,
+    )

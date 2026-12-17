@@ -12,8 +12,10 @@ from data.rotation.constants import (
 from data.rotation.models import Rotation, RotationSlot, RotationTeam
 from data.rotation.query_handlers import (
     handle_find_user_shift_overlap_conflict,
+    handle_get_guild_rotation_roster_members,
     handle_get_rotation,
     handle_get_rotation_members,
+    handle_get_rotation_scheduled_holder_ids,
     handle_get_rotation_scheduling_snapshot,
     handle_get_rotation_slot,
     handle_get_rotation_slots,
@@ -23,10 +25,12 @@ from data.rotation.query_handlers import (
     handle_get_rotation_teams,
     handle_get_rotations,
     handle_get_running_rotations_for_server,
+    handle_get_user_rotations,
     handle_search_rotation_slots_autocomplete,
     handle_search_rotation_teams_autocomplete,
 )
 from data.rotation.types import (
+    GuildRotationMemberEntry,
     RotationListPage,
     RotationMembersPage,
     RotationSchedulingSnapshot,
@@ -36,6 +40,7 @@ from data.rotation.types import (
     RotationTeamAutocompleteEntry,
     RotationTeamInspectorSnapshot,
     RunningRotationRef,
+    UserRotationRef,
     UserShiftOverlapConflict,
 )
 
@@ -424,4 +429,68 @@ async def find_user_shift_overlap_conflict(
         end_utc=end_utc,
         exclude_rotation_id=exclude_rotation_id,
         exclude_slot_ids=exclude_slot_ids,
+    )
+
+
+async def get_user_rotations(
+    *,
+    user_id: SnowflakeInput,
+    curr_time: datetime,
+    server_id: SnowflakeInput | None = None,
+) -> list[UserRotationRef]:
+    """Lists rotations where `user_id` is a permanent roster member or holds an active/future shift.
+
+    Args:
+        user_id: Target user Discord snowflake ID.
+        curr_time: Current UTC cutoff used to include shifts with `end_utc > curr_time`.
+        server_id: Optional Discord server snowflake ID to restrict the scan to one guild.
+
+    Returns:
+        List of `UserRotationRef` entries ordered by `server_id` ascending, `started_at` ascending
+        (nulls last), and `rotation_id` ascending.
+    """
+    return await handle_get_user_rotations(
+        user_id=user_id,
+        curr_time=curr_time,
+        server_id=server_id,
+    )
+
+
+async def get_guild_rotation_roster_members(
+    *,
+    server_id: SnowflakeInput,
+) -> list[GuildRotationMemberEntry]:
+    """Lists all permanent rotation roster members across every rotation in `server_id`.
+
+    Args:
+        server_id: Server Discord snowflake ID.
+
+    Returns:
+        List of `GuildRotationMemberEntry` rows ordered by `started_at` ascending (nulls last),
+        `rotation_id` ascending, and `user_id` ascending.
+    """
+    return await handle_get_guild_rotation_roster_members(server_id=server_id)
+
+
+async def get_rotation_scheduled_holder_ids(
+    *,
+    rotation_id: UUIDInput,
+    server_id: SnowflakeInput,
+    curr_time: datetime,
+) -> list[int] | None:
+    """Lists distinct user IDs holding an active or upcoming shift in `rotation_id`.
+
+    Args:
+        rotation_id: Rotation UUID primary key.
+        server_id: Server Discord snowflake ID.
+        curr_time: Current UTC cutoff used to include shifts with `end_utc > curr_time`.
+
+    Returns:
+        Sorted list of distinct Discord user IDs holding shifts ending after `curr_time`, or
+        `None` if the rotation does not exist in `server_id`.
+    """
+    return await handle_get_rotation_scheduled_holder_ids(
+        rotation_id=rotation_id,
+        server_id=server_id,
+        curr_time=curr_time,
     )

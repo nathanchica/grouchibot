@@ -724,6 +724,72 @@ class ApplyRotationSlotSwapResult:
             object.__setattr__(self, "moved_from_b_end_utc", end_b)
 
 
+@dataclass(frozen=True, slots=True)
+class UserRotationRef:
+    """Cross-server reference to a rotation where a user is on the roster or holds a shift."""
+
+    server_id: int
+    rotation_id: UUID
+    status: RotationStatus
+    started_at: datetime | None
+    is_roster_member: bool
+    has_active_or_future_shift: bool
+
+    def __post_init__(self) -> None:
+        validate_positive_snowflake(value=self.server_id, field_name="server_id")
+        normalized_started_at = _validate_rotation_ref_fields(
+            rotation_id=self.rotation_id,
+            status=self.status,
+            started_at=self.started_at,
+        )
+        if normalized_started_at is not None:
+            object.__setattr__(self, "started_at", normalized_started_at)
+
+
+@dataclass(frozen=True, slots=True)
+class GuildRotationMemberEntry:
+    """Permanent roster member entry for a rotation within a server."""
+
+    rotation_id: UUID
+    status: RotationStatus
+    started_at: datetime | None
+    user_id: int
+
+    def __post_init__(self) -> None:
+        normalized_started_at = _validate_rotation_ref_fields(
+            rotation_id=self.rotation_id,
+            status=self.status,
+            started_at=self.started_at,
+        )
+        validate_positive_snowflake(value=self.user_id, field_name="user_id")
+        if normalized_started_at is not None:
+            object.__setattr__(self, "started_at", normalized_started_at)
+
+
+@dataclass(frozen=True, slots=True)
+class VacateRotationShiftsForUsersResult:
+    """Outcome of vacating active and upcoming shifts for one or more users in a rotation."""
+
+    rotation: Rotation
+    vacated_shifts: tuple[VacatedRotationShift, ...] = ()
+
+
+def _validate_rotation_ref_fields(
+    *,
+    rotation_id: UUID,
+    status: RotationStatus,
+    started_at: datetime | None,
+) -> datetime | None:
+    """Validates shared rotation reference fields and normalizes `started_at` to UTC."""
+    if not isinstance(rotation_id, UUID):
+        raise ValueError("rotation_id must be a UUID")
+    if not isinstance(status, RotationStatus):
+        raise ValueError("status must be a RotationStatus value")
+    if started_at is None:
+        return None
+    return ensure_utc_datetime(started_at)
+
+
 def _validate_vacate_fields(
     *,
     removed_user_id: int,

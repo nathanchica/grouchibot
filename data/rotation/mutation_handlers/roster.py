@@ -5,12 +5,11 @@ from data.common.errors import PartyCapacityError, PartyLeaderCapacityError
 from data.common.types import SnowflakeInput, UUIDInput
 from data.party.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS, PartyMembershipType
 from data.party.models import PartyLeader, PartyMember
-from data.rotation.executors import common as common_executors
 from data.rotation.executors import roster as roster_executors
 from data.rotation.mutation_handlers.common import (
     LockedRotationContext,
-    reload_rotation_after_write,
     run_locked_rotation_tx,
+    touch_and_reload_rotation,
 )
 from data.rotation.types import (
     CreateRotationLeadersResult,
@@ -77,17 +76,12 @@ async def handle_create_rotation_members(
             for uid in to_create
         ]
         await roster_executors.insert_rotation_member_rows(session=ctx.session, members=new_rows)
-        await common_executors.touch_rotation_updated_at(
-            session=ctx.session,
-            rotation_id=params.rotation_id,
-            curr_time=params.curr_time,
-            touch_party=True,
-        )
-
-        refreshed = await reload_rotation_after_write(
+        refreshed = await touch_and_reload_rotation(
             session=ctx.session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
+            curr_time=params.curr_time,
+            touch_party=True,
         )
         return CreateRotationMembersResult(
             rotation=refreshed,
@@ -146,16 +140,12 @@ async def handle_remove_rotation_member(
         if not changed:
             return RemoveRotationMemberResult(rotation=ctx.rotation, removed=False)
 
-        await common_executors.touch_rotation_updated_at(
-            session=ctx.session,
-            rotation_id=params.rotation_id,
-            curr_time=params.curr_time,
-            touch_party=True,
-        )
-        refreshed = await reload_rotation_after_write(
+        refreshed = await touch_and_reload_rotation(
             session=ctx.session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
+            curr_time=params.curr_time,
+            touch_party=True,
         )
         return RemoveRotationMemberResult(
             rotation=refreshed,
@@ -216,17 +206,12 @@ async def handle_create_rotation_leaders(
             for uid in to_create
         ]
         await roster_executors.insert_rotation_leader_rows(session=ctx.session, leaders=leader_rows)
-        await common_executors.touch_rotation_updated_at(
-            session=ctx.session,
-            rotation_id=params.rotation_id,
-            curr_time=params.curr_time,
-            touch_party=True,
-        )
-
-        refreshed = await reload_rotation_after_write(
+        refreshed = await touch_and_reload_rotation(
             session=ctx.session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
+            curr_time=params.curr_time,
+            touch_party=True,
         )
         return CreateRotationLeadersResult(
             rotation=refreshed,
@@ -285,16 +270,12 @@ async def handle_delete_rotation_leaders(
                 skipped_user_ids=skipped_ids,
             )
 
-        await common_executors.touch_rotation_updated_at(
-            session=ctx.session,
-            rotation_id=params.rotation_id,
-            curr_time=params.curr_time,
-            touch_party=True,
-        )
-        refreshed = await reload_rotation_after_write(
+        refreshed = await touch_and_reload_rotation(
             session=ctx.session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
+            curr_time=params.curr_time,
+            touch_party=True,
         )
         return DeleteRotationLeadersResult(
             rotation=refreshed,

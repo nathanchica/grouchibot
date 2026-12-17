@@ -216,11 +216,11 @@ async def clear_rotation_slot_seeds_for_user(
     return list(result.scalars().all())
 
 
-async def vacate_rotation_shifts_for_user(
+async def vacate_rotation_shifts_for_users(
     *,
     session: AsyncSession,
     rotation_id: UUID,
-    user_id: int,
+    user_ids: Sequence[int],
     curr_time: datetime,
 ) -> list[VacatedRotationShift]:
     """Truncates active shifts at `curr_time`, deletes upcoming shifts, and cancels linked active fill requests.
@@ -230,12 +230,16 @@ async def vacate_rotation_shifts_for_user(
     Args:
         session: Active SQLAlchemy async session inside a transaction.
         rotation_id: Normalized rotation UUID primary key.
-        user_id: Normalized target user Discord snowflake ID.
+        user_ids: Sequence of target user Discord snowflake IDs (deduplicated).
         curr_time: Current UTC cutoff timestamp for truncating active shifts and deleting future ones.
 
     Returns:
         List of `VacatedRotationShift` summaries ordered by `vacated_start_utc`, `slot_id`, and `shift_id`.
     """
+    unique_user_ids = list(dict.fromkeys(user_ids))
+    if not unique_user_ids:
+        return []
+
     shifts_statement = (
         select(
             RotationShift.id,
@@ -248,7 +252,7 @@ async def vacate_rotation_shifts_for_user(
         )
         .where(
             RotationShift.rotation_id == rotation_id,
-            RotationShift.user_id == user_id,
+            RotationShift.user_id.in_(unique_user_ids),
             RotationShift.end_utc > curr_time,
         )
         .order_by(RotationShift.start_utc.asc(), RotationShift.id.asc())
@@ -331,6 +335,34 @@ async def vacate_rotation_shifts_for_user(
 
     vacated.sort(key=lambda item: (item.vacated_start_utc, item.slot_id, item.shift_id))
     return vacated
+
+
+async def vacate_rotation_shifts_for_user(
+    *,
+    session: AsyncSession,
+    rotation_id: UUID,
+    user_id: int,
+    curr_time: datetime,
+) -> list[VacatedRotationShift]:
+    """Truncates active shifts at `curr_time`, deletes upcoming shifts, and cancels linked active fill requests.
+
+    Completed historical shifts (`end_utc <= curr_time`) are left untouched.
+
+    Args:
+        session: Active SQLAlchemy async session inside a transaction.
+        rotation_id: Normalized rotation UUID primary key.
+        user_id: Normalized target user Discord snowflake ID.
+        curr_time: Current UTC cutoff timestamp for truncating active shifts and deleting future ones.
+
+    Returns:
+        List of `VacatedRotationShift` summaries ordered by `vacated_start_utc`, `slot_id`, and `shift_id`.
+    """
+    return await vacate_rotation_shifts_for_users(
+        session=session,
+        rotation_id=rotation_id,
+        user_ids=(user_id,),
+        curr_time=curr_time,
+    )
 
 
 async def insert_rotation_leader_rows(

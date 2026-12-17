@@ -576,3 +576,34 @@ class ApplyRotationSlotSwapInput(DataInputModel):
         if self.slot_a_id == self.slot_b_id:
             raise ValueError("slot_a_id and slot_b_id must be distinct")
         return self
+
+
+class GetUserRotationsInput(DataInputModel):
+    """Validated input parameters for listing rotations referencing a user."""
+
+    user_id: SnowflakeId
+    curr_time: UtcDatetime
+    server_id: SnowflakeId | None = None
+
+
+class GetGuildRotationRosterMembersInput(DataInputModel):
+    """Validated input parameters for listing all permanent rotation roster members in a server."""
+
+    server_id: SnowflakeId
+
+
+class GetRotationScheduledHolderIdsInput(DataInputModel):
+    """Validated input parameters for listing distinct users holding active or future shifts."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    curr_time: UtcDatetime
+
+
+class VacateRotationShiftsForUsersInput(DataInputModel):
+    """Validated input parameters for vacating active and upcoming shifts for target users."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    user_ids: Annotated[UniqueSnowflakes, Field(min_length=1)]
+    curr_time: UtcDatetime
