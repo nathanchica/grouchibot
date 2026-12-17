@@ -1,3 +1,4 @@
+from datetime import timedelta
 from enum import StrEnum
 from typing import Annotated
 from uuid import UUID
@@ -35,9 +36,12 @@ from data.rotation.constants import (
     DEFAULT_ROTATION_MEMBERS_PAGE_SIZE,
     DEFAULT_ROTATION_PAGE_SIZE,
     MAX_ROTATION_TEAMS,
+    MAX_SHIFT_DURATION_HOURS,
+    MAX_SHIFT_DURATION_SECONDS,
     MAX_TEAM_SLOTS,
     ROTATION_SLOT_NAME_MAX_LENGTH,
     ROTATION_TEAM_NAME_MAX_LENGTH,
+    SHIFT_STEP_SECONDS,
     RotationStatus,
 )
 from data.rotation.types import RotationShiftEndUpdate, RotationShiftWrite
@@ -102,6 +106,21 @@ def _coerce_rotation_slot_name(value: object) -> str:
 
 RotationTeamName = Annotated[str, BeforeValidator(_coerce_rotation_team_name)]
 RotationSlotName = Annotated[str, BeforeValidator(_coerce_rotation_slot_name)]
+
+
+def _validate_seed_duration_seconds(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("duration_seconds must be an integer or None")
+    if value < SHIFT_STEP_SECONDS or value > MAX_SHIFT_DURATION_SECONDS:
+        raise ValueError(f"duration_seconds must be between {SHIFT_STEP_SECONDS} and {MAX_SHIFT_DURATION_SECONDS}")
+    if value % SHIFT_STEP_SECONDS != 0:
+        raise ValueError(f"duration_seconds must be a multiple of {SHIFT_STEP_SECONDS} seconds")
+    return value
+
+
+SeedDurationSeconds = Annotated[int | None, BeforeValidator(_validate_seed_duration_seconds)]
 
 
 class _RotationLookupMixin(DataInputModel):
@@ -473,3 +492,87 @@ class StopRotationInput(DataInputModel):
     server_id: SnowflakeId
     curr_time: UtcDatetime
     allow_already_stopped: bool = False
+
+
+class FindUserShiftOverlapInput(DataInputModel):
+    """Validated input parameters for finding a server-wide overlapping shift for a user."""
+
+    server_id: SnowflakeId
+    user_id: SnowflakeId
+    start_utc: UtcDatetime
+    end_utc: UtcDatetime
+    exclude_rotation_id: NormalizedUUID | None = None
+    exclude_slot_ids: UniqueUUIDTuple = ()
+
+    @model_validator(mode="after")
+    def _validate_window(self) -> "FindUserShiftOverlapInput":
+        if self.end_utc <= self.start_utc:
+            raise ValueError("end_utc must be after start_utc")
+        return self
+
+
+class SetRotationSlotSeedInput(DataInputModel):
+    """Validated input parameters for setting a pre-start seed on a stopped rotation slot."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    slot_id: NormalizedUUID
+    user_id: SnowflakeId
+    duration_seconds: SeedDurationSeconds = None
+    curr_time: UtcDatetime
+
+
+class ClearRotationSlotSeedInput(DataInputModel):
+    """Validated input parameters for clearing a pre-start seed on a stopped rotation slot."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    slot_id: NormalizedUUID
+    curr_time: UtcDatetime
+
+
+class ApplyRotationSlotAssignInput(DataInputModel):
+    """Validated input parameters for manually assigning a player to a slot interval."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    slot_id: NormalizedUUID
+    user_id: SnowflakeId
+    start_utc: UtcDatetime
+    end_utc: UtcDatetime
+    curr_time: UtcDatetime
+
+    @model_validator(mode="after")
+    def _validate_shift_bounds(self) -> "ApplyRotationSlotAssignInput":
+        if self.end_utc <= self.start_utc:
+            raise ValueError("end_utc must be after start_utc")
+        if self.end_utc - self.start_utc > timedelta(hours=MAX_SHIFT_DURATION_HOURS):
+            raise ValueError(f"Shift duration cannot exceed {MAX_SHIFT_DURATION_HOURS} hours")
+        return self
+
+
+class ApplyRotationSlotUnassignInput(DataInputModel):
+    """Validated input parameters for vacating a slot's contiguous shift chain from a target time."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    slot_id: NormalizedUUID
+    target_utc: UtcDatetime
+    is_now: bool
+    curr_time: UtcDatetime
+
+
+class ApplyRotationSlotSwapInput(DataInputModel):
+    """Validated input parameters for immediately swapping active shift chains between two slots."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    slot_a_id: NormalizedUUID
+    slot_b_id: NormalizedUUID
+    curr_time: UtcDatetime
+
+    @model_validator(mode="after")
+    def _validate_distinct_slots(self) -> "ApplyRotationSlotSwapInput":
+        if self.slot_a_id == self.slot_b_id:
+            raise ValueError("slot_a_id and slot_b_id must be distinct")
+        return self

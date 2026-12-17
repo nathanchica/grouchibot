@@ -486,3 +486,272 @@ class StopRotationResult:
     cancelled_fill_request_ids: tuple[UUID, ...] = ()
     deleted_opt_out_count: int = 0
     previous_sticky_message_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class UserShiftOverlapConflict:
+    """Details of an existing running shift that blocks a manual override for the same user."""
+
+    rotation_id: UUID
+    alias: str
+    team_id: UUID
+    team_name: str
+    slot_id: UUID
+    slot_name: str
+    start_utc: datetime
+    end_utc: datetime
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.rotation_id, UUID):
+            raise ValueError("rotation_id must be a UUID")
+        if not isinstance(self.team_id, UUID):
+            raise ValueError("team_id must be a UUID")
+        if not isinstance(self.slot_id, UUID):
+            raise ValueError("slot_id must be a UUID")
+        start_utc = ensure_utc_datetime(self.start_utc)
+        end_utc = ensure_utc_datetime(self.end_utc)
+        if end_utc <= start_utc:
+            raise ValueError("end_utc must be after start_utc")
+        # Frozen dataclasses block normal assignment, so update normalized UTC timestamps via object.__setattr__.
+        object.__setattr__(self, "start_utc", start_utc)
+        object.__setattr__(self, "end_utc", end_utc)
+
+
+@dataclass(frozen=True, slots=True)
+class DisplacedRotationShift:
+    """Details of an upcoming or active shift overwritten or trimmed during a manual slot override."""
+
+    shift_id: UUID
+    team_id: UUID
+    team_name: str
+    slot_id: UUID
+    slot_name: str
+    user_id: int
+    displaced_start_utc: datetime
+    displaced_end_utc: datetime
+    original_start_utc: datetime
+    original_end_utc: datetime
+    checkin_message_id: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.shift_id, UUID):
+            raise ValueError("shift_id must be a UUID")
+        if not isinstance(self.team_id, UUID):
+            raise ValueError("team_id must be a UUID")
+        if not isinstance(self.slot_id, UUID):
+            raise ValueError("slot_id must be a UUID")
+        validate_positive_snowflake(value=self.user_id, field_name="user_id")
+        if self.checkin_message_id is not None:
+            validate_positive_snowflake(value=self.checkin_message_id, field_name="checkin_message_id")
+        disp_start = ensure_utc_datetime(self.displaced_start_utc)
+        disp_end = ensure_utc_datetime(self.displaced_end_utc)
+        orig_start = ensure_utc_datetime(self.original_start_utc)
+        orig_end = ensure_utc_datetime(self.original_end_utc)
+        if disp_end <= disp_start:
+            raise ValueError("displaced_end_utc must be after displaced_start_utc")
+        if orig_end <= orig_start:
+            raise ValueError("original_end_utc must be after original_start_utc")
+        if disp_start < orig_start or disp_end > orig_end:
+            raise ValueError("displaced interval must fall within [original_start_utc, original_end_utc)")
+        # Frozen dataclasses block normal assignment, so update normalized UTC timestamps via object.__setattr__.
+        object.__setattr__(self, "displaced_start_utc", disp_start)
+        object.__setattr__(self, "displaced_end_utc", disp_end)
+        object.__setattr__(self, "original_start_utc", orig_start)
+        object.__setattr__(self, "original_end_utc", orig_end)
+
+
+@dataclass(frozen=True, slots=True)
+class SlotIntervalOverrideResult:
+    """Executor-level result of overwriting a time interval on a single slot with a manual shift."""
+
+    inserted_shift: RotationShift
+    displaced_shifts: tuple[DisplacedRotationShift, ...] = ()
+    cancelled_fill_request_ids: tuple[UUID, ...] = ()
+    cancelled_fill_prompt_message_ids: tuple[int, ...] = ()
+    superseded_checkin_message_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class VacateSlotChainResult:
+    """Executor-level result of vacating a contiguous same-user shift chain on a slot."""
+
+    removed_user_id: int
+    vacated_start_utc: datetime
+    vacated_end_utc: datetime
+    opt_out_id: UUID
+    cancelled_fill_request_ids: tuple[UUID, ...] = ()
+    cancelled_fill_prompt_message_ids: tuple[int, ...] = ()
+    superseded_checkin_message_ids: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        vac_start, vac_end = _validate_vacate_fields(
+            removed_user_id=self.removed_user_id,
+            opt_out_id=self.opt_out_id,
+            vacated_start_utc=self.vacated_start_utc,
+            vacated_end_utc=self.vacated_end_utc,
+        )
+        object.__setattr__(self, "vacated_start_utc", vac_start)
+        object.__setattr__(self, "vacated_end_utc", vac_end)
+
+
+@dataclass(frozen=True, slots=True)
+class TwoSlotSwapResult:
+    """Executor-level result of immediately swapping active chains between two rotation slots."""
+
+    moved_from_a_user_id: int | None
+    moved_from_a_end_utc: datetime | None
+    moved_from_b_user_id: int | None
+    moved_from_b_end_utc: datetime | None
+    inserted_shifts: tuple[RotationShift, ...] = ()
+    displaced_shifts: tuple[DisplacedRotationShift, ...] = ()
+    cancelled_fill_request_ids: tuple[UUID, ...] = ()
+    cancelled_fill_prompt_message_ids: tuple[int, ...] = ()
+    superseded_checkin_message_ids: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        end_a = _validate_optional_swap_leg(
+            user_id=self.moved_from_a_user_id,
+            end_utc=self.moved_from_a_end_utc,
+            leg_label="a",
+        )
+        end_b = _validate_optional_swap_leg(
+            user_id=self.moved_from_b_user_id,
+            end_utc=self.moved_from_b_end_utc,
+            leg_label="b",
+        )
+        if end_a is not None:
+            object.__setattr__(self, "moved_from_a_end_utc", end_a)
+        if end_b is not None:
+            object.__setattr__(self, "moved_from_b_end_utc", end_b)
+
+
+@dataclass(frozen=True, slots=True)
+class SetRotationSlotSeedResult:
+    """Outcome of setting or updating a pre-start seed assignment on a stopped rotation slot."""
+
+    rotation: Rotation
+    team: RotationTeam
+    slot: RotationSlot
+    seeded_user_id: int
+    seeded_duration_seconds: int | None
+    previous_seeded_user_id: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class ClearRotationSlotSeedResult:
+    """Outcome of clearing a pre-start seed assignment from a stopped rotation slot."""
+
+    rotation: Rotation
+    team: RotationTeam
+    slot: RotationSlot
+    cleared: bool
+    previous_seeded_user_id: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class ApplyRotationSlotAssignResult:
+    """Outcome of applying a manual slot assignment onto a running rotation."""
+
+    rotation: Rotation
+    team: RotationTeam
+    slot: RotationSlot
+    inserted_shift: RotationShift
+    displaced_shifts: tuple[DisplacedRotationShift, ...] = ()
+    cancelled_fill_request_ids: tuple[UUID, ...] = ()
+    cancelled_fill_prompt_message_ids: tuple[int, ...] = ()
+    superseded_checkin_message_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ApplyRotationSlotUnassignResult:
+    """Outcome of vacating a contiguous shift chain and recording a `slot_unassigned` opt-out."""
+
+    rotation: Rotation
+    team: RotationTeam
+    slot: RotationSlot
+    removed_user_id: int
+    vacated_start_utc: datetime
+    vacated_end_utc: datetime
+    opt_out_id: UUID
+    cancelled_fill_request_ids: tuple[UUID, ...] = ()
+    cancelled_fill_prompt_message_ids: tuple[int, ...] = ()
+    superseded_checkin_message_ids: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        vac_start, vac_end = _validate_vacate_fields(
+            removed_user_id=self.removed_user_id,
+            opt_out_id=self.opt_out_id,
+            vacated_start_utc=self.vacated_start_utc,
+            vacated_end_utc=self.vacated_end_utc,
+        )
+        object.__setattr__(self, "vacated_start_utc", vac_start)
+        object.__setattr__(self, "vacated_end_utc", vac_end)
+
+
+@dataclass(frozen=True, slots=True)
+class ApplyRotationSlotSwapResult:
+    """Outcome of immediately swapping active chains between two slots in a running rotation."""
+
+    rotation: Rotation
+    team_a: RotationTeam
+    slot_a: RotationSlot
+    team_b: RotationTeam
+    slot_b: RotationSlot
+    moved_from_a_user_id: int | None
+    moved_from_a_end_utc: datetime | None
+    moved_from_b_user_id: int | None
+    moved_from_b_end_utc: datetime | None
+    inserted_shifts: tuple[RotationShift, ...] = ()
+    displaced_shifts: tuple[DisplacedRotationShift, ...] = ()
+    cancelled_fill_request_ids: tuple[UUID, ...] = ()
+    cancelled_fill_prompt_message_ids: tuple[int, ...] = ()
+    superseded_checkin_message_ids: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        end_a = _validate_optional_swap_leg(
+            user_id=self.moved_from_a_user_id,
+            end_utc=self.moved_from_a_end_utc,
+            leg_label="a",
+        )
+        end_b = _validate_optional_swap_leg(
+            user_id=self.moved_from_b_user_id,
+            end_utc=self.moved_from_b_end_utc,
+            leg_label="b",
+        )
+        if end_a is not None:
+            object.__setattr__(self, "moved_from_a_end_utc", end_a)
+        if end_b is not None:
+            object.__setattr__(self, "moved_from_b_end_utc", end_b)
+
+
+def _validate_vacate_fields(
+    *,
+    removed_user_id: int,
+    opt_out_id: UUID,
+    vacated_start_utc: datetime,
+    vacated_end_utc: datetime,
+) -> tuple[datetime, datetime]:
+    """Validates common fields on slot-unassign result DTOs and returns normalized UTC bounds."""
+    validate_positive_snowflake(value=removed_user_id, field_name="removed_user_id")
+    if not isinstance(opt_out_id, UUID):
+        raise ValueError("opt_out_id must be a UUID")
+    vac_start = ensure_utc_datetime(vacated_start_utc)
+    vac_end = ensure_utc_datetime(vacated_end_utc)
+    if vac_end <= vac_start:
+        raise ValueError("vacated_end_utc must be after vacated_start_utc")
+    return vac_start, vac_end
+
+
+def _validate_optional_swap_leg(
+    *,
+    user_id: int | None,
+    end_utc: datetime | None,
+    leg_label: str,
+) -> datetime | None:
+    """Validates that a swap leg has both user_id and end_utc set together, or neither."""
+    if (user_id is None) != (end_utc is None):
+        raise ValueError(f"moved_from_{leg_label}_user_id and moved_from_{leg_label}_end_utc must both be set or None")
+    if user_id is None or end_utc is None:
+        return None
+    validate_positive_snowflake(value=user_id, field_name=f"moved_from_{leg_label}_user_id")
+    return ensure_utc_datetime(end_utc)

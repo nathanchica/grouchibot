@@ -6,6 +6,12 @@ import portion
 import pytest
 
 from data.rotation.constants import RotationCheckinStatus, RotationShiftSource
+from data.rotation.grid import (
+    ceil_30m,
+    floor_30m,
+    is_on_30m_grid,
+    round_nearest_30m,
+)
 from services.availability.projection import project_user_availability_in_utc
 from services.availability.types import MINUTES_PER_DAY, WeeklyAvailabilityWindow
 from services.rotation.engine import (
@@ -21,14 +27,10 @@ from services.rotation.engine import (
 )
 from services.rotation.grid import (
     build_schedule_blocks,
-    ceil_30m,
     compute_default_recompute_start_utc,
     compute_horizon_end_utc,
     compute_open_gaps,
-    floor_30m,
     intervals_to_portion,
-    is_on_30m_grid,
-    round_nearest_30m,
 )
 
 

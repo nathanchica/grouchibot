@@ -221,6 +221,7 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "get_rotation_slot",
         "get_rotation_scheduling_snapshot",
         "get_running_rotations_for_server",
+        "find_user_shift_overlap_conflict",
         "search_rotation_teams_autocomplete",
         "search_rotation_slots_autocomplete",
     },
@@ -242,6 +243,11 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "sync_rotation_shifts",
         "start_rotation_schedule",
         "stop_rotation_schedule",
+        "set_rotation_slot_seed",
+        "clear_rotation_slot_seed",
+        "apply_rotation_slot_assign",
+        "apply_rotation_slot_unassign",
+        "apply_rotation_slot_swap",
     },
 }
 
@@ -406,6 +412,32 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "delete_rotation_slot_row",
         "select_permanent_member_ids_in_set",
         "replace_rotation_slot_priorities",
+    },
+    "data.rotation.executors.overrides": {
+        "select_user_shift_overlap_conflict",
+        "select_slot_shifts_in_window",
+        "update_rotation_slot_seed",
+        "cancel_or_trim_overlapped_fill_requests",
+        "insert_rotation_opt_out",
+        "apply_slot_interval_override",
+        "vacate_contiguous_slot_chain",
+        "apply_two_slot_immediate_swap",
+    },
+    "data.rotation.executors.overrides.common": {
+        "select_user_shift_overlap_conflict",
+        "select_slot_shifts_in_window",
+        "update_rotation_slot_seed",
+        "cancel_or_trim_overlapped_fill_requests",
+        "insert_rotation_opt_out",
+    },
+    "data.rotation.executors.overrides.assign": {
+        "apply_slot_interval_override",
+    },
+    "data.rotation.executors.overrides.unassign": {
+        "vacate_contiguous_slot_chain",
+    },
+    "data.rotation.executors.overrides.swap": {
+        "apply_two_slot_immediate_swap",
     },
 }
 
