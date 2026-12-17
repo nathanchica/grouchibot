@@ -84,11 +84,11 @@ def _format_inline_initial_slot(
             return f"• **{escaped_slot}** - <@{assignment.user_id}> (until {end_time})"
         return f"• **{escaped_slot}** - <@{assignment.user_id}> (starting soon)"
 
-    seeded_suffix = " (seeded)" if assignment.was_seeded else ""
+    assigned_suffix = " (assigned)" if assignment.was_seeded else ""
     if assignment.end_utc is not None:
         end_time = format_discord_timestamp(timestamp=assignment.end_utc, style="t")
-        return f"• **{escaped_slot}** - <@{assignment.user_id}> (until {end_time}){seeded_suffix}"
-    return f"• **{escaped_slot}** - <@{assignment.user_id}>{seeded_suffix}"
+        return f"• **{escaped_slot}** - <@{assignment.user_id}> (until {end_time}){assigned_suffix}"
+    return f"• **{escaped_slot}** - <@{assignment.user_id}>{assigned_suffix}"
 
 
 def _format_bounded_initial_holders(

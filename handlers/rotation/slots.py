@@ -1,8 +1,22 @@
+"""Slash command handlers for rotation slot management and lead slot overrides."""
+
 import logging
 
 import discord
+from discord.ext import commands
 
-from handlers.rotation.common import execute_ephemeral_rotation_command, send_ephemeral_embed
+from handlers.rotation.common import (
+    execute_bound_rotation_command,
+    execute_ephemeral_rotation_command,
+    publish_public_rotation_view,
+    send_deferred_ephemeral_embed,
+    send_ephemeral_embed,
+)
+from services.rotation.overrides import (
+    assign_rotation_slot,
+    swap_rotation_slots,
+    unassign_rotation_slot,
+)
 from services.rotation.slots import (
     add_rotation_slot,
     load_slot_priority_editor,
@@ -15,6 +29,15 @@ from views.rotation.delete_view import SlotDeleteConfirmView
 from views.rotation.formatting.notices import (
     format_rotation_slot_added_message,
     format_rotation_slot_renamed_message,
+)
+from views.rotation.formatting.overrides import (
+    format_rotation_slot_seed_cleared_message,
+    format_rotation_slot_seeded_message,
+)
+from views.rotation.override_views import (
+    build_rotation_slot_assigned_view,
+    build_rotation_slot_unassigned_view,
+    build_rotation_slots_swapped_view,
 )
 from views.rotation.priority_view import SlotPriorityEditorView
 
@@ -156,3 +179,158 @@ async def handle_slash_rotation_slot_priority(
         interaction=interaction,
     )
     await edit_original_view(interaction=interaction, view=view)
+
+
+async def handle_slash_rotation_slot_assign(
+    *,
+    bot: commands.Bot,
+    interaction: discord.Interaction,
+    slot: str,
+    user: discord.Member,
+    duration: str | None = None,
+    when: str | None = None,
+    team: str | None = None,
+) -> None:
+    """Pre-seeds a stopped slot ephemerally or manually assigns a running slot publicly (Leader/Admin only)."""
+    # Phase 1: Validate guild scope, run the assign service, and load the guild embed color.
+    executed = await execute_bound_rotation_command(
+        bot=bot,
+        interaction=interaction,
+        action="slot_assign",
+        command_label="/rotation slot assign",
+        log=logger,
+        default_ephemeral=True,
+        operation=lambda ctx, rotation_ref: assign_rotation_slot(
+            ctx=ctx,
+            actor=interaction.user,
+            rotation=rotation_ref,
+            slot=slot,
+            target=user,
+            raw_duration=duration,
+            raw_when=when,
+            team=team,
+        ),
+    )
+    if executed is None:
+        return
+
+    _ctx, outcome, embed_color, is_ephemeral = executed
+    # Phase 2: Stopped rotations always reply ephemerally (even if deferred publicly before a stop race);
+    # running rotations post the public assignment card with conditional target mentions.
+    if outcome.mode == "seeded":
+        await send_deferred_ephemeral_embed(
+            interaction=interaction,
+            description=format_rotation_slot_seeded_message(outcome=outcome),
+            embed_color=embed_color,
+            is_ephemeral=is_ephemeral,
+            log=logger,
+        )
+        return
+
+    view, allowed_mentions = build_rotation_slot_assigned_view(outcome=outcome, embed_color=embed_color)
+    await publish_public_rotation_view(
+        interaction=interaction,
+        view=view,
+        is_ephemeral=is_ephemeral,
+        ephemeral_confirmation="Slot assigned.",
+        allowed_mentions=allowed_mentions,
+        log=logger,
+    )
+
+
+async def handle_slash_rotation_slot_unassign(
+    *,
+    bot: commands.Bot,
+    interaction: discord.Interaction,
+    slot: str,
+    when: str | None = None,
+    team: str | None = None,
+) -> None:
+    """Clears a stopped slot seed ephemerally or vacates a running slot shift chain publicly (Leader/Admin only)."""
+    # Phase 1: Validate guild scope, run the unassign service, and load the guild embed color.
+    executed = await execute_bound_rotation_command(
+        bot=bot,
+        interaction=interaction,
+        action="slot_unassign",
+        command_label="/rotation slot unassign",
+        log=logger,
+        default_ephemeral=True,
+        operation=lambda ctx, rotation_ref: unassign_rotation_slot(
+            ctx=ctx,
+            actor=interaction.user,
+            rotation=rotation_ref,
+            slot=slot,
+            raw_when=when,
+            team=team,
+        ),
+    )
+    if executed is None:
+        return
+
+    _ctx, outcome, embed_color, is_ephemeral = executed
+    # Phase 2: Stopped rotations always reply ephemerally (even after a defer race);
+    # running rotations post a non-pinging public unassign card.
+    if outcome.mode == "seed_cleared":
+        await send_deferred_ephemeral_embed(
+            interaction=interaction,
+            description=format_rotation_slot_seed_cleared_message(outcome=outcome),
+            embed_color=embed_color,
+            is_ephemeral=is_ephemeral,
+            log=logger,
+        )
+        return
+
+    view = build_rotation_slot_unassigned_view(outcome=outcome, embed_color=embed_color)
+    await publish_public_rotation_view(
+        interaction=interaction,
+        view=view,
+        is_ephemeral=is_ephemeral,
+        ephemeral_confirmation="Slot unassigned.",
+        log=logger,
+    )
+
+
+async def handle_slash_rotation_slot_swap(
+    *,
+    bot: commands.Bot,
+    interaction: discord.Interaction,
+    slot_a: str,
+    slot_b: str,
+) -> None:
+    """Immediately swaps active holders between two slots in a running rotation (Leader/Admin only)."""
+    # Phase 1: Validate guild scope, run the swap service, and load the guild embed color.
+    executed = await execute_bound_rotation_command(
+        bot=bot,
+        interaction=interaction,
+        action="slot_swap",
+        command_label="/rotation slot swap",
+        log=logger,
+        default_ephemeral=False,
+        operation=lambda ctx, rotation_ref: swap_rotation_slots(
+            ctx=ctx,
+            actor=interaction.user,
+            rotation=rotation_ref,
+            slot_a=slot_a,
+            slot_b=slot_b,
+        ),
+    )
+    if executed is None:
+        return
+
+    _ctx, outcome, embed_color, is_ephemeral = executed
+    # Phase 2: Distinguish a two-way swap from a single-holder move into OPEN for the ephemeral placeholder,
+    # then publish the public swap card pinging only actively moved holders.
+    view, allowed_mentions = build_rotation_slots_swapped_view(outcome=outcome, embed_color=embed_color)
+    ephemeral_confirmation = (
+        "Slots swapped."
+        if outcome.moved_from_a_user_id is not None and outcome.moved_from_b_user_id is not None
+        else "Slot moved."
+    )
+    await publish_public_rotation_view(
+        interaction=interaction,
+        view=view,
+        is_ephemeral=is_ephemeral,
+        ephemeral_confirmation=ephemeral_confirmation,
+        allowed_mentions=allowed_mentions,
+        log=logger,
+    )

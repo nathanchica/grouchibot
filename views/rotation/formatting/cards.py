@@ -175,15 +175,28 @@ def format_rotation_slot_state(
             )
             if slot.seeded_duration_seconds is not None and slot.seeded_duration_seconds > 0:
                 duration_label = format_rotation_slot_duration(seconds=slot.seeded_duration_seconds)
-                state_text = f"Seeded: {holder} ({duration_label})"
+                state_text = f"Assigned: {holder} ({duration_label})"
             else:
-                state_text = f"Seeded: {holder}"
+                state_text = f"Assigned: {holder}"
         else:
             state_text = "OPEN"
 
     if slot.priority_count > 0:
         return f"{state_text} • {slot.priority_count} priority"
     return state_text
+
+
+def format_rotation_team_status_summary(
+    *,
+    team: RotationTeamSummary,
+    status: RotationStatus,
+) -> str:
+    """Formats a compact per-team slot count summary (`X/Y active` or `X slots, Y assigned`)."""
+    if status is RotationStatus.RUNNING:
+        return f"{team.active_slot_count}/{team.slot_count} active"
+    slot_noun = pluralize(count=team.slot_count, singular="slot")
+    assigned_suffix = f", {team.seeded_slot_count} assigned" if team.seeded_slot_count > 0 else ""
+    return f"{team.slot_count} {slot_noun}{assigned_suffix}"
 
 
 def format_rotation_info_teams(
@@ -235,12 +248,8 @@ def format_rotation_info_teams(
             text=team.name,
             max_length=max_team_name_length,
         )
-        if summary.status is RotationStatus.RUNNING:
-            rows.append(f"• **{escaped_team}** - {team.active_slot_count}/{team.slot_count} active")
-        else:
-            slot_noun = pluralize(count=team.slot_count, singular="slot")
-            seeded_suffix = f", {team.seeded_slot_count} seeded" if team.seeded_slot_count > 0 else ""
-            rows.append(f"• **{escaped_team}** - {team.slot_count} {slot_noun}{seeded_suffix}")
+        summary_text = format_rotation_team_status_summary(team=team, status=summary.status)
+        rows.append(f"• **{escaped_team}** - {summary_text}")
 
     rows.append("-# Select a team below to inspect individual team slots.")
     return "### Teams\n" + "\n".join(rows)

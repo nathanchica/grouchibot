@@ -54,6 +54,7 @@ from views.rotation.formatting.cards import (
     build_rotation_team_inspector_sections,
     format_rotation_info_header,
     format_rotation_members_roster,
+    format_rotation_team_status_summary,
 )
 from views.rotation.formatting.common import (
     MAX_ROTATION_INLINE_SLOTS,
@@ -84,12 +85,7 @@ def _build_team_select_options(
     options: list[discord.SelectOption] = []
     for index, team in enumerate(ordered, start=1):
         label = format_select_option_text(text=team.name, fallback=f"Team {index}")
-        if status is RotationStatus.RUNNING:
-            description = f"{team.active_slot_count}/{team.slot_count} active"
-        else:
-            slot_noun = "slot" if team.slot_count == 1 else "slots"
-            seeded_suffix = f", {team.seeded_slot_count} seeded" if team.seeded_slot_count > 0 else ""
-            description = f"{team.slot_count} {slot_noun}{seeded_suffix}"
+        description = format_rotation_team_status_summary(team=team, status=status)
         options.append(
             discord.SelectOption(
                 label=label,

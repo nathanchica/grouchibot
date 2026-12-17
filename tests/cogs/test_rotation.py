@@ -63,7 +63,15 @@ async def test_setup_registers_rotation_cog_slash_group_subgroup_and_policies():
 
     slot_group = slash_group.get_command("slot")
     assert isinstance(slot_group, app_commands.Group)
-    assert {cmd.name for cmd in slot_group.commands} == {"add", "rename", "remove", "priority"}
+    assert {cmd.name for cmd in slot_group.commands} == {
+        "add",
+        "rename",
+        "remove",
+        "priority",
+        "assign",
+        "unassign",
+        "swap",
+    }
 
     expected_policies = {
         "create": SlashDeferPolicy.NONE,
@@ -109,10 +117,19 @@ async def test_setup_registers_rotation_cog_slash_group_subgroup_and_policies():
         assert subcmd.description.startswith("(Leader/Admin) ")
 
     assert slot_group.description.startswith("(Leader/Admin) ")
-    for cmd_name in ("add", "rename", "remove", "priority"):
+    expected_slot_policies = {
+        "add": SlashDeferPolicy.EPHEMERAL,
+        "rename": SlashDeferPolicy.EPHEMERAL,
+        "remove": SlashDeferPolicy.EPHEMERAL,
+        "priority": SlashDeferPolicy.EPHEMERAL,
+        "assign": SlashDeferPolicy.PUBLIC_IN_RUNNING_ROTATION,
+        "unassign": SlashDeferPolicy.PUBLIC_IN_RUNNING_ROTATION,
+        "swap": SlashDeferPolicy.PUBLIC_IN_RUNNING_ROTATION,
+    }
+    for cmd_name, expected_policy in expected_slot_policies.items():
         subcmd = slot_group.get_command(cmd_name)
         assert isinstance(subcmd, app_commands.Command)
-        assert subcmd.extras[SLASH_DEFER_POLICY_EXTRA_KEY] is SlashDeferPolicy.EPHEMERAL
+        assert subcmd.extras[SLASH_DEFER_POLICY_EXTRA_KEY] is expected_policy
         assert subcmd.description.startswith("(Leader/Admin) ")
 
     # Parameter schemas & autocompletes.
@@ -220,6 +237,45 @@ async def test_setup_registers_rotation_cog_slash_group_subgroup_and_policies():
     ]
     assert slot_priority._params["slot"].autocomplete is cog._autocomplete_bound_slots.__func__
     assert slot_priority._params["team"].autocomplete is cog._autocomplete_bound_teams.__func__
+
+    slot_assign = slot_group.get_command("assign")
+    slot_unassign = slot_group.get_command("unassign")
+    slot_swap = slot_group.get_command("swap")
+    assert isinstance(slot_assign, app_commands.Command)
+    assert isinstance(slot_unassign, app_commands.Command)
+    assert isinstance(slot_swap, app_commands.Command)
+    assert [(p.name, p.required, p.type) for p in slot_assign.parameters] == [
+        ("slot", True, discord.AppCommandOptionType.string),
+        ("user", True, discord.AppCommandOptionType.user),
+        ("duration", False, discord.AppCommandOptionType.string),
+        ("when", False, discord.AppCommandOptionType.string),
+        ("team", False, discord.AppCommandOptionType.string),
+    ]
+    assert isinstance(slot_assign._params["user"]._annotation, app_commands.transformers.MemberTransformer)
+    assert slot_assign._params["slot"].autocomplete is cog._autocomplete_bound_slots.__func__
+    assert slot_assign._params["team"].autocomplete is cog._autocomplete_bound_teams.__func__
+
+    assert [(p.name, p.required, p.type) for p in slot_unassign.parameters] == [
+        ("slot", True, discord.AppCommandOptionType.string),
+        ("when", False, discord.AppCommandOptionType.string),
+        ("team", False, discord.AppCommandOptionType.string),
+    ]
+    assert slot_unassign._params["slot"].autocomplete is cog._autocomplete_bound_slots.__func__
+    assert slot_unassign._params["team"].autocomplete is cog._autocomplete_bound_teams.__func__
+
+    assert [(p.name, p.required, p.type) for p in slot_swap.parameters] == [
+        ("slot_a", True, discord.AppCommandOptionType.string),
+        ("slot_b", True, discord.AppCommandOptionType.string),
+    ]
+    assert slot_swap._params["slot_a"].autocomplete is cog._autocomplete_bound_slots.__func__
+    assert slot_swap._params["slot_b"].autocomplete is cog._autocomplete_bound_slots.__func__
+
+    # Verify no user-facing slash command or parameter description uses internal "seed" terminology.
+    for cmd in slash_group.walk_commands():
+        assert "seed" not in cmd.description.lower()
+        if isinstance(cmd, app_commands.Command):
+            for param in cmd.parameters:
+                assert "seed" not in param.description.lower()
 
 
 async def test_rotation_channel_transformer_preserves_raw_wrapper():
@@ -387,6 +443,45 @@ async def test_slash_callbacks_delegate_to_handlers():
     with patch("cogs.rotation.handle_slash_rotation_slot_priority", new=AsyncMock()) as mock_h:
         await cog.rotation_slot_priority_slash.callback(cog, interaction, slot="Top", team="ch19")
     mock_h.assert_awaited_once_with(interaction=interaction, slot="Top", team="ch19")
+
+    with patch("cogs.rotation.handle_slash_rotation_slot_assign", new=AsyncMock()) as mock_h:
+        await cog.rotation_slot_assign_slash.callback(
+            cog,
+            interaction,
+            slot="Top",
+            user=member,
+            duration="2h",
+            when="in 1h",
+            team="ch19",
+        )
+    mock_h.assert_awaited_once_with(
+        bot=bot,
+        interaction=interaction,
+        slot="Top",
+        user=member,
+        duration="2h",
+        when="in 1h",
+        team="ch19",
+    )
+
+    with patch("cogs.rotation.handle_slash_rotation_slot_unassign", new=AsyncMock()) as mock_h:
+        await cog.rotation_slot_unassign_slash.callback(cog, interaction, slot="Top", when="in 1h", team="ch19")
+    mock_h.assert_awaited_once_with(
+        bot=bot,
+        interaction=interaction,
+        slot="Top",
+        when="in 1h",
+        team="ch19",
+    )
+
+    with patch("cogs.rotation.handle_slash_rotation_slot_swap", new=AsyncMock()) as mock_h:
+        await cog.rotation_slot_swap_slash.callback(cog, interaction, slot_a="Top", slot_b="Bottom")
+    mock_h.assert_awaited_once_with(
+        bot=bot,
+        interaction=interaction,
+        slot_a="Top",
+        slot_b="Bottom",
+    )
 
 
 async def test_channel_and_thread_delete_listeners_delegate_to_handler():

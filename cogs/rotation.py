@@ -31,9 +31,12 @@ from handlers.rotation.rotations import (
 )
 from handlers.rotation.slots import (
     handle_slash_rotation_slot_add,
+    handle_slash_rotation_slot_assign,
     handle_slash_rotation_slot_priority,
     handle_slash_rotation_slot_remove,
     handle_slash_rotation_slot_rename,
+    handle_slash_rotation_slot_swap,
+    handle_slash_rotation_slot_unassign,
 )
 from handlers.rotation.teams import (
     handle_slash_rotation_team_add,
@@ -83,7 +86,7 @@ class RotationCog(
     )
     slot = app_commands.Group(
         name="slot",
-        description="(Leader/Admin) Manage rotation map slots and priorities",
+        description="(Leader/Admin) Manage rotation map slots, priorities, and assignments",
     )
 
     def __init__(self, bot: commands.Bot) -> None:
@@ -483,6 +486,93 @@ class RotationCog(
     ) -> None:
         """Opens the ephemeral priority member editor for `slot`."""
         await handle_slash_rotation_slot_priority(interaction=interaction, slot=slot, team=team)
+
+    @slot.command(
+        name="assign",
+        description="(Leader/Admin) Assign a player to a slot",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC_IN_RUNNING_ROTATION),
+    )
+    @app_commands.describe(
+        slot="Map slot to assign (or <team>:<slot>)",
+        user="Roster member to assign to this slot",
+        duration="Optional shift duration (30m to 18h in 30m steps, e.g. 2h or 1h 30m)",
+        when="Optional start time while running (e.g. now, in 2hrs, tomorrow 6pm; defaults to now)",
+        team="Optional team filter when multiple teams share a slot name",
+    )
+    @app_commands.autocomplete(slot=_autocomplete_bound_slots, team=_autocomplete_bound_teams)
+    async def rotation_slot_assign_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        slot: str,
+        user: discord.Member,
+        duration: str | None = None,
+        when: str | None = None,
+        team: str | None = None,
+    ) -> None:
+        """Pre-seeds a stopped slot ephemerally or assigns a running slot manually from `when`."""
+        await handle_slash_rotation_slot_assign(
+            bot=self.bot,
+            interaction=interaction,
+            slot=slot,
+            user=user,
+            duration=duration,
+            when=when,
+            team=team,
+        )
+
+    @slot.command(
+        name="unassign",
+        description="(Leader/Admin) Unassign a player from a slot",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC_IN_RUNNING_ROTATION),
+    )
+    @app_commands.describe(
+        slot="Map slot to unassign (or <team>:<slot>)",
+        when="Optional start time while running (e.g. now, in 2hrs, tomorrow 6pm; defaults to now)",
+        team="Optional team filter when multiple teams share a slot name",
+    )
+    @app_commands.autocomplete(slot=_autocomplete_bound_slots, team=_autocomplete_bound_teams)
+    async def rotation_slot_unassign_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        slot: str,
+        when: str | None = None,
+        team: str | None = None,
+    ) -> None:
+        """Clears a stopped slot seed ephemerally or vacates a running slot's contiguous chain."""
+        await handle_slash_rotation_slot_unassign(
+            bot=self.bot,
+            interaction=interaction,
+            slot=slot,
+            when=when,
+            team=team,
+        )
+
+    @slot.command(
+        name="swap",
+        description="(Leader/Admin) Immediately swap active holders between two slots",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC_IN_RUNNING_ROTATION),
+    )
+    @app_commands.describe(
+        slot_a="First slot to swap (or <team>:<slot>)",
+        slot_b="Second slot to swap (or <team>:<slot>)",
+    )
+    @app_commands.autocomplete(slot_a=_autocomplete_bound_slots, slot_b=_autocomplete_bound_slots)
+    async def rotation_slot_swap_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        slot_a: str,
+        slot_b: str,
+    ) -> None:
+        """Immediately swaps active shift holders between two slots in this rotation."""
+        await handle_slash_rotation_slot_swap(
+            bot=self.bot,
+            interaction=interaction,
+            slot_a=slot_a,
+            slot_b=slot_b,
+        )
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:

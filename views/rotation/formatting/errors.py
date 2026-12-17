@@ -433,12 +433,13 @@ def format_rotation_error_message(*, error: RotationError) -> str:
         case RotationErrorCode.STOPPED_WHEN_NOT_ALLOWED:
             if ctx.action == "slot_unassign":
                 return (
-                    "This rotation is currently stopped, so you can only clear pre-start seeds now. "
-                    "Omit `when` (or use `now`) to clear the seed, or start the rotation first with `/rotation start`."
+                    "This rotation is currently stopped, so you can only unassign slots immediately. "
+                    "Omit `when` (or use `now`) to clear the assignment, or start the rotation first with "
+                    "`/rotation start`."
                 )
             return (
-                "This rotation is currently stopped, so pre-start seeds take effect when `/rotation start` runs. "
-                "Omit `when` (or use `now`) to set a pre-start seed, or start the rotation first."
+                "This rotation is currently stopped, so assignments take effect when `/rotation start` runs. "
+                "Omit `when` (or use `now`) to assign the slot, or start the rotation first."
             )
         case RotationErrorCode.WHEN_OUTSIDE_HORIZON:
             if ctx.horizon_end_utc is not None:
@@ -455,8 +456,8 @@ def format_rotation_error_message(*, error: RotationError) -> str:
                 fallback="another slot",
             )
             return (
-                f"<@{ctx.user_id}> is already pre-seeded on {slot_label}. "
-                "Clear that seed first with `/rotation slot unassign` before seeding them here."
+                f"<@{ctx.user_id}> is already assigned to {slot_label}. "
+                "Unassign them there first with `/rotation slot unassign` before assigning them here."
             )
         case RotationErrorCode.TARGET_RESTRICTED:
             return (

@@ -1,8 +1,9 @@
 import asyncio
 import logging
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import discord
 import pytest
 from discord import app_commands
 
@@ -21,7 +22,10 @@ from handlers.rotation.common import (
     handle_slash_rotation_slot_autocomplete,
     handle_slash_rotation_team_autocomplete,
     is_positive_snowflake,
+    publish_public_rotation_view,
+    send_deferred_ephemeral_embed,
 )
+from services.availability.errors import AvailabilityError
 from services.errors import AdminPermissionError, DatabaseUnavailableError
 from services.rotation.errors import RotationError
 from services.rotation.types import RotationRef, SlotAutocompleteResult, TeamAutocompleteCandidate
@@ -427,6 +431,7 @@ async def test_execute_bound_rotation_command_deferral_and_error_routing():
     for exc, expected_outcome, expected_msg in (
         (AdminPermissionError(), MetricOutcome.REJECTED, ADMIN_PERMISSION_ERROR),
         (RotationError.already_running(alias="hene"), MetricOutcome.REJECTED, "already running"),
+        (AvailabilityError.timezone_required(action="find"), MetricOutcome.REJECTED, "/settings timezone"),
         (DatabaseUnavailableError("down"), MetricOutcome.DB_ERROR, GENERIC_ERROR),
         (RuntimeError("boom"), MetricOutcome.ERROR, GENERIC_ERROR),
     ):
@@ -446,3 +451,179 @@ async def test_execute_bound_rotation_command_deferral_and_error_routing():
         assert get_command_metric_outcome(target=err_ix) is expected_outcome
         err_ix.delete_original_response.assert_awaited_once()
         assert expected_msg.lower() in err_ix.followup.send.await_args.args[0].lower()
+
+
+async def test_send_deferred_ephemeral_embed(caplog: pytest.LogCaptureFixture):
+    log = logging.getLogger("tests.handlers.rotation.test_common")
+
+    # 1. Ephemeral defer edits original response in place with AllowedMentions.none().
+    eph_ix = make_interaction(response_done=True)
+    await send_deferred_ephemeral_embed(
+        interaction=eph_ix,
+        description="Seed saved.",
+        embed_color=0x112233,
+        is_ephemeral=True,
+        log=log,
+    )
+    eph_ix.delete_original_response.assert_not_awaited()
+    eph_ix.followup.send.assert_not_awaited()
+    edit_kwargs = eph_ix.edit_original_response.await_args.kwargs
+    assert edit_kwargs["embed"].description == "Seed saved."
+    assert edit_kwargs["embed"].color.value == 0x112233
+    assert edit_kwargs["allowed_mentions"].users is False
+
+    # 2. Public defer deletes thinking placeholder and sends ephemeral followup embed.
+    pub_ix = make_interaction(response_done=True)
+    await send_deferred_ephemeral_embed(
+        interaction=pub_ix,
+        description="Seed cleared.",
+        embed_color=0x224466,
+        is_ephemeral=False,
+        log=log,
+    )
+    pub_ix.delete_original_response.assert_awaited_once()
+    followup_kwargs = pub_ix.followup.send.await_args.kwargs
+    assert followup_kwargs["ephemeral"] is True
+    assert followup_kwargs["embed"].description == "Seed cleared."
+    assert followup_kwargs["embed"].color.value == 0x224466
+    assert followup_kwargs["allowed_mentions"].users is False
+
+    # 3. NotFound when deleting placeholder still sends ephemeral followup.
+    not_found_ix = make_interaction(response_done=True)
+    not_found_ix.delete_original_response = AsyncMock(
+        side_effect=discord.NotFound(MagicMock(status=404, reason="Not Found"), {"code": 10008, "message": "Gone"})
+    )
+    await send_deferred_ephemeral_embed(
+        interaction=not_found_ix,
+        description="Seed cleared.",
+        embed_color=0x224466,
+        is_ephemeral=False,
+        log=log,
+    )
+    assert not_found_ix.followup.send.await_args.kwargs["ephemeral"] is True
+
+    # 4. Other HTTPException when deleting placeholder aborts followup to avoid leaking publicly.
+    err_ix = make_interaction(response_done=True)
+    err_ix.delete_original_response = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=500, reason="Error"), {"code": 0, "message": "Boom"})
+    )
+    with caplog.at_level(logging.WARNING, logger="tests.handlers.rotation.test_common"):
+        await send_deferred_ephemeral_embed(
+            interaction=err_ix,
+            description="Seed cleared.",
+            embed_color=0x224466,
+            is_ephemeral=False,
+            log=log,
+        )
+    err_ix.followup.send.assert_not_awaited()
+    assert "Failed to delete deferred response (status=500)" in caplog.text
+
+
+async def test_publish_public_rotation_view(caplog: pytest.LogCaptureFixture):
+    log = logging.getLogger("tests.handlers.rotation.test_common")
+    allowed = discord.AllowedMentions(
+        users=[discord.Object(id=222)],
+        roles=False,
+        everyone=False,
+        replied_user=False,
+    )
+
+    # 1. Public defer edits the original response directly with view and allowed_mentions.
+    pub_ix = make_interaction(response_done=True)
+    pub_view = MagicMock(spec=discord.ui.LayoutView)
+    await publish_public_rotation_view(
+        interaction=pub_ix,
+        view=pub_view,
+        is_ephemeral=False,
+        ephemeral_confirmation="Done.",
+        allowed_mentions=allowed,
+        log=log,
+    )
+    pub_ix.edit_original_response.assert_awaited_once_with(view=pub_view, allowed_mentions=allowed)
+
+    # 2. Ephemeral defer with sendable channel posts publicly and updates the ephemeral placeholder.
+    cold_ix = make_interaction(response_done=True)
+    cold_ix.channel.send = AsyncMock()
+    cold_view = MagicMock(spec=discord.ui.LayoutView)
+    await publish_public_rotation_view(
+        interaction=cold_ix,
+        view=cold_view,
+        is_ephemeral=True,
+        ephemeral_confirmation="Slot assigned.",
+        allowed_mentions=allowed,
+        log=log,
+    )
+    cold_ix.channel.send.assert_awaited_once_with(view=cold_view, allowed_mentions=allowed)
+    cold_edit = cold_ix.edit_original_response.await_args.kwargs
+    assert cold_edit["content"] == "Slot assigned."
+    assert cold_edit["allowed_mentions"].users is False
+
+    # 3. Ephemeral defer with non-sendable channel logs warning and falls back without pinging.
+    no_send_ix = make_interaction(channel_id=None, raw_channel_id=555, response_done=True)
+    no_send_view = MagicMock(spec=discord.ui.LayoutView)
+    with caplog.at_level(logging.WARNING, logger="tests.handlers.rotation.test_common"):
+        await publish_public_rotation_view(
+            interaction=no_send_ix,
+            view=no_send_view,
+            is_ephemeral=True,
+            ephemeral_confirmation="Slot assigned.",
+            allowed_mentions=allowed,
+            log=log,
+        )
+    assert "cannot send publicly" in caplog.text
+    no_send_edit = no_send_ix.edit_original_response.await_args.kwargs
+    assert no_send_edit["view"] is no_send_view
+    assert no_send_edit["allowed_mentions"].users is False
+
+    # 4. Ephemeral defer where channel.send raises HTTPException logs warning and falls back without pinging.
+    http_ix = make_interaction(response_done=True)
+    http_ix.channel.send = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=403, reason="Forbidden"), {"code": 50013, "message": "No"})
+    )
+    http_view = MagicMock(spec=discord.ui.LayoutView)
+    with caplog.at_level(logging.WARNING, logger="tests.handlers.rotation.test_common"):
+        await publish_public_rotation_view(
+            interaction=http_ix,
+            view=http_view,
+            is_ephemeral=True,
+            ephemeral_confirmation="Slot assigned.",
+            allowed_mentions=allowed,
+            log=log,
+        )
+    assert "Failed to post public rotation view" in caplog.text
+    http_edit = http_ix.edit_original_response.await_args.kwargs
+    assert http_edit["view"] is http_view
+    assert http_edit["allowed_mentions"].users is False
+
+    # 5. Ephemeral defer where channel.send raises unexpected RuntimeError stops view and re-raises.
+    boom_ix = make_interaction(response_done=True)
+    boom_ix.channel.send = AsyncMock(side_effect=RuntimeError("unexpected"))
+    boom_view = MagicMock(spec=discord.ui.LayoutView)
+    with pytest.raises(RuntimeError, match="unexpected"):
+        await publish_public_rotation_view(
+            interaction=boom_ix,
+            view=boom_view,
+            is_ephemeral=True,
+            ephemeral_confirmation="Slot assigned.",
+            allowed_mentions=allowed,
+            log=log,
+        )
+    boom_view.stop.assert_called_once_with()
+
+    # 6. Ephemeral defer where placeholder edit raises HTTPException swallows it cleanly.
+    placeholder_err_ix = make_interaction(response_done=True)
+    placeholder_err_ix.channel.send = AsyncMock()
+    placeholder_err_ix.edit_original_response = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=404, reason="Not Found"), {"code": 10015, "message": "Gone"})
+    )
+    placeholder_view = MagicMock(spec=discord.ui.LayoutView)
+    await publish_public_rotation_view(
+        interaction=placeholder_err_ix,
+        view=placeholder_view,
+        is_ephemeral=True,
+        ephemeral_confirmation="Slot assigned.",
+        allowed_mentions=allowed,
+        log=log,
+    )
+    placeholder_err_ix.channel.send.assert_awaited_once()
+    placeholder_err_ix.edit_original_response.assert_awaited_once()

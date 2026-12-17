@@ -59,7 +59,7 @@ def test_format_rotation_slot_seeded_and_cleared_messages() -> None:
         )
     )
     assert fresh_no_dur == (
-        "Pre-start seed set on **Main** for <@101>. This seed will apply when `/rotation start` runs."
+        "Assigned <@101> to **Main**. This assignment will take effect when `/rotation start` runs."
     )
     _assert_no_em_dash(fresh_no_dur)
 
@@ -75,8 +75,8 @@ def test_format_rotation_slot_seeded_and_cleared_messages() -> None:
         )
     )
     assert replaced_with_dur == (
-        "Pre-start seed set on **Main** for <@202> for **1h 30m**. "
-        "Replaced previous seed <@101>. This seed will apply when `/rotation start` runs."
+        "Assigned <@202> to **Main** for **1h 30m**. "
+        "Replaced previous assignment for <@101>. This assignment will take effect when `/rotation start` runs."
     )
     _assert_no_em_dash(replaced_with_dur)
 
@@ -92,7 +92,8 @@ def test_format_rotation_slot_seeded_and_cleared_messages() -> None:
         )
     )
     assert same_user_updated == (
-        "Updated pre-start seed on **Main** for <@202> for **2h**. This seed will apply when `/rotation start` runs."
+        "Updated assignment on **Main** for <@202> for **2h**. "
+        "This assignment will take effect when `/rotation start` runs."
     )
     _assert_no_em_dash(same_user_updated)
 
@@ -125,7 +126,7 @@ def test_format_rotation_slot_seeded_and_cleared_messages() -> None:
             previous_seeded_user_id=303,
         )
     )
-    assert cleared_with_prev == "Cleared pre-start seed (<@303>) from **[ch\\[20\\]] Sup\\*1**."
+    assert cleared_with_prev == "Unassigned <@303> from **[ch\\[20\\]] Sup\\*1**."
     _assert_no_em_dash(cleared_with_prev)
 
     cleared_no_prev = format_rotation_slot_seed_cleared_message(
@@ -138,7 +139,7 @@ def test_format_rotation_slot_seeded_and_cleared_messages() -> None:
             previous_seeded_user_id=None,
         )
     )
-    assert cleared_no_prev == "Cleared pre-start seed from **Main**."
+    assert cleared_no_prev == "Cleared assignment from **Main**."
 
     not_seeded = format_rotation_slot_seed_cleared_message(
         outcome=UnassignRotationSlotOutcome(
@@ -149,7 +150,7 @@ def test_format_rotation_slot_seeded_and_cleared_messages() -> None:
             cleared_seed=False,
         )
     )
-    assert not_seeded == "Slot **Main** did not have a pre-start seed set."
+    assert not_seeded == "Slot **Main** does not have a player assigned."
     _assert_no_em_dash(not_seeded)
 
     with pytest.raises(ValueError, match="mode='seeded'"):
