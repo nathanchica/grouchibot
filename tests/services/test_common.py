@@ -1,11 +1,16 @@
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from typing import Annotated
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
+from pydantic import BeforeValidator, TypeAdapter, ValidationError
+from pydantic_core import PydanticCustomError
 
+from data.common.validators import DataInputModel
 from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from services.common import (
     AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS,
@@ -16,13 +21,20 @@ from services.common import (
     UserRestrictionKind,
     authorize_server_admin,
     check_user_restriction,
+    extract_int_ctx,
+    extract_optional_int_ctx,
+    extract_optional_str_ctx,
+    extract_str_ctx,
     get_embed_color,
     is_role_at_or_above,
+    map_pydantic_validation_error,
+    validate_field_with_adapter,
 )
 from services.errors import (
     AdminPermissionError,
     RestrictionVerificationError,
     ServerConfigLookupError,
+    ServiceError,
     TimeoutLookupError,
 )
 from tests.factories import make_server_config, make_user_timeout
@@ -381,3 +393,95 @@ async def test_restriction_timeout_defaults_and_warning_logging(caplog: pytest.L
         for rec in caplog.records
     )
     assert not any(rec.levelno >= logging.ERROR for rec in caplog.records)
+
+
+def test_pydantic_ctx_extractors_and_validation_helpers():
+    class _ErrCode(StrEnum):
+        BAD_A = "bad_a"
+        BAD_B = "bad_b"
+
+    class _FakeError(ServiceError[_ErrCode, str]):
+        pass
+
+    ctx: dict[str, object] = {
+        "n": 7,
+        "flag": True,
+        "none_val": None,
+        "bad_num": "nope",
+        "label": "hi",
+        "bad_str": 123,
+    }
+    assert extract_int_ctx(ctx=ctx, key="n", default=1) == 7
+    assert extract_int_ctx(ctx=ctx, key="flag", default=1) == 1
+    assert extract_int_ctx(ctx=ctx, key="missing", default=9) == 9
+
+    assert extract_optional_int_ctx(ctx=ctx, key="missing", default=5) == 5
+    assert extract_optional_int_ctx(ctx=ctx, key="none_val", default=5) is None
+    assert extract_optional_int_ctx(ctx=ctx, key="n", default=5) == 7
+    assert extract_optional_int_ctx(ctx=ctx, key="flag", default=5) == 5
+    assert extract_optional_int_ctx(ctx=ctx, key="bad_num", default=5) == 5
+
+    assert extract_str_ctx(ctx=ctx, key="label", default="fallback") == "hi"
+    assert extract_str_ctx(ctx=ctx, key="bad_str", default="fallback") == "fallback"
+    assert extract_str_ctx(ctx=ctx, key="missing") == ""
+    assert extract_optional_str_ctx(ctx=ctx, key="label") == "hi"
+    assert extract_optional_str_ctx(ctx=ctx, key="bad_str") is None
+    assert extract_optional_str_ctx(ctx=ctx, key="missing") is None
+
+    def _check_val(val: object) -> str:
+        if val == "a":
+            raise PydanticCustomError("bad_a", "bad a", {"detail": "x"})
+        if val == "b":
+            raise PydanticCustomError("bad_b", "bad b", {"detail": "y"})
+        if val == "bug":
+            raise ValueError("unexpected")
+        return str(val)
+
+    _Field = Annotated[str, BeforeValidator(_check_val)]
+
+    class _Model(DataInputModel):
+        first: _Field
+        second: _Field
+        third: _Field
+
+    def _map_entry(raw_type: str, err_ctx: object) -> _FakeError | None:
+        detail = err_ctx.get("detail") if isinstance(err_ctx, dict) else None
+        if raw_type == "bad_a":
+            return _FakeError(code=_ErrCode.BAD_A, context=str(detail))
+        if raw_type == "bad_b":
+            return _FakeError(code=_ErrCode.BAD_B, context=str(detail))
+        return None
+
+    with pytest.raises(ValidationError) as multi_exc:
+        _Model(first="b", second="a", third="b")
+    mapped = map_pydantic_validation_error(error=multi_exc.value, map_entry=_map_entry)
+    assert mapped is not None
+    assert [(e.code, e.context) for e in mapped] == [(_ErrCode.BAD_B, "y"), (_ErrCode.BAD_A, "x")]
+
+    with pytest.raises(ValidationError) as unmapped_exc:
+        _Model(first="a", second="bug", third="ok")
+    assert map_pydantic_validation_error(error=unmapped_exc.value, map_entry=_map_entry) is None
+
+    adapter = TypeAdapter(_Field)
+    assert (
+        validate_field_with_adapter(
+            adapter=adapter,
+            value="ok",
+            map_error=lambda err: map_pydantic_validation_error(error=err, map_entry=_map_entry),
+        )
+        == "ok"
+    )
+    with pytest.raises(_FakeError) as domain_exc:
+        validate_field_with_adapter(
+            adapter=adapter,
+            value="a",
+            map_error=lambda err: map_pydantic_validation_error(error=err, map_entry=_map_entry),
+        )
+    assert domain_exc.value.code is _ErrCode.BAD_A
+
+    with pytest.raises(ValidationError):
+        validate_field_with_adapter(
+            adapter=adapter,
+            value="bug",
+            map_error=lambda err: map_pydantic_validation_error(error=err, map_entry=_map_entry),
+        )

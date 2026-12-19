@@ -1,9 +1,11 @@
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Final
+from typing import Final, assert_never
 
 import discord
+from pydantic import TypeAdapter, ValidationError
 
 from data.classicrank.cache import peek_cached_classicrank_character
 from data.classicrank.mutations import create_classicrank_daily_history
@@ -25,13 +27,25 @@ from data.user_characters.queries import (
     get_user_character_by_name,
     get_user_characters,
 )
-from data.user_characters.validators import normalize_character_name, normalize_character_name_key
+from data.user_characters.validators import (
+    CharacterName,
+    UserCharacterFieldErrorType,
+    normalize_character_name,
+    normalize_character_name_key,
+)
 from services.classicrank.actions import is_snapshot_fresh, lookup_classicrank_character, lookup_classicrank_characters
 from services.classicrank.constants import CLASSICRANK_DEFAULT_WORLD, CLASSICRANK_SNAPSHOT_TTL_SECONDS
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 from services.classicrank.snapshots import load_cached_classicrank_characters, lookup_cached_classicrank_record
 from services.classicrank.types import ClassicRankBatchLookupResult, ClassicRankCharacter, ClassicRankLookupResult
-from services.common import authorize_server_admin, resolve_action_now
+from services.common import (
+    authorize_server_admin,
+    extract_int_ctx,
+    extract_str_ctx,
+    map_pydantic_validation_error,
+    resolve_action_now,
+    validate_field_with_adapter,
+)
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.metrics import record_user_scoped_metric
 from services.rotation_hooks import notify_rotation_user_updated
@@ -49,6 +63,7 @@ from utils.user import is_bot_or_system_user, resolve_member_display_name
 
 logger = logging.getLogger(__name__)
 MAX_CHARACTER_AUTOCOMPLETE_RESULTS: Final[int] = 25
+_CHARACTER_NAME_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(CharacterName)
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,23 +159,60 @@ async def _resolve_character_action_target(
     )
 
 
+def _map_user_character_field_error(
+    *,
+    error_type: UserCharacterFieldErrorType,
+    ctx: Mapping[str, object],
+    action: str | None = None,
+) -> UserCharactersError:
+    """Maps one structured character field error type into a `UserCharactersError`."""
+    match error_type:
+        case UserCharacterFieldErrorType.NAME_MISSING:
+            return UserCharactersError.name_missing(
+                action=action,
+                max_length=extract_int_ctx(ctx=ctx, key="max_length", default=USER_CHARACTER_NAME_MAX_LENGTH),
+            )
+        case UserCharacterFieldErrorType.NAME_TOO_LONG:
+            return UserCharactersError.name_too_long(
+                name=extract_str_ctx(ctx=ctx, key="name"),
+                action=action,
+                max_length=extract_int_ctx(ctx=ctx, key="max_length", default=USER_CHARACTER_NAME_MAX_LENGTH),
+            )
+        case _:
+            assert_never(error_type)
+
+
+def map_user_character_validation_error(
+    *,
+    error: ValidationError,
+    action: str | None = None,
+) -> tuple[UserCharactersError, ...] | None:
+    """Translates user-facing character `ValidationError` entries, or returns `None` on caller bugs."""
+
+    def _map_entry(raw_type: str, ctx: Mapping[str, object]) -> UserCharactersError | None:
+        try:
+            field_error_type = UserCharacterFieldErrorType(raw_type)
+        except ValueError:
+            return None
+        return _map_user_character_field_error(
+            error_type=field_error_type,
+            ctx=ctx,
+            action=action,
+        )
+
+    return map_pydantic_validation_error(error=error, map_entry=_map_entry)
+
+
 def validate_character_name(*, raw_name: object, action: str | None = None) -> str:
     """Validates and normalizes a character name into a single-line NFC string (1-25 chars)."""
-    if not isinstance(raw_name, str):
+    # Treat None as the user omitting the name argument; other non-string values are caller bugs.
+    if raw_name is None:
         raise UserCharactersError.name_missing(action=action, max_length=USER_CHARACTER_NAME_MAX_LENGTH)
-    normalized = normalize_character_name(name=raw_name)
-    if normalized is None:
-        raise UserCharactersError.name_missing(action=action, max_length=USER_CHARACTER_NAME_MAX_LENGTH)
-    if (
-        len(normalized) > USER_CHARACTER_NAME_MAX_LENGTH
-        or len(normalize_character_name_key(name=normalized)) > USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH
-    ):
-        raise UserCharactersError.name_too_long(
-            name=normalized,
-            action=action,
-            max_length=USER_CHARACTER_NAME_MAX_LENGTH,
-        )
-    return normalized
+    return validate_field_with_adapter(
+        adapter=_CHARACTER_NAME_ADAPTER,
+        value=raw_name,
+        map_error=lambda err: map_user_character_validation_error(error=err, action=action),
+    )
 
 
 async def load_user_characters(

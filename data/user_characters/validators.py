@@ -1,6 +1,8 @@
+from enum import StrEnum
 from typing import Annotated
 
 from pydantic import BeforeValidator
+from pydantic_core import PydanticCustomError
 
 from data.common.validators import (
     DataInputModel,
@@ -14,6 +16,13 @@ from data.user_characters.constants import (
     USER_CHARACTER_NAME_MAX_LENGTH,
     USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH,
 )
+
+
+class UserCharacterFieldErrorType(StrEnum):
+    """Structured `PydanticCustomError` error types for user character fields."""
+
+    NAME_MISSING = "character_name_missing"
+    NAME_TOO_LONG = "character_name_too_long"
 
 
 def normalize_character_name(*, name: str) -> str | None:
@@ -31,11 +40,20 @@ def _coerce_character_name(value: object) -> str:
         raise ValueError("name must be a string")
     normalized = normalize_character_name(name=value)
     if normalized is None:
-        raise ValueError(f"name must be between 1 and {USER_CHARACTER_NAME_MAX_LENGTH} characters")
-    if len(normalized) > USER_CHARACTER_NAME_MAX_LENGTH:
-        raise ValueError(f"name must be at most {USER_CHARACTER_NAME_MAX_LENGTH} characters")
-    if len(normalize_character_name_key(name=normalized)) > USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH:
-        raise ValueError(f"normalized name must be at most {USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH} characters")
+        raise PydanticCustomError(
+            UserCharacterFieldErrorType.NAME_MISSING,
+            "name must be between 1 and {max_length} characters",
+            {"max_length": USER_CHARACTER_NAME_MAX_LENGTH},
+        )
+    if (
+        len(normalized) > USER_CHARACTER_NAME_MAX_LENGTH
+        or len(normalize_character_name_key(name=normalized)) > USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH
+    ):
+        raise PydanticCustomError(
+            UserCharacterFieldErrorType.NAME_TOO_LONG,
+            "name must be at most {max_length} characters",
+            {"name": normalized, "max_length": USER_CHARACTER_NAME_MAX_LENGTH},
+        )
     return normalized
 
 

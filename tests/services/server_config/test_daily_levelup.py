@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
+from pydantic import ValidationError
 
 from data.daily_levelup.constants import DAILY_LEVELUP_MAX_ALLOWED_ROLES, DAILY_LEVELUP_MESSAGE_MAX_LENGTH
 from services.context import GuildContext
@@ -12,6 +13,7 @@ from services.server_config.daily_levelup import (
     get_daily_levelup_missing_channel_permissions,
     get_server_daily_levelup_config,
     is_daily_levelup_channel_cached,
+    map_daily_levelup_validation_error,
     preview_daily_levelup_config,
     reset_daily_levelup_config,
     resolve_daily_levelup_missing_channel_permissions,
@@ -111,6 +113,10 @@ def test_validate_daily_levelup_message_normalizes_clears_blank_and_enforces_lim
     with pytest.raises(ServerConfigError) as err:
         validate_daily_levelup_message(raw_message=too_long)
     assert err.value.code is ServerConfigErrorCode.DAILY_LEVELUP_MESSAGE_TOO_LONG
+
+    with pytest.raises(ValidationError) as non_str_exc:
+        validate_daily_levelup_message(raw_message=123)  # type: ignore[arg-type]
+    assert map_daily_levelup_validation_error(error=non_str_exc.value) is None
 
 
 def test_get_daily_levelup_missing_channel_permissions_resolves_app_command_channels() -> None:

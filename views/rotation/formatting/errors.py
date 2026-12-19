@@ -27,6 +27,7 @@ from services.rotation.errors import (
 from services.rotation.types import RotationPrerequisiteFailure
 from utils.constants import GUILD_ONLY_ERROR
 from utils.text import escape_discord_text, format_code_preview, format_discord_timestamp, format_english_list
+from views.common import format_validation_error_messages
 from views.rotation.formatting.common import ROTATION_NO_LONGER_EXISTS_ERROR
 
 _ROTATION_ROLE_WARNING_MESSAGES: Final[dict[PartyRoleWarningCode, str]] = {
@@ -544,9 +545,8 @@ def format_rotation_error_message(*, error: RotationError) -> str:
 
 def format_rotation_validation_errors(*, errors: Sequence[RotationError]) -> str:
     """Formats one or more validation `RotationError`s into a single ephemeral notice."""
-    if not errors:
-        raise ValueError("errors must contain at least one RotationError")
-    if len(errors) == 1:
-        return format_rotation_error_message(error=errors[0])
-    lines = [f"• {format_rotation_error_message(error=err)}" for err in errors]
-    return "Please fix the following issues:\n" + "\n".join(lines)
+    return format_validation_error_messages(
+        errors=errors,
+        format_error=lambda err: format_rotation_error_message(error=err),
+        error_label="RotationError",
+    )

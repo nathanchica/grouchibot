@@ -38,6 +38,7 @@ from views.common import (
     precheck_interaction_guild_caller,
     sanitize_db_error_message,
     send_deferred_ephemeral_notice,
+    send_modal_validation_error_notice,
 )
 from views.rotation.formatting.common import ROTATION_MODAL_TIMEOUT_SECONDS
 from views.rotation.formatting.errors import (
@@ -305,22 +306,12 @@ class _BaseRotationModal(discord.ui.Modal):
             )
             return
         except ValidationError as err:
-            mapped_errors = map_rotation_validation_error(error=err)
-            if mapped_errors is not None:
-                await send_deferred_ephemeral_notice(
-                    interaction=interaction,
-                    message=format_rotation_validation_errors(errors=mapped_errors),
-                    deferred_mode=deferred_mode,
-                )
-                return
-            logger.exception(
-                "Unexpected validation error submitting modal %s in server %s",
-                type(self).__name__,
-                getattr(interaction.guild, "id", None),
-            )
-            await send_deferred_ephemeral_notice(
+            await send_modal_validation_error_notice(
                 interaction=interaction,
-                message=GENERIC_ERROR,
+                modal_name=type(self).__name__,
+                error=err,
+                map_error=lambda exc: map_rotation_validation_error(error=exc),
+                format_errors=lambda errs: format_rotation_validation_errors(errors=errs),
                 deferred_mode=deferred_mode,
             )
             return

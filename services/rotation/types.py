@@ -4,8 +4,6 @@ from enum import StrEnum
 from typing import Final, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
-
 from data.classicrank.types import ClassicRankCharacter
 from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.party.constants import PartyAccess
@@ -30,6 +28,7 @@ from data.rotation.types import (
     RotationTeamSummary,
     VacatedRotationShift,
 )
+from services.common import ServiceInputModel
 from services.context import GuildContext
 from services.party.types import DEFAULT_PARTY_LOCKS, PartyRoleWarningCode
 from utils.lock import KeyedAsyncLock
@@ -188,18 +187,8 @@ class IneligibleRotationMember:
     missing_prerequisites: tuple[RotationPrerequisiteFailure, ...]
 
 
-_ROTATION_INPUT_CONFIG: Final[ConfigDict] = ConfigDict(
-    strict=True,
-    arbitrary_types_allowed=True,
-    extra="forbid",
-    frozen=True,
-)
-
-
-class CreateRotationInput(BaseModel):
+class CreateRotationInput(ServiceInputModel):
     """Pydantic-validated payload for creating a new channel-bound rotation."""
-
-    model_config = _ROTATION_INPUT_CONFIG
 
     name: PartyName
     alias: PartyAlias
@@ -207,10 +196,8 @@ class CreateRotationInput(BaseModel):
     description: PartyDescription = None
 
 
-class EditRotationInput(BaseModel):
+class EditRotationInput(ServiceInputModel):
     """Pydantic-validated partial update payload for editing rotation metadata (omitted fields stay UNSET)."""
-
-    model_config = _ROTATION_INPUT_CONFIG
 
     name: UnsetOrPartyName = UNSET
     alias: UnsetOrPartyAlias = UNSET

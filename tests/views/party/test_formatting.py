@@ -80,6 +80,7 @@ from views.party.formatting import (
     format_party_self_passport_header,
     format_party_self_updated_note,
     format_party_title,
+    format_party_validation_errors,
 )
 
 
@@ -1347,3 +1348,21 @@ def test_party_channel_display_and_updated_note_formatting() -> None:
         )
         == "No changes were made."
     )
+
+
+def test_format_party_validation_errors() -> None:
+    single = format_party_validation_errors(errors=(PartyError.name_missing(),))
+    assert single == format_party_error_message(error=PartyError.name_missing())
+
+    multi = format_party_validation_errors(
+        errors=(
+            PartyError.name_missing(),
+            PartyError.alias_reserved(alias="create"),
+        )
+    )
+    assert multi.startswith("Please fix the following issues:\n")
+    assert f"• {format_party_error_message(error=PartyError.name_missing())}" in multi
+    assert f"• {format_party_error_message(error=PartyError.alias_reserved(alias='create'))}" in multi
+
+    with pytest.raises(ValueError, match="at least one PartyError"):
+        format_party_validation_errors(errors=())

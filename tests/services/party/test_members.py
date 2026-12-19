@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
+from pydantic import ValidationError
 
 from data.party.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS, PartyMembershipType
 from services.party import common as party_common
@@ -25,6 +26,7 @@ from services.party.mutations import create_server_party, edit_server_party, pre
 from services.party.queries import load_party_members_page
 from services.party.scheduler import PartyExpirationScheduler, set_party_expiration_scheduler
 from services.party.types import AddPartyMembersInput, CreatePartyInput, EditPartyInput, JoinPartyInput, PartyRef
+from services.party.validation import map_party_validation_error
 from tests.factories import make_party, make_party_member
 from tests.services.party.helpers import (
     ADMIN_ID,
@@ -93,14 +95,11 @@ async def test_join_self_and_private_admin_access_workflows(monkeypatch: pytest.
         await join_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=member, party=PartyRef.by_alias("train"))
     assert join_dup.value.code is PartyErrorCode.ALREADY_MEMBER
 
-    with pytest.raises(PartyError) as bad_dur:
-        await join_server_party(
-            ctx=make_party_ctx(curr_time=curr_time),
-            actor=non_admin,
-            party=PartyRef.by_alias("train"),
-            data=JoinPartyInput(membership_type="temporary", raw_duration="30s"),
-        )
-    assert bad_dur.value.code is DurationErrorCode.TOO_SHORT
+    with pytest.raises(ValidationError) as bad_dur:
+        JoinPartyInput(membership_type="temporary", raw_duration="30s")
+    mapped_dur = map_party_validation_error(error=bad_dur.value)
+    assert mapped_dur is not None
+    assert mapped_dur[0].code is DurationErrorCode.TOO_SHORT
 
     temp_join = await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
@@ -933,26 +932,18 @@ async def test_prepare_party_add_and_temporary_add_members_workflows(monkeypatch
     assert leaderless_exc.value.code is PartyErrorCode.PERMISSION_DENIED
     assert leaderless_exc.value.context.is_leaderless is True
 
-    # Invalid duration on temporary add raises DurationError; permanent add ignores raw_duration.
-    with pytest.raises(PartyError) as short_exc:
-        await add_members_to_party(
-            ctx=make_party_ctx(curr_time=curr_time),
-            actor=admin,
-            party=PartyRef.by_alias("tmpadd"),
-            targets=[u2],
-            data=AddPartyMembersInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="30s"),
-        )
-    assert short_exc.value.code is DurationErrorCode.TOO_SHORT
+    # Invalid duration on temporary add raises ValidationError mapping to DurationError; permanent ignores raw_duration.
+    with pytest.raises(ValidationError) as short_exc:
+        AddPartyMembersInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="30s")
+    mapped_short = map_party_validation_error(error=short_exc.value)
+    assert mapped_short is not None
+    assert mapped_short[0].code is DurationErrorCode.TOO_SHORT
 
-    with pytest.raises(PartyError) as bad_dur_exc:
-        await add_members_to_party(
-            ctx=make_party_ctx(curr_time=curr_time),
-            actor=admin,
-            party=PartyRef.by_alias("tmpadd"),
-            targets=[u2],
-            data=AddPartyMembersInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="nonsense"),
-        )
-    assert bad_dur_exc.value.code is DurationErrorCode.UNPARSEABLE
+    with pytest.raises(ValidationError) as bad_dur_exc:
+        AddPartyMembersInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="nonsense")
+    mapped_bad_dur = map_party_validation_error(error=bad_dur_exc.value)
+    assert mapped_bad_dur is not None
+    assert mapped_bad_dur[0].code is DurationErrorCode.UNPARSEABLE
 
     perm_ignored = await add_members_to_party(
         ctx=make_party_ctx(curr_time=curr_time),

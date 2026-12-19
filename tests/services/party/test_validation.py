@@ -4,6 +4,8 @@ from unittest.mock import MagicMock
 
 import discord
 import pytest
+from pydantic import ValidationError
+from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from data.common.validators import MAX_BIGINT
 from data.party.constants import (
@@ -15,16 +17,31 @@ from data.party.constants import (
     PARTY_DESCRIPTION_MAX_LENGTH,
     PARTY_NAME_MAX_LENGTH,
     PARTY_RESERVED_ALIASES,
+    PartyAccess,
+    PartyCategory,
+    PartyMembershipType,
 )
+from data.party.validators import PartyFieldErrorType
 from services.errors import ServiceError
 from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
+from services.party.types import (
+    AddPartyMembersInput,
+    CreatePartyInput,
+    EditPartyInput,
+    JoinPartyInput,
+    UpdatePartySelfInput,
+)
 from services.party.validation import (
     compute_temp_member_expires_at,
+    map_party_validation_error,
+    validate_party_access,
     validate_party_alias,
     validate_party_bio,
+    validate_party_category,
     validate_party_channel,
     validate_party_description,
     validate_party_duration,
+    validate_party_membership_type,
     validate_party_name,
 )
 from utils.duration import DurationErrorCode, DurationErrorContext
@@ -34,7 +51,11 @@ def test_validate_party_name():
     assert validate_party_name(name="  Hard   Lucid\nRun  ") == "Hard Lucid Run"
     assert validate_party_name(name="a" * PARTY_NAME_MAX_LENGTH) == "a" * PARTY_NAME_MAX_LENGTH
 
-    for missing in (None, 123, True, "", "   \n\t ", "\u200b"):
+    for non_str in (None, 123, True):
+        with pytest.raises(ValidationError):
+            validate_party_name(name=non_str)
+
+    for missing in ("", "   \n\t ", "\u200b"):
         with pytest.raises(PartyError) as exc_info:
             validate_party_name(name=missing)
         assert isinstance(exc_info.value, ServiceError)
@@ -51,7 +72,11 @@ def test_validate_party_alias():
     assert validate_party_alias(alias="A") == "a"
     assert validate_party_alias(alias="12345678") == "12345678"
 
-    for missing in (None, 123, True, "", "   \t\n "):
+    for non_str in (None, 123, True):
+        with pytest.raises(ValidationError):
+            validate_party_alias(alias=non_str)
+
+    for missing in ("", "   \t\n "):
         with pytest.raises(PartyError) as exc_info:
             validate_party_alias(alias=missing)
         assert exc_info.value.code is PartyErrorCode.ALIAS_MISSING
@@ -84,7 +109,7 @@ def test_validate_party_description_and_bio():
         validate_party_description(description="d" * PARTY_DESCRIPTION_MAX_LENGTH) == "d" * PARTY_DESCRIPTION_MAX_LENGTH
     )
 
-    with pytest.raises(ValueError, match="description must be a string"):
+    with pytest.raises(ValidationError, match="description must be a string"):
         validate_party_description(description=123)
 
     with pytest.raises(PartyError) as desc_exc:
@@ -97,7 +122,7 @@ def test_validate_party_description_and_bio():
     assert validate_party_bio(bio="  Bishop\nLv 265 ") == "Bishop Lv 265"
     assert validate_party_bio(bio="b" * PARTY_BIO_MAX_LENGTH) == "b" * PARTY_BIO_MAX_LENGTH
 
-    with pytest.raises(ValueError, match="bio must be a string"):
+    with pytest.raises(ValidationError, match="bio must be a string"):
         validate_party_bio(bio=True)
 
     with pytest.raises(PartyError) as bio_exc:
@@ -226,3 +251,118 @@ def test_validate_party_channel():
             validate_party_channel(channel=bad_type_channel, guild_id=guild_id)
         assert type_exc.value.code is PartyErrorCode.CHANNEL_INVALID_TYPE
         assert type_exc.value.context.channel_id == "555020"
+
+
+def test_party_pydantic_input_models_and_error_mapping() -> None:
+    # Permanent join ignores invalid raw_duration and normalizes bio.
+    perm_join = JoinPartyInput(membership_type="permanent", raw_duration="not a duration", bio="  NL 260  ")
+    assert perm_join.duration is None
+    assert perm_join.bio == "NL 260"
+
+    # Temporary join validates both raw_duration and bio and collects both errors together.
+    with pytest.raises(ValidationError) as join_exc:
+        JoinPartyInput(
+            membership_type="temporary",
+            raw_duration="30s",
+            bio="b" * (PARTY_BIO_MAX_LENGTH + 1),
+        )
+    mapped_join = map_party_validation_error(error=join_exc.value)
+    assert mapped_join is not None
+    assert [err.code for err in mapped_join] == [DurationErrorCode.TOO_SHORT, PartyErrorCode.BIO_TOO_LONG]
+
+    # CreatePartyInput collects multiple user-facing metadata errors in field order.
+    with pytest.raises(ValidationError) as create_exc:
+        CreatePartyInput(
+            name="   ",
+            alias="CREATE",
+            category="boss",
+            description="d" * (PARTY_DESCRIPTION_MAX_LENGTH + 1),
+            creator_bio="b" * (PARTY_BIO_MAX_LENGTH + 1),
+        )
+    mapped_create = map_party_validation_error(error=create_exc.value)
+    assert mapped_create is not None
+    assert [err.code for err in mapped_create] == [
+        PartyErrorCode.NAME_MISSING,
+        PartyErrorCode.ALIAS_RESERVED,
+        PartyErrorCode.DESCRIPTION_TOO_LONG,
+        PartyErrorCode.BIO_TOO_LONG,
+    ]
+
+    # Programmer bugs (extra fields / wrong types) return None from map_party_validation_error.
+    with pytest.raises(ValidationError) as bug_exc:
+        EditPartyInput(unexpected="field")  # type: ignore[call-arg]
+    assert map_party_validation_error(error=bug_exc.value) is None
+
+    with pytest.raises(ValidationError) as self_exc:
+        UpdatePartySelfInput(bio="b" * (PARTY_BIO_MAX_LENGTH + 1), upgrade_to_permanent=True)
+    mapped_self = map_party_validation_error(error=self_exc.value)
+    assert mapped_self is not None
+    assert [err.code for err in mapped_self] == [PartyErrorCode.BIO_TOO_LONG]
+
+    with pytest.raises(ValidationError) as add_exc:
+        AddPartyMembersInput(membership_type="temporary", raw_duration="nonsense")
+    mapped_add = map_party_validation_error(error=add_exc.value)
+    assert mapped_add is not None
+    assert [err.code for err in mapped_add] == [DurationErrorCode.UNPARSEABLE]
+
+
+def test_validate_party_enums_and_duration_ctx_edge_cases() -> None:
+    assert validate_party_category(category=PartyCategory.BOSS) is PartyCategory.BOSS
+    assert validate_party_category(category="  TRAINING ") is PartyCategory.TRAINING
+    with pytest.raises(ValidationError):
+        validate_party_category(category="invalid")
+
+    assert validate_party_access(access=PartyAccess.PRIVATE) is PartyAccess.PRIVATE
+    assert validate_party_access(access=" public ") is PartyAccess.PUBLIC
+    with pytest.raises(ValidationError):
+        validate_party_access(access="invalid")
+
+    assert validate_party_membership_type(membership_type=PartyMembershipType.TEMPORARY) is (
+        PartyMembershipType.TEMPORARY
+    )
+    assert validate_party_membership_type(membership_type=" Permanent ") is PartyMembershipType.PERMANENT
+    with pytest.raises(ValidationError):
+        validate_party_membership_type(membership_type="invalid")
+
+    def _make_duration_error(ctx: dict[str, object]) -> ValidationError:
+        custom = PydanticCustomError(PartyFieldErrorType.DURATION_INVALID, "invalid duration", ctx)
+        return ValidationError.from_exception_data(
+            "duration_test",
+            [InitErrorDetails(type=custom, loc=("raw_duration",), input="bad")],
+        )
+
+    assert map_party_validation_error(error=_make_duration_error({"code": "not_a_duration_code"})) is None
+
+    missing_bounds = map_party_validation_error(error=_make_duration_error({"code": DurationErrorCode.TOO_SHORT.value}))
+    assert missing_bounds is not None
+    assert isinstance(missing_bounds[0].context, DurationErrorContext)
+    assert missing_bounds[0].context.min_seconds == MIN_TEMP_PARTY_SECONDS
+    assert missing_bounds[0].context.max_seconds == MAX_TEMP_PARTY_SECONDS
+
+    explicit_none_bounds = map_party_validation_error(
+        error=_make_duration_error(
+            {
+                "code": DurationErrorCode.TOO_SHORT.value,
+                "min_seconds": None,
+                "max_seconds": None,
+            }
+        )
+    )
+    assert explicit_none_bounds is not None
+    assert isinstance(explicit_none_bounds[0].context, DurationErrorContext)
+    assert explicit_none_bounds[0].context.min_seconds is None
+    assert explicit_none_bounds[0].context.max_seconds is None
+
+    corrupt_bounds = map_party_validation_error(
+        error=_make_duration_error(
+            {
+                "code": DurationErrorCode.TOO_SHORT.value,
+                "min_seconds": True,
+                "max_seconds": "bad",
+            }
+        )
+    )
+    assert corrupt_bounds is not None
+    assert isinstance(corrupt_bounds[0].context, DurationErrorContext)
+    assert corrupt_bounds[0].context.min_seconds == MIN_TEMP_PARTY_SECONDS
+    assert corrupt_bounds[0].context.max_seconds == MAX_TEMP_PARTY_SECONDS

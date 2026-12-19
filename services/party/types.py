@@ -4,16 +4,34 @@ from typing import Final, Literal, Self
 from uuid import UUID
 
 import discord
+from pydantic import ValidationInfo, field_validator
 
 from data.classicrank.types import ClassicRankCharacter
 from data.common.validators import ensure_utc_datetime
-from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
+from data.party.constants import PartyAccess, PartyMembershipType
 from data.party.models import Party, PartyMember
 from data.party.types import PartyListPage, PartyMembersPage, PartySummary
+from data.party.validators import (
+    PartyAccessField,
+    PartyAlias,
+    PartyBio,
+    PartyCategoryField,
+    PartyDescription,
+    PartyMembershipTypeField,
+    PartyName,
+    UnsetOrPartyAccess,
+    UnsetOrPartyAlias,
+    UnsetOrPartyBio,
+    UnsetOrPartyCategory,
+    UnsetOrPartyDescription,
+    UnsetOrPartyName,
+    coerce_party_temp_duration,
+)
 from services.availability.types import AVAILABILITY_FIND_LOOKAHEAD_DAYS, require_positive_int
+from services.common import ServiceInputModel
 from services.context import GuildContext
 from utils.lock import KeyedAsyncLock
-from utils.types import UNSET, UnsetType
+from utils.types import UNSET
 
 type PartyId = UUID
 
@@ -94,50 +112,70 @@ class PartyRef:
         return cls(alias=alias)
 
 
-@dataclass(frozen=True, slots=True)
-class CreatePartyInput:
-    """Validated-on-service-entry payload for creating a new party."""
+class CreatePartyInput(ServiceInputModel):
+    """Pydantic-validated payload for creating a new party."""
 
-    name: str
-    alias: str
-    category: PartyCategory | str
-    access: PartyAccess | str = PartyAccess.PUBLIC
-    description: str | None = None
-    creator_bio: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class EditPartyInput:
-    """Partial update payload for editing party metadata (omitted fields stay UNSET)."""
-
-    name: str | UnsetType = UNSET
-    alias: str | UnsetType = UNSET
-    category: PartyCategory | str | UnsetType = UNSET
-    access: PartyAccess | str | UnsetType = UNSET
-    description: str | UnsetType | None = UNSET
+    name: PartyName
+    alias: PartyAlias
+    category: PartyCategoryField
+    access: PartyAccessField = PartyAccess.PUBLIC
+    description: PartyDescription = None
+    creator_bio: PartyBio = None
 
 
-@dataclass(frozen=True, slots=True)
-class JoinPartyInput:
-    """Payload for joining a party as a permanent or temporary member."""
+class EditPartyInput(ServiceInputModel):
+    """Pydantic-validated partial update payload for editing party metadata (omitted fields stay UNSET)."""
 
-    membership_type: PartyMembershipType | str = PartyMembershipType.PERMANENT
+    name: UnsetOrPartyName = UNSET
+    alias: UnsetOrPartyAlias = UNSET
+    category: UnsetOrPartyCategory = UNSET
+    access: UnsetOrPartyAccess = UNSET
+    description: UnsetOrPartyDescription = UNSET
+
+
+class _PartyMembershipInputBase(ServiceInputModel):
+    """Shared Pydantic fields and temporary-duration validation for party join/add payloads."""
+
+    membership_type: PartyMembershipTypeField = PartyMembershipType.PERMANENT
     raw_duration: str | None = None
-    bio: str | None = None
+
+    @field_validator("raw_duration", mode="after")
+    @classmethod
+    def _validate_duration_when_temporary(cls, value: str | None, info: ValidationInfo) -> str | None:
+        # Validate in a field validator so duration errors are collected alongside sibling field errors.
+        if info.data.get("membership_type") == PartyMembershipType.TEMPORARY:
+            coerce_party_temp_duration(value)
+        return value
+
+    @property
+    def duration(self) -> timedelta | None:
+        """Returns the parsed temporary duration, or None for permanent membership."""
+        if self.membership_type != PartyMembershipType.TEMPORARY:
+            return None
+        return coerce_party_temp_duration(self.raw_duration)
+
+
+class JoinPartyInput(_PartyMembershipInputBase):
+    """Pydantic-validated payload for joining a party as a permanent or temporary member."""
+
+    bio: PartyBio = None
 
 
 DEFAULT_JOIN_PARTY_INPUT: Final[JoinPartyInput] = JoinPartyInput()
 
 
-@dataclass(frozen=True, slots=True)
-class AddPartyMembersInput:
-    """Payload for adding one or more members as permanent or temporary members."""
-
-    membership_type: PartyMembershipType | str = PartyMembershipType.PERMANENT
-    raw_duration: str | None = None
+class AddPartyMembersInput(_PartyMembershipInputBase):
+    """Pydantic-validated payload for adding one or more members as permanent or temporary members."""
 
 
 DEFAULT_ADD_PARTY_MEMBERS_INPUT: Final[AddPartyMembersInput] = AddPartyMembersInput()
+
+
+class UpdatePartySelfInput(ServiceInputModel):
+    """Pydantic-validated payload for updating caller's bio and/or upgrading membership to permanent."""
+
+    bio: UnsetOrPartyBio = UNSET
+    upgrade_to_permanent: bool = False
 
 
 @dataclass(frozen=True, slots=True)

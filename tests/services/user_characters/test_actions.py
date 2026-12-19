@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
+from pydantic import ValidationError
 
 from data import client as db_client
 from data.classicrank import executors as cr_executors
@@ -168,11 +169,15 @@ def test_validate_character_name_normalizes_and_rejects_invalid() -> None:
         "x" * USER_CHARACTER_NAME_MAX_LENGTH
     )
 
-    for bad_missing in (None, 123, "", "   ", "\u200b", "\x00"):
+    for bad_missing in (None, "", "   ", "\u200b", "\x00"):
         with pytest.raises(UserCharactersError) as exc_info:
             actions.validate_character_name(raw_name=bad_missing, action="add")
         assert exc_info.value.code is UserCharactersErrorCode.NAME_MISSING
         assert exc_info.value.context.action == "add"
+
+    with pytest.raises(ValidationError) as non_str_exc:
+        actions.validate_character_name(raw_name=123, action="add")
+    assert actions.map_user_character_validation_error(error=non_str_exc.value, action="add") is None
 
     with pytest.raises(UserCharactersError) as long_exc:
         actions.validate_character_name(raw_name="x" * (USER_CHARACTER_NAME_MAX_LENGTH + 1), action="remove")
