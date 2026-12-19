@@ -2,6 +2,7 @@ import asyncio
 import io
 import random
 from collections.abc import Sequence
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -14,6 +15,7 @@ from utils.avatars import (
     AVATAR_CIRCLE_SIZE,
     AVATAR_FETCH_CONCURRENCY,
     AVATAR_GRID_GAP,
+    AVATAR_MAX_ASSET_SIZE,
     AVATAR_MAX_BYTES,
     AVATARS_PER_ROW,
     GROUP_AVATAR_CANVAS_WIDTH,
@@ -26,6 +28,7 @@ from utils.avatars import (
     clear_avatar_cache,
     extract_asset_url,
     fetch_circular_avatars,
+    fetch_member_avatar_image,
     resolve_avatar_urls,
 )
 
@@ -532,8 +535,11 @@ def test_resolve_avatar_urls_and_decode_circular_avatar_custom_size():
     member = _make_member(url="https://example.com/p.png", default_url="https://example.com/d.png")
     assert resolve_avatar_urls(member=member) == ("https://example.com/p.png", "https://example.com/d.png")
 
-    with pytest.raises(ValueError, match="size must be positive"):
-        _decode_circular_avatar(raw_bytes=_make_png_bytes(), size=0)
+    for bad_size in (0, -1, True, 38.5):
+        with pytest.raises(ValueError, match="size must be positive"):
+            _decode_circular_avatar(raw_bytes=_make_png_bytes(), size=cast(Any, bad_size))
+    with pytest.raises(ValueError, match=f"size must not exceed {AVATAR_MAX_ASSET_SIZE}"):
+        _decode_circular_avatar(raw_bytes=_make_png_bytes(), size=AVATAR_MAX_ASSET_SIZE + 1)
 
     circle = _decode_circular_avatar(raw_bytes=_make_png_bytes(color=(10, 20, 30, 255)), size=38)
     assert circle is not None
@@ -543,10 +549,18 @@ def test_resolve_avatar_urls_and_decode_circular_avatar_custom_size():
 
 
 async def test_fetch_circular_avatars_handles_empty_fallbacks_caching_and_concurrency():
-    with pytest.raises(ValueError, match="size must be positive"):
-        await fetch_circular_avatars(avatar_urls_by_key={"1": ["https://example.com/a.png"]}, size=0)
-
     with patch("utils.avatars._download_avatar_url", new=AsyncMock()) as mock_dl:
+        for bad_size in (0, -1, True, 38.5):
+            with pytest.raises(ValueError, match="size must be positive"):
+                await fetch_circular_avatars(
+                    avatar_urls_by_key={"1": ["https://example.com/a.png"]},
+                    size=cast(Any, bad_size),
+                )
+        with pytest.raises(ValueError, match=f"size must not exceed {AVATAR_MAX_ASSET_SIZE}"):
+            await fetch_circular_avatars(
+                avatar_urls_by_key={"1": ["https://example.com/a.png"]},
+                size=AVATAR_MAX_ASSET_SIZE + 1,
+            )
         assert await fetch_circular_avatars(avatar_urls_by_key={}) == {}
         assert await fetch_circular_avatars(avatar_urls_by_key={"1": ["", "   "]}) == {}
     mock_dl.assert_not_awaited()
@@ -613,4 +627,184 @@ async def test_fetch_circular_avatars_handles_empty_fallbacks_caching_and_concur
         bounded = await fetch_circular_avatars(avatar_urls_by_key=urls, size=38)
 
     assert len(bounded) == 15
+    assert 1 <= max_active <= AVATAR_FETCH_CONCURRENCY
+
+
+def test_extract_asset_url_and_resolve_avatar_urls_custom_size_normalization():
+    guild_icon = discord.Asset._from_guild_icon(None, 123, "abcdef")
+    assert extract_asset_url(asset=guild_icon, size=256) == "https://cdn.discordapp.com/icons/123/abcdef.png?size=256"
+    assert extract_asset_url(asset=guild_icon, size=200) == "https://cdn.discordapp.com/icons/123/abcdef.png?size=256"
+    assert extract_asset_url(asset=guild_icon, size=1) == "https://cdn.discordapp.com/icons/123/abcdef.png?size=16"
+    assert extract_asset_url(asset=guild_icon, size=9999) == "https://cdn.discordapp.com/icons/123/abcdef.png?size=4096"
+
+    default_asset = discord.Asset._from_default_avatar(None, 1)
+    member = MagicMock(spec=discord.Member)
+    member.display_avatar = guild_icon
+    member.default_avatar = default_asset
+    assert resolve_avatar_urls(member=member, size=256) == (
+        "https://cdn.discordapp.com/icons/123/abcdef.png?size=256",
+        "https://cdn.discordapp.com/embed/avatars/1.png?size=256",
+    )
+
+    for bad_size in (0, -1, True, 128.5):
+        with pytest.raises(ValueError, match="size must be positive"):
+            extract_asset_url(asset=None, size=cast(Any, bad_size))
+        with pytest.raises(ValueError, match="size must be positive"):
+            resolve_avatar_urls(member=member, size=cast(Any, bad_size))
+
+
+async def test_fetch_member_avatar_image_handles_square_crop_fallbacks_and_errors():
+    member = _make_member(url="https://example.com/primary.png", default_url="https://example.com/default.png")
+    with patch("utils.avatars._download_avatar_url", new=AsyncMock()) as mock_dl:
+        for bad_size in (0, -5, True, 64.5):
+            with pytest.raises(ValueError, match="size must be positive"):
+                await fetch_member_avatar_image(member=member, size=cast(Any, bad_size))
+        with pytest.raises(ValueError, match=f"size must not exceed {AVATAR_MAX_ASSET_SIZE}"):
+            await fetch_member_avatar_image(member=member, size=AVATAR_MAX_ASSET_SIZE + 1)
+
+        # Empty URLs skip downloading and return None.
+        assert await fetch_member_avatar_image(member=_make_member(url=None, default_url=None), size=64) is None
+    mock_dl.assert_not_awaited()
+
+    # Non-square avatar is cropped and fitted to an exact square without warping.
+    # Leave a small blue buffer outside the center 60x60 crop so Lanczos resampling does not bleed edge red.
+    wide_img = Image.new("RGBA", (120, 60), (20, 120, 220, 255))
+    for x in range(25):
+        for y in range(60):
+            wide_img.putpixel((x, y), (255, 0, 0, 255))
+            wide_img.putpixel((119 - x, y), (255, 0, 0, 255))
+    wide_buf = io.BytesIO()
+    wide_img.save(wide_buf, format="PNG")
+    wide_bytes = wide_buf.getvalue()
+
+    with (
+        patch("utils.avatars._download_avatar_url", new=AsyncMock(return_value=wide_bytes)),
+        patch("utils.avatars.asyncio.to_thread", wraps=asyncio.to_thread) as mock_to_thread,
+    ):
+        avatar = await fetch_member_avatar_image(member=member, size=64)
+
+    mock_to_thread.assert_awaited_once()
+
+    assert avatar is not None
+    assert avatar.mode == "RGBA"
+    assert avatar.size == (64, 64)
+    # Outer red bands (x < 25 and x >= 95) are center-cropped away, leaving blue edge-to-edge.
+    assert avatar.getpixel((0, 32)) == (20, 120, 220, 255)
+    assert avatar.getpixel((63, 32)) == (20, 120, 220, 255)
+
+    # Primary HTTP error falls back to default avatar.
+    clear_avatar_cache()
+    default_bytes = _make_png_bytes(color=(30, 200, 90, 255), size=(64, 64))
+
+    async def http_fail_primary(*, url: str, timeout_seconds: float) -> bytes:
+        if url.endswith("primary.png"):
+            raise ValueError("404")
+        return default_bytes
+
+    with patch("utils.avatars._download_avatar_url", side_effect=http_fail_primary):
+        avatar = await fetch_member_avatar_image(member=member, size=64)
+
+    assert avatar is not None
+    assert avatar.getpixel((32, 32)) == (30, 200, 90, 255)
+
+    # Corrupt primary payload falls back to default avatar.
+    clear_avatar_cache()
+    fallback_bytes = _make_png_bytes(color=(240, 160, 40, 255), size=(64, 64))
+
+    async def corrupt_primary(*, url: str, timeout_seconds: float) -> bytes:
+        if url.endswith("primary.png"):
+            return b"corrupt-bytes"
+        return fallback_bytes
+
+    with patch("utils.avatars._download_avatar_url", side_effect=corrupt_primary):
+        avatar = await fetch_member_avatar_image(member=member, size=64)
+
+    assert avatar is not None
+    assert avatar.getpixel((32, 32)) == (240, 160, 40, 255)
+
+    # All candidate URLs failing returns None.
+    clear_avatar_cache()
+    with patch("utils.avatars._download_avatar_url", new=AsyncMock(side_effect=TimeoutError("timeout"))):
+        assert await fetch_member_avatar_image(member=member, size=64) is None
+
+    # Corrupt primary plus failing fallback download returns None.
+    clear_avatar_cache()
+
+    async def corrupt_then_http_fail(*, url: str, timeout_seconds: float) -> bytes:
+        if url.endswith("primary.png"):
+            return b"corrupt-bytes"
+        raise ValueError("500")
+
+    with patch("utils.avatars._download_avatar_url", side_effect=corrupt_then_http_fail):
+        assert await fetch_member_avatar_image(member=member, size=64) is None
+
+    # Corrupt primary plus corrupt fallback bytes returns None.
+    clear_avatar_cache()
+    with patch("utils.avatars._download_avatar_url", new=AsyncMock(return_value=b"corrupt-bytes")):
+        assert await fetch_member_avatar_image(member=member, size=64) is None
+
+    # Unexpected exception from decode thread on primary falls back to default avatar.
+    clear_avatar_cache()
+    fallback_ok_bytes = _make_png_bytes(color=(90, 60, 210, 255), size=(64, 64))
+    fallback_ok_img = Image.new("RGBA", (64, 64), (90, 60, 210, 255))
+
+    async def both_download_ok(*, url: str, timeout_seconds: float) -> bytes:
+        return default_bytes if url.endswith("primary.png") else fallback_ok_bytes
+
+    with (
+        patch("utils.avatars._download_avatar_url", side_effect=both_download_ok),
+        patch(
+            "utils.avatars.asyncio.to_thread",
+            new=AsyncMock(side_effect=[RuntimeError("Pillow crash"), fallback_ok_img]),
+        ) as mock_to_thread,
+    ):
+        avatar = await fetch_member_avatar_image(member=member, size=64)
+
+    assert avatar is fallback_ok_img
+    assert mock_to_thread.await_count == 2
+
+    # Unexpected exception from decode thread on fallback returns None.
+    clear_avatar_cache()
+    with (
+        patch("utils.avatars._download_avatar_url", side_effect=both_download_ok),
+        patch(
+            "utils.avatars.asyncio.to_thread",
+            new=AsyncMock(side_effect=[RuntimeError("primary crash"), RuntimeError("fallback crash")]),
+        ) as mock_to_thread,
+    ):
+        assert await fetch_member_avatar_image(member=member, size=64) is None
+    assert mock_to_thread.await_count == 2
+
+
+async def test_fetch_member_avatar_image_shares_download_semaphore_across_calls_and_fallbacks():
+    ok_bytes = _make_png_bytes(color=(10, 180, 90, 255), size=(64, 64))
+    members = [
+        _make_member(
+            url=f"https://example.com/u{i}.png",
+            default_url=f"https://example.com/d{i}.png",
+        )
+        for i in range(20)
+    ]
+
+    active = 0
+    max_active = 0
+
+    async def tracked_download(*, url: str, timeout_seconds: float) -> bytes:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        try:
+            await asyncio.sleep(0.01)
+            # Return corrupt bytes for primary URLs so every call also triggers a fallback download.
+            if "/u" in url:
+                return b"corrupt-primary"
+            return ok_bytes
+        finally:
+            active -= 1
+
+    with patch("utils.avatars._download_avatar_url", side_effect=tracked_download):
+        results = await asyncio.gather(*(fetch_member_avatar_image(member=member, size=64) for member in members))
+
+    assert len(results) == 20
+    assert all(img is not None and img.size == (64, 64) for img in results)
     assert 1 <= max_active <= AVATAR_FETCH_CONCURRENCY

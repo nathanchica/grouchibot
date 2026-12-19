@@ -9,8 +9,10 @@ from services.classicrank.actions import clear_classicrank_caches
 from services.classicrank.client import close_classicrank_client
 from services.party.scheduler import set_party_expiration_scheduler
 from services.rotation_hooks import clear_rotation_hook_listeners
+from utils.avatars import clear_avatar_cache
 from utils.experimentation import FeatureFlag
 from utils.metrics import set_metrics_collector
+from views.boom import clear_boom_overlay_cache
 
 
 @pytest.fixture(autouse=True)
@@ -67,3 +69,19 @@ def _reset_restriction_caches() -> Iterator[None]:
     clear_server_config_cache()
     clear_user_timeout_cache()
     clear_rotation_channel_cache()
+
+
+@pytest.fixture(autouse=True)
+def _reset_boom_overlay_cache() -> Iterator[None]:
+    """Ensures cached boom overlay images never leak across tests."""
+    clear_boom_overlay_cache()
+    yield
+    clear_boom_overlay_cache()
+
+
+@pytest.fixture(autouse=True)
+def _reset_avatar_cache() -> Iterator[None]:
+    """Ensures cached avatar downloads and loop-scoped semaphores never leak across tests."""
+    clear_avatar_cache()
+    yield
+    clear_avatar_cache()

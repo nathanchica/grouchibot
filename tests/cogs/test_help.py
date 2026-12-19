@@ -51,7 +51,7 @@ async def test_help_command_docs_cover_all_registered_top_level_mention_commands
             module = importlib.import_module(f"cogs.{path.stem}")
             await module.setup(bot)
 
-    registered_names = {command.name for command in bot.commands}
+    registered_names = {command.name for command in bot.commands if not command.hidden}
     documented_names = {child.name for child in HELP_COMMAND_DOCS.children}
 
     assert documented_names == registered_names
