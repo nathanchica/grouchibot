@@ -5,7 +5,7 @@ Grouchibot uses **GitHub Actions** to run CI checks and deploy to the GCP Ubuntu
 
 ## Workflow Overview
 
-- **Reusable CI Checks** (`.github/workflows/ci.yml`): Runs `ruff check .`, `ruff format --check .`, and `pytest` on GitHub-hosted `ubuntu-latest` when invoked by `.github/workflows/deploy.yml`.
+- **Reusable CI Checks** (`.github/workflows/ci.yml`): Runs `ruff check .`, `ruff format --check .`, `pyright`, and `pytest` on GitHub-hosted `ubuntu-latest` when invoked by `.github/workflows/deploy.yml`.
 - **On-Demand Production Deploy** (`.github/workflows/deploy.yml`): Triggered by commenting `!deploy` (or `!deploy guild` / `!deploy global`, optional `--sync` flag supported) on a pull request that has already been merged into `main`, or manually via `workflow_dispatch`.
   1. Validates the commenter has repository write/maintain/admin permission, the command syntax is valid, and the PR has been merged into `main` (`scripts/pr_command_gate.py`). Always tests and deploys the latest `main` head so commenting on an older merged PR cannot roll back production.
   2. Runs the `CI` workflow first; deploys only if all checks pass.

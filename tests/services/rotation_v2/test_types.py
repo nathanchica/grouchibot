@@ -80,30 +80,7 @@ def test_rotation_shift_run_rejects_invalid_windows_and_sources():
                 sources=(RotationBlockSource.AUTO,),
             )
 
-    with pytest.raises(ValueError, match="RotationBlockState"):
-        RotationShiftRun(
-            rotation_id=rotation_id,
-            slot_id=slot_id,
-            user_id=5,
-            start_utc=_utc(6, 0),
-            end_utc=_utc(7, 0),
-            state="confirmed",  # type: ignore[arg-type]
-            sources=(RotationBlockSource.AUTO,),
-        )
-
-    for bad_sources in ((), [RotationBlockSource.AUTO]):
-        with pytest.raises(ValueError, match="non-empty tuple of RotationBlockSource"):
-            RotationShiftRun(
-                rotation_id=rotation_id,
-                slot_id=slot_id,
-                user_id=5,
-                start_utc=_utc(6, 0),
-                end_utc=_utc(7, 0),
-                state=RotationBlockState.CONFIRMED,
-                sources=bad_sources,  # type: ignore[arg-type]
-            )
-
-    with pytest.raises(ValueError, match="only RotationBlockSource values"):
+    with pytest.raises(ValueError, match="sources must not be empty"):
         RotationShiftRun(
             rotation_id=rotation_id,
             slot_id=slot_id,
@@ -111,7 +88,7 @@ def test_rotation_shift_run_rejects_invalid_windows_and_sources():
             start_utc=_utc(6, 0),
             end_utc=_utc(7, 0),
             state=RotationBlockState.CONFIRMED,
-            sources=("auto",),  # type: ignore[arg-type]
+            sources=(),
         )
 
     for locked_source in (RotationBlockSource.CLAIM, RotationBlockSource.SEED):

@@ -14,3 +14,12 @@ repos:
       - id: ruff-check
         args: [--fix]
       - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: pyright
+        name: pyright
+        entry: bash -c 'if [ -x .venv/bin/pyright ]; then exec .venv/bin/pyright; else exec pyright; fi'
+        language: system
+        types_or: [python, toml]
+        pass_filenames: false

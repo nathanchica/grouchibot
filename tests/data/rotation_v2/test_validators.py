@@ -1,6 +1,7 @@
 """Unit tests for Pydantic input validators in `data.rotation_v2.validators`."""
 
 from datetime import UTC, datetime, timedelta, timezone
+from typing import get_args
 from uuid import uuid4
 
 import pytest
@@ -57,6 +58,8 @@ from data.rotation_v2.validators import (
     SetSlotPrioritiesInput,
     SetSlotSeedInput,
     StartPlaytimeSessionInput,
+    TerminalRotationCheckinStatus,
+    TerminalRotationFillStatus,
     UpdateBlocksStateInput,
     UpdateFillRequestProgressInput,
     UpdateRotationInput,
@@ -266,7 +269,7 @@ def test_business_upper_bounds_deferred_to_services():
                 server_id=1,
                 slot_id=slot_id,
                 user_id=5,
-                block_count=bad_count,  # type: ignore[arg-type]
+                block_count=bad_count,
                 curr_time=now,
             )
         assert exc_info.value.errors()[0]["type"] == RotationFieldErrorType.SEED_BLOCK_COUNT_INVALID.value
@@ -439,7 +442,9 @@ def test_unset_partial_updates_and_field_errors():
         ("role_id", -1, "value_error"),
     ):
         with pytest.raises(ValidationError) as exc_info:
-            UpdateRotationInput(rotation_id=rot_id, server_id=1, curr_time=now, **{field_name: bad_value})  # type: ignore[arg-type]
+            UpdateRotationInput.model_validate(
+                {"rotation_id": rot_id, "server_id": 1, "curr_time": now, field_name: bad_value}
+            )
         errors = exc_info.value.errors()
         assert len(errors) == 1
         assert errors[0]["loc"] == (field_name,)
@@ -449,9 +454,15 @@ def test_unset_partial_updates_and_field_errors():
     assert clear_next_ping.has_changes is True
     rollover_reset = UpdateFillRequestProgressInput(fill_request_id=fill_id, curr_time=now, pinged_user_ids=())
     assert rollover_reset.has_changes is True
-    assert rollover_reset.pinged_user_ids == []
-    deduped_pings = UpdateFillRequestProgressInput(fill_request_id=fill_id, curr_time=now, pinged_user_ids=[1, 1, 2])
-    assert deduped_pings.pinged_user_ids == [1, 2]
+    assert rollover_reset.pinged_user_ids == ()
+    list_deduped_pings = UpdateFillRequestProgressInput.model_validate(
+        {"fill_request_id": fill_id, "curr_time": now, "pinged_user_ids": [1, 1, 2]}
+    )
+    assert list_deduped_pings.has_changes is True
+    assert list_deduped_pings.pinged_user_ids == (1, 2)
+    assert isinstance(list_deduped_pings.pinged_user_ids, tuple)
+    deduped_pings = UpdateFillRequestProgressInput(fill_request_id=fill_id, curr_time=now, pinged_user_ids=(1, 1, 2))
+    assert deduped_pings.pinged_user_ids == (1, 2)
     for field_name, bad_value, expected_type in (
         ("pinged_user_ids", None, "value_error"),
         ("current_target_block_utc", None, "value_error"),
@@ -460,7 +471,9 @@ def test_unset_partial_updates_and_field_errors():
         ("prompt_message_id", 0, "value_error"),
     ):
         with pytest.raises(ValidationError) as exc_info:
-            UpdateFillRequestProgressInput(fill_request_id=fill_id, curr_time=now, **{field_name: bad_value})  # type: ignore[arg-type]
+            UpdateFillRequestProgressInput.model_validate(
+                {"fill_request_id": fill_id, "curr_time": now, field_name: bad_value}
+            )
         errors = exc_info.value.errors()
         assert len(errors) == 1
         assert errors[0]["loc"] == (field_name,)
@@ -570,7 +583,7 @@ def test_remaining_input_models_and_autocomplete_limits():
         GetBlocksInput(rotation_id=rot_id, server_id=1, start_utc=_utc(8, 0), end_utc=_utc(8, 0))
 
     assert ListRotationMembersInput(rotation_id=rot_id, server_id=1).page == 0
-    assert RosterUsersInput(rotation_id=rot_id, server_id=1, user_ids=[1, 1, 2], curr_time=now).user_ids == [1, 2]
+    assert RosterUsersInput(rotation_id=rot_id, server_id=1, user_ids=(1, 1, 2), curr_time=now).user_ids == (1, 2)
     assert RenameTeamInput(rotation_id=rot_id, server_id=1, team_id=team_id, name="ch2", curr_time=now).name == "ch2"
     assert RenameSlotInput(rotation_id=rot_id, server_id=1, slot_id=slot_id, name="Mid", curr_time=now).name == "Mid"
     assert (
@@ -578,12 +591,13 @@ def test_remaining_input_models_and_autocomplete_limits():
             rotation_id=rot_id,
             server_id=1,
             slot_id=slot_id,
-            user_ids=[],
+            user_ids=(),
             curr_time=now,
         ).user_ids
-        == []
+        == ()
     )
 
+    assert set(get_args(TerminalRotationCheckinStatus)) == set(RotationCheckinStatus) - {RotationCheckinStatus.PINGED}
     assert (
         ResolveCheckinInput(
             checkin_id=uuid4(),
@@ -592,9 +606,23 @@ def test_remaining_input_models_and_autocomplete_limits():
         ).status
         is RotationCheckinStatus.CONFIRMED
     )
-    with pytest.raises(ValidationError, match="terminal check-in state"):
-        ResolveCheckinInput(checkin_id=uuid4(), status=RotationCheckinStatus.PINGED, resolved_at=now)
+    assert (
+        ResolveCheckinInput.model_validate({"checkin_id": uuid4(), "status": " CONFIRMED ", "resolved_at": now}).status
+        is RotationCheckinStatus.CONFIRMED
+    )
+    for bad_checkin_status in (RotationCheckinStatus.PINGED, "pinged", "bogus", 123):
+        with pytest.raises(ValidationError) as exc_info:
+            ResolveCheckinInput.model_validate(
+                {"checkin_id": uuid4(), "status": bad_checkin_status, "resolved_at": now}
+            )
+        err = exc_info.value.errors()[0]
+        assert err["loc"] == ("status",)
+        assert err["type"] == "value_error"
+        assert "confirmed, declined, expired, cancelled" in err["msg"]
+        if bad_checkin_status in ("bogus", 123):
+            assert "pinged" not in err["msg"]
 
+    assert set(get_args(TerminalRotationFillStatus)) == set(RotationFillStatus) - {RotationFillStatus.ACTIVE}
     assert (
         CloseFillRequestInput(
             fill_request_id=uuid4(),
@@ -603,8 +631,23 @@ def test_remaining_input_models_and_autocomplete_limits():
         ).status
         is RotationFillStatus.FILLED
     )
-    with pytest.raises(ValidationError, match="terminal fill status"):
-        CloseFillRequestInput(fill_request_id=uuid4(), status=RotationFillStatus.ACTIVE, curr_time=now)
+    assert (
+        CloseFillRequestInput.model_validate(
+            {"fill_request_id": uuid4(), "status": " filled ", "curr_time": now}
+        ).status
+        is RotationFillStatus.FILLED
+    )
+    for bad_fill_status in (RotationFillStatus.ACTIVE, "active", "bogus", 123):
+        with pytest.raises(ValidationError) as exc_info:
+            CloseFillRequestInput.model_validate(
+                {"fill_request_id": uuid4(), "status": bad_fill_status, "curr_time": now}
+            )
+        err = exc_info.value.errors()[0]
+        assert err["loc"] == ("status",)
+        assert err["type"] == "value_error"
+        assert "filled, expired, cancelled" in err["msg"]
+        if bad_fill_status in ("bogus", 123):
+            assert "active" not in err["msg"]
 
     assert (
         StartPlaytimeSessionInput(
@@ -632,6 +675,12 @@ def test_remaining_input_models_and_autocomplete_limits():
         ).user_ids
         is None
     )
+    assert GetRollingPlaytimeInput(
+        rotation_id=rot_id,
+        window_start_utc=_utc(0, 0),
+        as_of_utc=now,
+        user_ids=(1, 1, 2),
+    ).user_ids == (1, 2)
     with pytest.raises(ValidationError, match="as_of_utc cannot be earlier"):
         GetRollingPlaytimeInput(rotation_id=rot_id, window_start_utc=_utc(7, 0), as_of_utc=now)
     with pytest.raises(ValidationError):

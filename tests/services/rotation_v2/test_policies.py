@@ -62,9 +62,9 @@ def test_alias_shift_and_seed_policies():
             ensure_seed_block_count_within_limit(block_count=bad_int)
         assert exc_info.value.code is RotationV2ErrorCode.SEED_BLOCK_COUNT_INVALID
         assert exc_info.value.context.block_count == bad_int
-    for bad_type in (True, "3"):
+    for bad_bool in (True, False):
         with pytest.raises(RotationV2ServiceError) as exc_info:
-            ensure_seed_block_count_within_limit(block_count=bad_type)  # type: ignore[arg-type]
+            ensure_seed_block_count_within_limit(block_count=bad_bool)
         assert exc_info.value.code is RotationV2ErrorCode.SEED_BLOCK_COUNT_INVALID
         assert exc_info.value.context.block_count is None
 
@@ -128,13 +128,3 @@ def test_capacity_and_lifecycle_policies():
             target_kind=RotationLastSlotTargetKind.SLOT,
         )
     assert exc_info.value.code is RotationV2ErrorCode.LAST_SLOT_RUNNING
-
-    for is_running in (False, True):
-        for remaining_slot_count in (0, 1):
-            for bad_kind in ("team", "slot"):
-                with pytest.raises(ValueError, match="RotationLastSlotTargetKind"):
-                    ensure_not_last_slot_while_running(
-                        is_running=is_running,
-                        remaining_slot_count=remaining_slot_count,
-                        target_kind=bad_kind,  # type: ignore[arg-type]
-                    )

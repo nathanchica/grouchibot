@@ -20,12 +20,6 @@ class RotationFillConflictKind(StrEnum):
     ACTIVE_HOLDER = "active_holder"
 
 
-def _require_enum[E: StrEnum](*, value: E, enum_cls: type[E], field_name: str) -> None:
-    """Checks that `value` is an instance of `enum_cls` rather than a raw string or wrong enum."""
-    if not isinstance(value, enum_cls):
-        raise ValueError(f"{field_name} must be a {enum_cls.__name__} value")
-
-
 class RotationV2DataError(Exception):
     """Base class for all rotation v2 data-layer exceptions."""
 
@@ -165,11 +159,6 @@ class RotationBlockConflictError(RotationV2DataError):
         conflict_rotation_id: UUID | None = None,
         constraint_name: str | None = None,
     ) -> None:
-        _require_enum(
-            value=conflict_kind,
-            enum_cls=RotationExclusivityConflictKind,
-            field_name="conflict_kind",
-        )
         self.block_start_utc = block_start_utc
         self.conflict_kind = conflict_kind
         self.user_id = user_id
@@ -216,11 +205,6 @@ class RotationFillRequestConflictError(RotationV2DataError):
         gap_start_utc: datetime | None = None,
         conflict_kind: RotationFillConflictKind = RotationFillConflictKind.SLOT_GAP,
     ) -> None:
-        _require_enum(
-            value=conflict_kind,
-            enum_cls=RotationFillConflictKind,
-            field_name="conflict_kind",
-        )
         self.slot_id = slot_id
         self.gap_start_utc = gap_start_utc
         self.conflict_kind = conflict_kind
@@ -237,11 +221,6 @@ class RotationPlaytimeSessionConflictError(RotationV2DataError):
         slot_id: UUID | None = None,
         user_id: int | None = None,
     ) -> None:
-        _require_enum(
-            value=conflict_kind,
-            enum_cls=RotationExclusivityConflictKind,
-            field_name="conflict_kind",
-        )
         self.conflict_kind = conflict_kind
         self.slot_id = slot_id
         self.user_id = user_id

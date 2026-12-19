@@ -78,4 +78,4 @@ Component interactions (`FameBoardView`, `ServerConfigEditView`, `TimeoutListVie
 4. Add `CommandDoc` definitions in `command_docs/<feature>.py` and `handle_*` orchestrators in `handlers/<feature>.py` (or `handlers/<feature>/`).
 5. Expose decorators and single-call delegations in `cogs/<feature>.py`.
 6. Add any user-facing guide under `docs/<Feature>.md` (automatically picked up by `scripts/build_public_docs.py`; wrap internal DB/codebase sections with `<!-- public-docs: ignore-start -->` / `<!-- public-docs: ignore-end -->` or place internal-only docs in `docs/internal/`).
-7. Follow `pyproject.toml` conventions: keyword-only parameters (`*`) when a function takes more than 2 arguments (`PLR0917`), top-level packages listed in `known-first-party`, and verify with `.venv/bin/pytest`, `.venv/bin/ruff check .`, and `.venv/bin/ruff format --check .`.
+7. Follow `pyproject.toml` conventions: keyword-only parameters (`*`) when a function takes more than 2 arguments (`PLR0917`), top-level packages listed in `known-first-party`, and verify with `.venv/bin/pytest`, `.venv/bin/pyright`, `.venv/bin/ruff check .`, and `.venv/bin/ruff format --check .`.

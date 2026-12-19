@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol, runtime_checkable
+from typing import Protocol
 from uuid import UUID
 
 from services.rotation_v2.constants import MAX_STICKY_DISPLAY_GAPS
@@ -44,7 +44,6 @@ class StickyChannelState:
         return max(0, len(self.claimable_gaps) - MAX_STICKY_DISPLAY_GAPS)
 
 
-@runtime_checkable
 class StickyBoardStoreProtocol(Protocol):
     """In-memory runtime store tracking sticky claim board messages per channel."""
 

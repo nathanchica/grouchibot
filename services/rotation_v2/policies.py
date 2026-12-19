@@ -38,8 +38,8 @@ def ensure_shift_duration_within_limit(*, start_utc: datetime, end_utc: datetime
 
 def ensure_seed_block_count_within_limit(*, block_count: int) -> int:
     """Checks that a pre-start seed duration falls within `1..MAX_SHIFT_BLOCKS`."""
-    # Avoid leaking booleans or non-integers into RotationV2ErrorContext.block_count.
-    if isinstance(block_count, bool) or not isinstance(block_count, int):
+    # Python treats bool as a subtype of int, so Pyright allows booleans unless guarded at runtime.
+    if isinstance(block_count, bool):
         raise RotationV2ServiceError.seed_block_count_invalid(
             block_count=None,
             max_blocks=MAX_SHIFT_BLOCKS,
@@ -113,9 +113,6 @@ def ensure_not_last_slot_while_running(
     target_kind: RotationLastSlotTargetKind,
 ) -> None:
     """Blocks removing the last remaining slot (or last slotted team) while running."""
-    # Validate target_kind unconditionally so invalid values never slip through early returns.
-    if not isinstance(target_kind, RotationLastSlotTargetKind):
-        raise ValueError("target_kind must be a RotationLastSlotTargetKind value")
     # Stopped rotations may freely empty all teams and slots during setup.
     if not is_running or remaining_slot_count > 0:
         return

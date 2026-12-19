@@ -21,15 +21,10 @@ class RotationShiftRun:
     sources: tuple[RotationBlockSource, ...]
 
     def __post_init__(self) -> None:
-        """Validates enum compatibility and 30-minute UTC grid bounds without imposing the 18-hour policy cap."""
-        # Reject raw strings and empty/mutable sources before checking source-to-state rules.
-        if not isinstance(self.state, RotationBlockState):
-            raise ValueError("state must be a RotationBlockState value")
-        if not isinstance(self.sources, tuple) or not self.sources:
-            raise ValueError("sources must be a non-empty tuple of RotationBlockSource values")
+        """Validates source/state compatibility and 30-minute UTC grid bounds without the 18-hour policy cap."""
+        if not self.sources:
+            raise ValueError("sources must not be empty")
         for source in self.sources:
-            if not isinstance(source, RotationBlockSource):
-                raise ValueError("sources must contain only RotationBlockSource values")
             # Claimed and pre-seeded blocks are locked immediately and cannot belong to an unconfirmed run.
             if (
                 source in (RotationBlockSource.CLAIM, RotationBlockSource.SEED)

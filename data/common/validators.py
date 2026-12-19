@@ -111,8 +111,19 @@ def _coerce_iterable_to_list(value: object) -> list[object]:
     )
 
 
+def _coerce_iterable_to_tuple(value: object) -> tuple[object, ...]:
+    return coerce_non_string_iterable(
+        value,
+        error_message="must be an iterable of snowflake IDs, not a single string, bytes, mapping, or non-iterable",
+    )
+
+
 def _dedupe_preserve_order(items: list[int]) -> list[int]:
     return list(dict.fromkeys(items))
+
+
+def _dedupe_preserve_order_tuple(items: tuple[int, ...]) -> tuple[int, ...]:
+    return tuple(dict.fromkeys(items))
 
 
 def _coerce_uuid(value: object) -> UUID:
@@ -160,21 +171,36 @@ def unset_aware_before_validator[T](func: Callable[[object], T]) -> BeforeValida
     return BeforeValidator(_validate)
 
 
-def str_enum_validator[E: StrEnum](enum_cls: type[E], *, allow_unset: bool = False) -> BeforeValidator:
+def str_enum_validator[E: StrEnum](
+    enum_cls: type[E],
+    *,
+    allowed: Iterable[E] | None = None,
+    allow_unset: bool = False,
+) -> BeforeValidator:
     """Builds a Pydantic `BeforeValidator` accepting an `enum_cls` member or case-insensitive string."""
-    valid = ", ".join(member.value for member in enum_cls)
+    # Restrict validation and error messages to `allowed` when provided (e.g. terminal-only states).
+    allowed_members = tuple(enum_cls) if allowed is None else tuple(dict.fromkeys(allowed))
+    if not allowed_members:
+        raise ValueError(f"allowed must contain at least one {enum_cls.__name__} member")
+    allowed_set = frozenset(allowed_members)
+    valid = ", ".join(member.value for member in allowed_members)
 
     def _validate(value: object) -> E | UnsetType:
         if allow_unset and isinstance(value, UnsetType):
             return value
         if isinstance(value, enum_cls):
+            if value not in allowed_set:
+                raise ValueError(f"Unsupported value {value.value!r}. Must be one of: {valid}")
             return value
         if isinstance(value, str):
             normalized = value.strip().lower()
             try:
-                return enum_cls(normalized)
+                member = enum_cls(normalized)
             except ValueError as err:
                 raise ValueError(f"Unsupported value {value!r}. Must be one of: {valid}") from err
+            if member not in allowed_set:
+                raise ValueError(f"Unsupported value {value!r}. Must be one of: {valid}")
+            return member
         raise ValueError(f"Must be a string ({valid}), got {value!r}")
 
     return BeforeValidator(_validate)
@@ -199,11 +225,22 @@ def _validate_unique_snowflakes_value(value: object) -> list[int]:
     return _dedupe_preserve_order(validated)
 
 
+def _validate_unique_snowflake_tuple_value(value: object) -> tuple[int, ...]:
+    items = _coerce_iterable_to_tuple(value)
+    validated = tuple(_validate_snowflake_value(item) for item in items)
+    return _dedupe_preserve_order_tuple(validated)
+
+
 SnowflakeId = Annotated[int, BeforeValidator(_coerce_snowflake), Field(ge=1, le=MAX_BIGINT)]
 UniqueSnowflakes = Annotated[
     list[SnowflakeId],
     BeforeValidator(_coerce_iterable_to_list),
     AfterValidator(_dedupe_preserve_order),
+]
+UniqueSnowflakeTuple = Annotated[
+    tuple[SnowflakeId, ...],
+    BeforeValidator(_coerce_iterable_to_tuple),
+    AfterValidator(_dedupe_preserve_order_tuple),
 ]
 UnsetOrSnowflakeId = Annotated[int | UnsetType, unset_aware_before_validator(_validate_snowflake_value)]
 UnsetOrNullableSnowflakeId = Annotated[
@@ -213,6 +250,10 @@ UnsetOrNullableSnowflakeId = Annotated[
 UnsetOrUniqueSnowflakes = Annotated[
     list[int] | UnsetType,
     unset_aware_before_validator(_validate_unique_snowflakes_value),
+]
+UnsetOrUniqueSnowflakeTuple = Annotated[
+    tuple[int, ...] | UnsetType,
+    unset_aware_before_validator(_validate_unique_snowflake_tuple_value),
 ]
 NormalizedUUID = Annotated[UUID, BeforeValidator(_coerce_uuid)]
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]

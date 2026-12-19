@@ -6,7 +6,7 @@ domain policies, capacity limits, and post-commit effects live in `services/rota
 
 from datetime import datetime
 from types import TracebackType
-from typing import Protocol, Self, runtime_checkable
+from typing import Protocol, Self
 from uuid import UUID
 
 from data.rotation_v2.constants import RotationPlaytimeEndReason, RotationStatus
@@ -73,7 +73,6 @@ from data.rotation_v2.validators import (
 )
 
 
-@runtime_checkable
 class RotationRepository(Protocol):
     """Thin CRUD, locking, and lifecycle-column persistence for rotation records."""
 
@@ -133,7 +132,6 @@ class RotationRepository(Protocol):
     ) -> RotationRecord: ...
 
 
-@runtime_checkable
 class RotationRosterRepository(Protocol):
     """Persistence for rotation leaders and playing roster members."""
 
@@ -166,7 +164,6 @@ class RotationRosterRepository(Protocol):
     ) -> tuple[UserRotationMembershipRef, ...]: ...
 
 
-@runtime_checkable
 class RotationStructureRepository(Protocol):
     """Persistence for teams, map slots, priority lists, and pre-start seeds."""
 
@@ -245,7 +242,6 @@ class RotationStructureRepository(Protocol):
     ) -> tuple[UUID, ...]: ...
 
 
-@runtime_checkable
 class RotationScheduleRepository(Protocol):
     """Persistence for discrete 30-minute blocks and per-block player opt-outs."""
 
@@ -292,7 +288,6 @@ class RotationScheduleRepository(Protocol):
         ...
 
 
-@runtime_checkable
 class RotationCheckinRepository(Protocol):
     """Persistence for 2-stage shift check-in prompts."""
 
@@ -317,7 +312,6 @@ class RotationCheckinRepository(Protocol):
     async def cancel_all_for_rotation(self, *, rotation_id: UUID, resolved_at: datetime) -> tuple[UUID, ...]: ...
 
 
-@runtime_checkable
 class RotationFillRequestRepository(Protocol):
     """Persistence for Needs Cover and OPEN gap fill searches."""
 
@@ -350,7 +344,6 @@ class RotationFillRequestRepository(Protocol):
     async def cancel_all_for_rotation(self, *, rotation_id: UUID, curr_time: datetime) -> tuple[UUID, ...]: ...
 
 
-@runtime_checkable
 class RotationPlaytimeRepository(Protocol):
     """Persistence for second-level active playtime sessions and permanent totals."""
 
@@ -389,7 +382,6 @@ class RotationPlaytimeRepository(Protocol):
     ) -> tuple[RotationPlaytimeTotalRecord, ...]: ...
 
 
-@runtime_checkable
 class RotationSchedulerWakeRepository(Protocol):
     """Read and pruning helpers supporting the background rotation scheduler."""
 
@@ -398,7 +390,6 @@ class RotationSchedulerWakeRepository(Protocol):
     async def prune_history(self, payload: PruneHistoryInput) -> RotationPruneResult: ...
 
 
-@runtime_checkable
 class RotationUnitOfWork(Protocol):
     """Async transactional boundary grouping all rotation v2 repositories."""
 
@@ -440,7 +431,6 @@ class RotationUnitOfWork(Protocol):
     def wakes(self) -> RotationSchedulerWakeRepository: ...
 
 
-@runtime_checkable
 class RotationChannelCacheProtocol(Protocol):
     """In-memory cache interface strictly for DB-backed channel-to-rotation bindings."""
 
