@@ -29,9 +29,9 @@ def ensure_utc_datetime(value: datetime) -> datetime:
 
 
 def validate_positive_snowflake(*, value: int, field_name: str) -> None:
-    """Checks that a Discord snowflake ID is a whole number greater than zero."""
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError(f"{field_name} must be a positive integer")
+    """Checks that a Discord snowflake ID is a whole number between 1 and PostgreSQL `BIGINT` max."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0 or value > MAX_BIGINT:
+        raise ValueError(f"{field_name} must be a positive integer up to {MAX_BIGINT}")
 
 
 def validate_positive_float(*, value: float, name: str) -> float:
@@ -39,6 +39,24 @@ def validate_positive_float(*, value: float, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be a positive finite number")
     return float(value)
+
+
+def validate_uuid(*, value: UUID, field_name: str) -> None:
+    """Checks that `value` is a `UUID` instance."""
+    if not isinstance(value, UUID):
+        raise ValueError(f"{field_name} must be a UUID")
+
+
+def validate_visible_str(*, value: str, field_name: str) -> None:
+    """Checks that `value` is a string containing at least one non-whitespace character."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field_name} must be a non-empty string with visible characters")
+
+
+def validate_non_negative_int(*, value: int, field_name: str) -> None:
+    """Checks that `value` is a whole number greater than or equal to zero (rejecting booleans)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{field_name} must be a non-negative integer")
 
 
 class DataInputModel(BaseModel):
@@ -162,11 +180,39 @@ def str_enum_validator[E: StrEnum](enum_cls: type[E], *, allow_unset: bool = Fal
     return BeforeValidator(_validate)
 
 
+def _validate_snowflake_value(value: object) -> int:
+    parsed = _coerce_snowflake(value)
+    if parsed < 1 or parsed > MAX_BIGINT:
+        raise ValueError(f"snowflake must be between 1 and {MAX_BIGINT}")
+    return parsed
+
+
+def _validate_nullable_snowflake_value(value: object) -> int | None:
+    if value is None:
+        return None
+    return _validate_snowflake_value(value)
+
+
+def _validate_unique_snowflakes_value(value: object) -> list[int]:
+    items = _coerce_iterable_to_list(value)
+    validated = [_validate_snowflake_value(item) for item in items]
+    return _dedupe_preserve_order(validated)
+
+
 SnowflakeId = Annotated[int, BeforeValidator(_coerce_snowflake), Field(ge=1, le=MAX_BIGINT)]
 UniqueSnowflakes = Annotated[
     list[SnowflakeId],
     BeforeValidator(_coerce_iterable_to_list),
     AfterValidator(_dedupe_preserve_order),
+]
+UnsetOrSnowflakeId = Annotated[int | UnsetType, unset_aware_before_validator(_validate_snowflake_value)]
+UnsetOrNullableSnowflakeId = Annotated[
+    int | UnsetType | None,
+    unset_aware_before_validator(_validate_nullable_snowflake_value),
+]
+UnsetOrUniqueSnowflakes = Annotated[
+    list[int] | UnsetType,
+    unset_aware_before_validator(_validate_unique_snowflakes_value),
 ]
 NormalizedUUID = Annotated[UUID, BeforeValidator(_coerce_uuid)]
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
