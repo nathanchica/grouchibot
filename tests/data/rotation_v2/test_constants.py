@@ -1,34 +1,35 @@
-"""Unit tests for rotation v2 constants and enum wire values."""
+"""Unit tests for rotation v2 storage constants and persisted enum wire values."""
 
 from data.rotation_v2.constants import (
-    OPT_OUT_RETENTION_HOURS,
-    PLAYTIME_SESSION_RETENTION_DAYS,
+    BLOCK_DURATION_MINUTES,
+    BLOCK_DURATION_SECONDS,
+    BLOCKS_PER_DAY,
+    DEFAULT_ROTATION_MEMBERS_PAGE_SIZE,
+    DEFAULT_ROTATION_PAGE_SIZE,
+    MAX_AUTOCOMPLETE_LIMIT,
     RotationAccess,
     RotationBlockSource,
     RotationBlockState,
-    RotationBlockVacateReason,
     RotationCheckinStatus,
     RotationFillReason,
     RotationFillStatus,
-    RotationMemberRemoveReason,
     RotationOptOutReason,
     RotationPlaytimeEndReason,
     RotationStatus,
-    RotationStopReason,
     RotationWakeKind,
 )
 
 
-def test_enums_match_expected_wire_values():
+def test_storage_constants_and_enums_match_expected_values():
+    assert BLOCK_DURATION_MINUTES == 30
+    assert BLOCK_DURATION_SECONDS == 1800
+    assert BLOCKS_PER_DAY == 48
+    assert DEFAULT_ROTATION_PAGE_SIZE == 25
+    assert DEFAULT_ROTATION_MEMBERS_PAGE_SIZE == 15
+    assert MAX_AUTOCOMPLETE_LIMIT == 25
+
     assert [a.value for a in RotationAccess] == ["public", "private"]
     assert [s.value for s in RotationStatus] == ["stopped", "running"]
-    assert [r.value for r in RotationStopReason] == [
-        "manual",
-        "channel_deleted",
-        "channel_locked",
-        "missing_permissions",
-    ]
-    assert [r.value for r in RotationMemberRemoveReason] == ["left", "removed", "guild_left", "restricted"]
     assert [s.value for s in RotationBlockSource] == ["auto", "manual", "claim", "seed"]
     assert [s.value for s in RotationBlockState] == ["unconfirmed", "confirmed", "needs_cover"]
     assert [s.value for s in RotationCheckinStatus] == ["pinged", "confirmed", "declined", "expired", "cancelled"]
@@ -36,9 +37,5 @@ def test_enums_match_expected_wire_values():
     assert RotationFillReason.ROTATION_STARTED.value == "rotation_started"
     assert RotationFillReason.RESTRICTED.value == "restricted"
     assert RotationOptOutReason.CHECKIN_EXPIRED.value == "checkin_expired"
-    assert RotationBlockVacateReason.AVAILABILITY_CHANGED.value == "availability_changed"
-    assert RotationBlockVacateReason.SWAPPED.value == "swapped"
     assert RotationPlaytimeEndReason.CLAIMED_HANDOFF.value == "claimed_handoff"
     assert RotationWakeKind.FILL_BLOCK_ROLLOVER.value == "fill_block_rollover"
-    assert OPT_OUT_RETENTION_HOURS == 24
-    assert PLAYTIME_SESSION_RETENTION_DAYS == 14

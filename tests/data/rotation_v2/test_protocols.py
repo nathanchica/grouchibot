@@ -19,6 +19,9 @@ def test_protocols_are_runtime_checkable_with_minimal_fakes():
         async def get(self, payload):
             return None
 
+        async def lock_for_update(self, *, server_id, rotation_id):
+            return None
+
         async def get_summary(self, *, server_id, rotation_id, member_user_id=None, as_of_utc=None):
             return None
 
@@ -26,6 +29,9 @@ def test_protocols_are_runtime_checkable_with_minimal_fakes():
             raise NotImplementedError
 
         async def list_running(self, *, server_id=None):
+            return ()
+
+        async def list_channel_bindings(self, *, server_id=None):
             return ()
 
         async def create(self, payload):
@@ -37,10 +43,10 @@ def test_protocols_are_runtime_checkable_with_minimal_fakes():
         async def delete(self, *, server_id, rotation_id):
             raise NotImplementedError
 
-        async def start(self, payload):
+        async def set_status(self, payload):
             raise NotImplementedError
 
-        async def stop(self, payload):
+        async def set_horizon_end_utc(self, payload):
             raise NotImplementedError
 
         async def set_sticky_message_id(self, *, server_id, rotation_id, sticky_message_id, curr_time):
@@ -65,18 +71,6 @@ def test_protocols_are_runtime_checkable_with_minimal_fakes():
         def invalidate_server(self, *, server_id):
             return True
 
-        def peek_sticky(self, *, channel_id):
-            return None
-
-        def put_sticky(self, state):
-            return True
-
-        def record_message_seen(self, *, channel_id, message_id):
-            return None
-
-        def delete_sticky(self, *, channel_id=None, rotation_id=None, server_id=None):
-            return True
-
     class FakeScheduleRepo:
         async def get_blocks(self, payload):
             return ()
@@ -95,6 +89,9 @@ def test_protocols_are_runtime_checkable_with_minimal_fakes():
 
         async def delete_blocks_from(self, payload):
             return 0
+
+        async def delete_user_blocks_from(self, payload):
+            return ()
 
         async def update_blocks_state(self, payload):
             return ()
@@ -162,6 +159,9 @@ def test_protocols_are_runtime_checkable_with_minimal_fakes():
             return ()
 
     class FakeRosterRepo:
+        async def count_leaders(self, *, rotation_id):
+            return 0
+
         async def list_leaders(self, *, rotation_id):
             return ()
 
@@ -170,6 +170,9 @@ def test_protocols_are_runtime_checkable_with_minimal_fakes():
 
         async def remove_leaders(self, payload):
             raise NotImplementedError
+
+        async def count_members(self, *, rotation_id):
+            return 0
 
         async def list_members_page(self, payload):
             raise NotImplementedError
@@ -180,13 +183,19 @@ def test_protocols_are_runtime_checkable_with_minimal_fakes():
         async def add_members(self, payload):
             raise NotImplementedError
 
-        async def remove_member(self, payload):
-            raise NotImplementedError
+        async def remove_member(self, *, server_id, rotation_id, user_id):
+            return False
 
         async def list_user_memberships(self, *, user_id, curr_time, server_id=None):
             return ()
 
     class FakeStructureRepo:
+        async def count_teams(self, *, rotation_id):
+            return 0
+
+        async def count_slots(self, *, rotation_id, team_id=None):
+            return 0
+
         async def list_teams(self, *, server_id, rotation_id):
             return ()
 
@@ -228,6 +237,12 @@ def test_protocols_are_runtime_checkable_with_minimal_fakes():
 
         async def clear_slot_seed(self, *, server_id, rotation_id, slot_id, curr_time):
             return False
+
+        async def clear_all_seeds(self, *, server_id, rotation_id, curr_time):
+            return ()
+
+        async def clear_user_seeds(self, *, server_id, rotation_id, user_id, curr_time):
+            return ()
 
     class FakeCheckinRepo:
         async def get(self, *, checkin_id):
@@ -302,12 +317,6 @@ def test_protocols_are_runtime_checkable_with_minimal_fakes():
 
         async def rollback(self):
             return None
-
-        def record_event(self, event):
-            return None
-
-        def drain_events(self):
-            return ()
 
     assert isinstance(FakeRotationRepo(), RotationRepository)
     assert isinstance(FakeRosterRepo(), RotationRosterRepository)

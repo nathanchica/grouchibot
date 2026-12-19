@@ -26,26 +26,18 @@ from data.common.validators import (
     str_enum_validator,
     unset_aware_before_validator,
 )
-from data.rotation_v2._invariants import (
-    validate_checkin_deadline,
-    validate_fill_holder_reason,
-    validate_shift_window,
-)
 from data.rotation_v2.constants import (
     DEFAULT_ROTATION_MEMBERS_PAGE_SIZE,
     DEFAULT_ROTATION_PAGE_SIZE,
-    DEFAULT_SEED_BLOCK_COUNT,
-    MAX_ROTATION_TEAMS,
-    MAX_SHIFT_BLOCKS,
-    MAX_TEAM_SLOTS,
+    MAX_AUTOCOMPLETE_LIMIT,
     ROTATION_ALIAS_MAX_LENGTH,
     ROTATION_ALIAS_PATTERN,
     ROTATION_DESCRIPTION_MAX_LENGTH,
     ROTATION_NAME_MAX_LENGTH,
-    ROTATION_RESERVED_ALIASES,
     ROTATION_SLOT_NAME_MAX_LENGTH,
     ROTATION_TEAM_NAME_MAX_LENGTH,
     RotationAccess,
+    RotationBlockSource,
     RotationBlockState,
     RotationCheckinStatus,
     RotationFillReason,
@@ -54,21 +46,20 @@ from data.rotation_v2.constants import (
     RotationPlaytimeEndReason,
     RotationStatus,
 )
-from data.rotation_v2.grid import floor_30m, is_on_30m_grid
-from data.rotation_v2.types import RotationBlockWrite, RotationOptOutWrite
+from data.rotation_v2.grid import is_on_30m_grid
+from utils.constants import MAX_SMALLINT
 from utils.types import UNSET, UnsetType
 
 _ROTATION_ALIAS_RE = re.compile(ROTATION_ALIAS_PATTERN)
 
 
 class RotationFieldErrorType(StrEnum):
-    """Structured `PydanticCustomError` codes for rotation v2 input fields."""
+    """Structured `PydanticCustomError` codes for rotation v2 structural input fields."""
 
     NAME_MISSING = "rotation_name_missing"
     NAME_TOO_LONG = "rotation_name_too_long"
     ALIAS_MISSING = "rotation_alias_missing"
     ALIAS_INVALID_FORMAT = "rotation_alias_invalid_format"
-    ALIAS_RESERVED = "rotation_alias_reserved"
     DESCRIPTION_TOO_LONG = "rotation_description_too_long"
     TEAM_NAME_MISSING = "rotation_team_name_missing"
     TEAM_NAME_TOO_LONG = "rotation_team_name_too_long"
@@ -114,7 +105,7 @@ def _coerce_rotation_name(value: object) -> str:
     )
 
 
-def _coerce_rotation_alias_value(value: object, *, allow_reserved: bool) -> str:
+def _coerce_rotation_alias(value: object) -> str:
     if not isinstance(value, str):
         raise ValueError("alias must be a string")
     normalized = value.strip().lower()
@@ -130,21 +121,7 @@ def _coerce_rotation_alias_value(value: object, *, allow_reserved: bool) -> str:
             "alias must be 1 to {max_length} characters using only letters, numbers, hyphens, and underscores",
             {"alias": normalized, "max_length": ROTATION_ALIAS_MAX_LENGTH},
         )
-    if not allow_reserved and normalized in ROTATION_RESERVED_ALIASES:
-        raise PydanticCustomError(
-            RotationFieldErrorType.ALIAS_RESERVED,
-            "alias '{alias}' is reserved and cannot be used",
-            {"alias": normalized},
-        )
     return normalized
-
-
-def _coerce_rotation_alias(value: object) -> str:
-    return _coerce_rotation_alias_value(value, allow_reserved=False)
-
-
-def _coerce_rotation_lookup_alias(value: object) -> str:
-    return _coerce_rotation_alias_value(value, allow_reserved=True)
 
 
 def _coerce_rotation_alias_prefix(value: object) -> str | None:
@@ -217,11 +194,12 @@ def _coerce_optional_utc_datetime(value: object) -> datetime | None:
 
 
 def _coerce_seed_block_count(value: object) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= MAX_SHIFT_BLOCKS):
+    # Enforce PostgreSQL SMALLINT bounds here; the 36-block shift policy cap lives in services.
+    if isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= MAX_SMALLINT):
         raise PydanticCustomError(
             RotationFieldErrorType.SEED_BLOCK_COUNT_INVALID,
-            "block_count must be between 1 and {max_blocks}",
-            {"max_blocks": MAX_SHIFT_BLOCKS},
+            "block_count must be an integer between 1 and {max_value}",
+            {"max_value": MAX_SMALLINT},
         )
     return value
 
@@ -235,6 +213,69 @@ def _coerce_iterable_to_tuple(value: object) -> tuple[object, ...]:
 
 def _dedupe_preserve_order[T](items: tuple[T, ...]) -> tuple[T, ...]:
     return tuple(dict.fromkeys(items))
+
+
+RotationAccessField = Annotated[RotationAccess, str_enum_validator(RotationAccess)]
+RotationStatusField = Annotated[RotationStatus, str_enum_validator(RotationStatus)]
+RotationBlockSourceField = Annotated[RotationBlockSource, str_enum_validator(RotationBlockSource)]
+RotationBlockStateField = Annotated[RotationBlockState, str_enum_validator(RotationBlockState)]
+RotationCheckinStatusField = Annotated[RotationCheckinStatus, str_enum_validator(RotationCheckinStatus)]
+RotationFillReasonField = Annotated[RotationFillReason, str_enum_validator(RotationFillReason)]
+RotationFillStatusField = Annotated[RotationFillStatus, str_enum_validator(RotationFillStatus)]
+RotationOptOutReasonField = Annotated[RotationOptOutReason, str_enum_validator(RotationOptOutReason)]
+RotationPlaytimeEndReasonField = Annotated[RotationPlaytimeEndReason, str_enum_validator(RotationPlaytimeEndReason)]
+
+RotationName = Annotated[str, BeforeValidator(_coerce_rotation_name)]
+RotationAlias = Annotated[str, BeforeValidator(_coerce_rotation_alias)]
+RotationAliasPrefix = Annotated[str | None, BeforeValidator(_coerce_rotation_alias_prefix)]
+RotationDescription = Annotated[str | None, BeforeValidator(_coerce_optional_description)]
+RotationTeamName = Annotated[str, BeforeValidator(_coerce_rotation_team_name)]
+RotationSlotName = Annotated[str, BeforeValidator(_coerce_rotation_slot_name)]
+Grid30mUtcDatetime = Annotated[datetime, BeforeValidator(_coerce_grid_30m_utc)]
+SeedBlockCount = Annotated[int, BeforeValidator(_coerce_seed_block_count)]
+
+UnsetOrRotationName = Annotated[str | UnsetType, unset_aware_before_validator(_coerce_rotation_name)]
+UnsetOrRotationAlias = Annotated[str | UnsetType, unset_aware_before_validator(_coerce_rotation_alias)]
+UnsetOrRotationAccess = Annotated[RotationAccess | UnsetType, str_enum_validator(RotationAccess, allow_unset=True)]
+UnsetOrRotationDescription = Annotated[
+    str | UnsetType | None,
+    unset_aware_before_validator(_coerce_optional_description),
+]
+UnsetOrGrid30mUtcDatetime = Annotated[datetime | UnsetType, unset_aware_before_validator(_coerce_grid_30m_utc)]
+UnsetOrNullableUtcDatetime = Annotated[
+    datetime | UnsetType | None,
+    unset_aware_before_validator(_coerce_optional_utc_datetime),
+]
+
+
+class RotationBlockWrite(DataInputModel):
+    """Validated write payload for inserting or replacing one 30-minute block."""
+
+    slot_id: NormalizedUUID
+    block_start_utc: Grid30mUtcDatetime
+    user_id: SnowflakeId
+    source: RotationBlockSourceField
+    state: RotationBlockStateField
+    starts_new_stint: bool = False
+
+    @model_validator(mode="after")
+    def _validate_source_state(self) -> "RotationBlockWrite":
+        # Claimed and pre-seeded blocks are locked immediately and never start unconfirmed.
+        if (
+            self.source in (RotationBlockSource.CLAIM, RotationBlockSource.SEED)
+            and self.state is RotationBlockState.UNCONFIRMED
+        ):
+            raise ValueError(f"Block with source '{self.source.value}' cannot have state 'unconfirmed'")
+        return self
+
+
+class RotationOptOutWrite(DataInputModel):
+    """Validated write payload for recording a single-block opt-out."""
+
+    rotation_id: NormalizedUUID
+    user_id: SnowflakeId
+    block_start_utc: Grid30mUtcDatetime
+    reason: RotationOptOutReasonField
 
 
 def _validate_unique_block_writes(blocks: tuple[RotationBlockWrite, ...]) -> tuple[RotationBlockWrite, ...]:
@@ -264,38 +305,6 @@ def _validate_unique_opt_out_writes(opt_outs: tuple[RotationOptOutWrite, ...]) -
         seen_keys.add(key)
     return opt_outs
 
-
-RotationAccessField = Annotated[RotationAccess, str_enum_validator(RotationAccess)]
-RotationStatusField = Annotated[RotationStatus, str_enum_validator(RotationStatus)]
-RotationBlockStateField = Annotated[RotationBlockState, str_enum_validator(RotationBlockState)]
-RotationCheckinStatusField = Annotated[RotationCheckinStatus, str_enum_validator(RotationCheckinStatus)]
-RotationFillReasonField = Annotated[RotationFillReason, str_enum_validator(RotationFillReason)]
-RotationFillStatusField = Annotated[RotationFillStatus, str_enum_validator(RotationFillStatus)]
-RotationOptOutReasonField = Annotated[RotationOptOutReason, str_enum_validator(RotationOptOutReason)]
-RotationPlaytimeEndReasonField = Annotated[RotationPlaytimeEndReason, str_enum_validator(RotationPlaytimeEndReason)]
-
-RotationName = Annotated[str, BeforeValidator(_coerce_rotation_name)]
-RotationAlias = Annotated[str, BeforeValidator(_coerce_rotation_alias)]
-RotationLookupAlias = Annotated[str, BeforeValidator(_coerce_rotation_lookup_alias)]
-RotationAliasPrefix = Annotated[str | None, BeforeValidator(_coerce_rotation_alias_prefix)]
-RotationDescription = Annotated[str | None, BeforeValidator(_coerce_optional_description)]
-RotationTeamName = Annotated[str, BeforeValidator(_coerce_rotation_team_name)]
-RotationSlotName = Annotated[str, BeforeValidator(_coerce_rotation_slot_name)]
-Grid30mUtcDatetime = Annotated[datetime, BeforeValidator(_coerce_grid_30m_utc)]
-SeedBlockCount = Annotated[int, BeforeValidator(_coerce_seed_block_count)]
-
-UnsetOrRotationName = Annotated[str | UnsetType, unset_aware_before_validator(_coerce_rotation_name)]
-UnsetOrRotationAlias = Annotated[str | UnsetType, unset_aware_before_validator(_coerce_rotation_alias)]
-UnsetOrRotationAccess = Annotated[RotationAccess | UnsetType, str_enum_validator(RotationAccess, allow_unset=True)]
-UnsetOrRotationDescription = Annotated[
-    str | UnsetType | None,
-    unset_aware_before_validator(_coerce_optional_description),
-]
-UnsetOrGrid30mUtcDatetime = Annotated[datetime | UnsetType, unset_aware_before_validator(_coerce_grid_30m_utc)]
-UnsetOrNullableUtcDatetime = Annotated[
-    datetime | UnsetType | None,
-    unset_aware_before_validator(_coerce_optional_utc_datetime),
-]
 
 Grid30mUtcTuple = Annotated[
     tuple[Grid30mUtcDatetime, ...],
@@ -344,7 +353,7 @@ class GetRotationInput(_RotationLookupMixin):
 
     server_id: SnowflakeId | None = None
     rotation_id: NormalizedUUID | None = None
-    alias: RotationLookupAlias | None = None
+    alias: RotationAlias | None = None
     channel_id: SnowflakeId | None = None
 
 
@@ -359,7 +368,7 @@ class ListRotationsInput(DataInputModel):
 
 
 class CreateRotationInput(DataInputModel):
-    """Validated input for creating a new standalone rotation with default `Team 1`."""
+    """Validated input for inserting a standalone rotation record."""
 
     server_id: SnowflakeId
     channel_id: SnowflakeId
@@ -394,33 +403,43 @@ class UpdateRotationInput(DataInputModel):
         )
 
 
-class StartRotationInput(DataInputModel):
-    """Validated input for starting a stopped rotation and writing its initial blocks."""
+class SetRotationStatusInput(DataInputModel):
+    """Validated input for persisting rotation status alongside its horizon and start timestamp."""
 
     rotation_id: NormalizedUUID
     server_id: SnowflakeId
-    started_at: UtcDatetime
-    horizon_end_utc: Grid30mUtcDatetime
-    initial_blocks: BlockWriteTuple = ()
+    status: RotationStatusField
+    curr_time: UtcDatetime
+    horizon_end_utc: Grid30mUtcDatetime | None = None
+    started_at: UtcDatetime | None = None
 
     @model_validator(mode="after")
-    def _validate_horizon(self) -> "StartRotationInput":
-        if self.horizon_end_utc <= self.started_at:
+    def _validate_status_columns(self) -> "SetRotationStatusInput":
+        if self.status is RotationStatus.STOPPED and self.horizon_end_utc is not None:
+            raise ValueError("horizon_end_utc must be None when status is stopped")
+        if self.status is RotationStatus.RUNNING:
+            if self.horizon_end_utc is None:
+                raise ValueError("horizon_end_utc is required when status is running")
+            if self.started_at is None:
+                raise ValueError("started_at is required when status is running")
+        if self.horizon_end_utc is not None and self.started_at is not None and self.horizon_end_utc <= self.started_at:
             raise ValueError("horizon_end_utc must be after started_at")
-        first_block_utc = floor_30m(ts=self.started_at)
-        for block in self.initial_blocks:
-            if block.block_start_utc < first_block_utc or block.block_start_utc >= self.horizon_end_utc:
-                raise ValueError("initial_blocks must fall within [floor_30m(started_at), horizon_end_utc)")
         return self
 
 
-class StopRotationInput(DataInputModel):
-    """Validated input for stopping a running rotation."""
+class SetRotationHorizonInput(DataInputModel):
+    """Validated input for advancing a running rotation's populated block horizon."""
 
     rotation_id: NormalizedUUID
     server_id: SnowflakeId
+    horizon_end_utc: Grid30mUtcDatetime
     curr_time: UtcDatetime
-    allow_already_stopped: bool = False
+
+    @model_validator(mode="after")
+    def _validate_horizon(self) -> "SetRotationHorizonInput":
+        if self.horizon_end_utc <= self.curr_time:
+            raise ValueError("horizon_end_utc must be after curr_time")
+        return self
 
 
 class ListRotationMembersInput(DataInputModel):
@@ -439,15 +458,6 @@ class RosterUsersInput(DataInputModel):
     rotation_id: NormalizedUUID
     server_id: SnowflakeId
     user_ids: Annotated[UniqueSnowflakes, Field(min_length=1)]
-    curr_time: UtcDatetime
-
-
-class RemoveMemberInput(DataInputModel):
-    """Validated input for removing one roster member and dependent records."""
-
-    rotation_id: NormalizedUUID
-    server_id: SnowflakeId
-    user_id: SnowflakeId
     curr_time: UtcDatetime
 
 
@@ -507,7 +517,7 @@ class SetSlotSeedInput(DataInputModel):
     server_id: SnowflakeId
     slot_id: NormalizedUUID
     user_id: SnowflakeId
-    block_count: SeedBlockCount = DEFAULT_SEED_BLOCK_COUNT
+    block_count: SeedBlockCount
     curr_time: UtcDatetime
 
 
@@ -517,7 +527,7 @@ class SearchTeamsInput(DataInputModel):
     server_id: SnowflakeId
     channel_id: SnowflakeId
     query: str = ""
-    limit: Annotated[int, Field(ge=1, le=MAX_ROTATION_TEAMS)] = MAX_ROTATION_TEAMS
+    limit: Annotated[int, Field(ge=1, le=MAX_AUTOCOMPLETE_LIMIT)] = MAX_AUTOCOMPLETE_LIMIT
 
 
 class SearchSlotsInput(DataInputModel):
@@ -527,7 +537,7 @@ class SearchSlotsInput(DataInputModel):
     channel_id: SnowflakeId
     query: str = ""
     team_id: NormalizedUUID | None = None
-    limit: Annotated[int, Field(ge=1, le=MAX_TEAM_SLOTS)] = MAX_TEAM_SLOTS
+    limit: Annotated[int, Field(ge=1, le=MAX_AUTOCOMPLETE_LIMIT)] = MAX_AUTOCOMPLETE_LIMIT
 
 
 class GetSchedulingSnapshotInput(DataInputModel):
@@ -569,25 +579,12 @@ class GetBlocksInput(DataInputModel):
 
 
 class UpsertBlocksInput(DataInputModel):
-    """Validated input for atomically writing a batch of 30-minute blocks."""
+    """Validated input for atomically writing a non-empty batch of 30-minute blocks."""
 
     rotation_id: NormalizedUUID
     server_id: SnowflakeId
-    blocks: BlockWriteTuple
+    blocks: Annotated[BlockWriteTuple, Field(min_length=1)]
     curr_time: UtcDatetime
-    horizon_end_utc: Grid30mUtcDatetime | None = None
-
-    @model_validator(mode="after")
-    def _validate_horizon_and_blocks(self) -> "UpsertBlocksInput":
-        if not self.blocks and self.horizon_end_utc is None:
-            raise ValueError("blocks must be non-empty when horizon_end_utc is not provided")
-        if self.horizon_end_utc is not None:
-            if self.horizon_end_utc <= self.curr_time:
-                raise ValueError("horizon_end_utc must be after curr_time")
-            for block in self.blocks:
-                if block.block_start_utc >= self.horizon_end_utc:
-                    raise ValueError("blocks must start before horizon_end_utc")
-        return self
 
 
 class DeleteBlocksInput(DataInputModel):
@@ -604,6 +601,15 @@ class DeleteBlocksFromInput(DataInputModel):
 
     rotation_id: NormalizedUUID
     server_id: SnowflakeId
+    from_utc: Grid30mUtcDatetime
+
+
+class DeleteUserBlocksFromInput(DataInputModel):
+    """Validated input for deleting one player's blocks starting at `from_utc`."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    user_id: SnowflakeId
     from_utc: Grid30mUtcDatetime
 
 
@@ -639,12 +645,12 @@ class CreateCheckinInput(DataInputModel):
 
     @model_validator(mode="after")
     def _validate_checkin(self) -> "CreateCheckinInput":
-        validate_shift_window(start_utc=self.shift_start_utc, end_utc=self.shift_end_utc)
-        validate_checkin_deadline(
-            pinged_at=self.pinged_at,
-            deadline_at=self.deadline_at,
-            shift_start_utc=self.shift_start_utc,
-        )
+        if self.shift_end_utc <= self.shift_start_utc:
+            raise ValueError("shift_end_utc must be after shift_start_utc")
+        if self.deadline_at < self.pinged_at:
+            raise ValueError("deadline_at cannot be earlier than pinged_at")
+        if self.deadline_at > self.shift_start_utc:
+            raise ValueError("deadline_at cannot be after shift_start_utc")
         return self
 
 
@@ -679,7 +685,10 @@ class CreateFillRequestInput(DataInputModel):
 
     @model_validator(mode="after")
     def _validate_gap(self) -> "CreateFillRequestInput":
-        validate_fill_holder_reason(holder_user_id=self.holder_user_id, reason=self.reason)
+        # One-way check: active cover sets holder_user_id (Needs Cover), while pre-start
+        # imminent cover intentionally leaves it None to open an OPEN gap directly.
+        if self.holder_user_id is not None and self.reason is not RotationFillReason.COVER_REQUESTED:
+            raise ValueError("holder_user_id can only be set when reason is 'cover_requested'")
         if self.gap_end_utc <= self.gap_start_utc:
             raise ValueError("gap_end_utc must be after gap_start_utc")
         if not (self.gap_start_utc <= self.current_target_block_utc < self.gap_end_utc):
