@@ -6,6 +6,7 @@ from functools import partial
 from typing import Final, Literal
 
 import discord
+from pydantic import ValidationError
 
 from data.party.constants import (
     PARTY_ALIAS_MAX_LENGTH,
@@ -34,6 +35,7 @@ from services.party.types import (
     PartyRef,
     UpdatePartySelfResult,
 )
+from services.party.validation import map_party_validation_error
 from utils.constants import GENERIC_ERROR
 from utils.interactions import DeferredNoticeMode
 from utils.user import is_bot_or_system_user
@@ -44,6 +46,7 @@ from views.common import (
     precheck_interaction_guild_caller,
     sanitize_db_error_message,
     send_deferred_ephemeral_notice,
+    send_modal_validation_error_notice,
 )
 from views.party.formatting import (
     CATEGORY_DISPLAY_NAMES,
@@ -55,6 +58,7 @@ from views.party.formatting import (
     format_party_joined_message,
     format_party_members_added_message,
     format_party_self_updated_note,
+    format_party_validation_errors,
 )
 
 logger = logging.getLogger(__name__)
@@ -341,6 +345,16 @@ class _BasePartyModal(discord.ui.Modal):
             await send_deferred_ephemeral_notice(
                 interaction=interaction,
                 message=err.message,
+                deferred_mode=deferred_mode,
+            )
+            return
+        except ValidationError as err:
+            await send_modal_validation_error_notice(
+                interaction=interaction,
+                modal_name=type(self).__name__,
+                error=err,
+                map_error=lambda exc: map_party_validation_error(error=exc),
+                format_errors=lambda errs: format_party_validation_errors(errors=errs),
                 deferred_mode=deferred_mode,
             )
             return

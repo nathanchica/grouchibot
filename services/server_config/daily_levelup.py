@@ -1,11 +1,11 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final
+from typing import Final, assert_never
 
 import discord
+from pydantic import TypeAdapter, ValidationError
 
-from data.common.validators import normalize_multiline
 from data.daily_levelup.constants import (
     DAILY_LEVELUP_MAX_ALLOWED_ROLES,
     DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
@@ -13,12 +13,18 @@ from data.daily_levelup.constants import (
 from data.daily_levelup.models import ServerDailyLevelupConfig
 from data.daily_levelup.mutations import delete_daily_levelup_config, update_daily_levelup_config
 from data.daily_levelup.queries import get_daily_levelup_config
+from data.daily_levelup.validators import ClearableDailyLevelupMessage, DailyLevelupFieldErrorType
 from services.classicrank.daily_levelup_types import DailyLevelupPreview
 from services.classicrank.daily_levelups import (
     DAILY_LEVELUP_REQUIRED_PERMISSIONS,
     build_daily_levelup_preview,
 )
-from services.common import resolve_now
+from services.common import (
+    extract_int_ctx,
+    map_pydantic_validation_error,
+    resolve_now,
+    validate_field_with_adapter,
+)
 from services.context import GuildContext
 from services.server_config.common import normalize_role_ids
 from services.server_config.errors import ServerConfigError
@@ -33,6 +39,7 @@ ALLOWED_DAILY_LEVELUP_CHANNEL_TYPES: Final[tuple[discord.ChannelType, ...]] = (
     discord.ChannelType.private_thread,
     discord.ChannelType.news_thread,
 )
+_DAILY_LEVELUP_MESSAGE_ADAPTER: Final[TypeAdapter[str | None]] = TypeAdapter(ClearableDailyLevelupMessage)
 
 
 class DailyLevelupConfigStatus(StrEnum):
@@ -167,16 +174,41 @@ def validate_daily_levelup_channel(*, channel: object | None, guild_id: int) -> 
     return result.channel_id
 
 
+def _map_daily_levelup_field_error(
+    *,
+    error_type: DailyLevelupFieldErrorType,
+    ctx: Mapping[str, object],
+) -> ServerConfigError:
+    """Maps one structured daily level-up field error type into a `ServerConfigError`."""
+    match error_type:
+        case DailyLevelupFieldErrorType.MESSAGE_TOO_LONG:
+            return ServerConfigError.daily_levelup_message_too_long(
+                max_length=extract_int_ctx(ctx=ctx, key="max_length", default=DAILY_LEVELUP_MESSAGE_MAX_LENGTH)
+            )
+        case _:
+            assert_never(error_type)
+
+
+def _map_daily_levelup_error_entry(raw_type: str, ctx: Mapping[str, object]) -> ServerConfigError | None:
+    try:
+        field_error_type = DailyLevelupFieldErrorType(raw_type)
+    except ValueError:
+        return None
+    return _map_daily_levelup_field_error(error_type=field_error_type, ctx=ctx)
+
+
+def map_daily_levelup_validation_error(*, error: ValidationError) -> tuple[ServerConfigError, ...] | None:
+    """Translates user-facing daily level-up `ValidationError` entries, or returns `None` on caller bugs."""
+    return map_pydantic_validation_error(error=error, map_entry=_map_daily_levelup_error_entry)
+
+
 def validate_daily_levelup_message(*, raw_message: str | None) -> str | None:
     """Normalizes a custom daily level-up message; blank input clears to None and long input raises."""
-    if raw_message is None:
-        return None
-    cleaned = normalize_multiline(text=raw_message)
-    if cleaned is None:
-        return None
-    if len(cleaned) > DAILY_LEVELUP_MESSAGE_MAX_LENGTH:
-        raise ServerConfigError.daily_levelup_message_too_long(max_length=DAILY_LEVELUP_MESSAGE_MAX_LENGTH)
-    return cleaned
+    return validate_field_with_adapter(
+        adapter=_DAILY_LEVELUP_MESSAGE_ADAPTER,
+        value=raw_message,
+        map_error=lambda err: map_daily_levelup_validation_error(error=err),
+    )
 
 
 async def get_server_daily_levelup_config(*, ctx: GuildContext) -> ServerDailyLevelupConfig | None:

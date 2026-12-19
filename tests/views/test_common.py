@@ -1,9 +1,11 @@
+import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
+from pydantic import ValidationError
 
 from data.server_config.constants import DEFAULT_EMBED_COLOR
 from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, UserRestriction
@@ -49,9 +51,11 @@ from views.common import (
     format_user_display_name,
     format_user_profile_link,
     format_user_restriction_notice,
+    format_validation_error_messages,
     precheck_interaction_guild_caller,
     require_positive_int,
     sanitize_db_error_message,
+    send_modal_validation_error_notice,
 )
 
 
@@ -840,3 +844,77 @@ def test_build_user_allowed_mentions() -> None:
 
     with pytest.raises(ValueError, match="cannot exceed"):
         build_user_allowed_mentions(user_ids=(101,), max_mentions=MAX_DISCORD_ALLOWED_USER_MENTIONS + 1)
+
+
+def test_format_validation_error_messages() -> None:
+    assert format_validation_error_messages(errors=("one",), format_error=lambda e: f"err:{e}") == "err:one"
+    assert (
+        format_validation_error_messages(errors=("one", "two"), format_error=lambda e: f"err:{e}")
+        == "Please fix the following issues:\n• err:one\n• err:two"
+    )
+    with pytest.raises(ValueError, match="at least one CustomError"):
+        format_validation_error_messages(errors=(), format_error=str, error_label="CustomError")
+
+
+async def test_send_modal_validation_error_notice(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    notice_mock = AsyncMock()
+    monkeypatch.setattr(common_views, "send_deferred_ephemeral_notice", notice_mock)
+    ix = _make_interaction(guild_id=42, user_id=10)
+    val_err = ValidationError.from_exception_data("test_modal", [])
+
+    # Single mapped error.
+    await send_modal_validation_error_notice(
+        interaction=ix,  # type: ignore[arg-type]
+        modal_name="DemoModal",
+        error=val_err,
+        map_error=lambda _e: ("bad_name",),
+        format_errors=lambda errs: format_validation_error_messages(errors=errs, format_error=lambda x: f"Fix {x}"),
+        deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+    )
+    notice_mock.assert_awaited_once_with(
+        interaction=ix,
+        message="Fix bad_name",
+        deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+    )
+
+    # Multiple mapped errors.
+    notice_mock.reset_mock()
+    await send_modal_validation_error_notice(
+        interaction=ix,  # type: ignore[arg-type]
+        modal_name="DemoModal",
+        error=val_err,
+        map_error=lambda _e: ("bad_name", "bad_alias"),
+        format_errors=lambda errs: format_validation_error_messages(errors=errs, format_error=lambda x: f"Fix {x}"),
+        deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+    )
+    notice_mock.assert_awaited_once_with(
+        interaction=ix,
+        message="Please fix the following issues:\n• Fix bad_name\n• Fix bad_alias",
+        deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+    )
+
+    # Unmapped / empty mapped result logs ERROR and falls back to GENERIC_ERROR.
+    for empty_result in (None, ()):
+        notice_mock.reset_mock()
+        caplog.clear()
+        with caplog.at_level(logging.ERROR, logger="views.common"):
+            await send_modal_validation_error_notice(
+                interaction=ix,  # type: ignore[arg-type]
+                modal_name="DemoModal",
+                error=val_err,
+                map_error=lambda _e, res=empty_result: res,
+                format_errors=lambda errs: format_validation_error_messages(errors=errs, format_error=str),
+                deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+            )
+        notice_mock.assert_awaited_once_with(
+            interaction=ix,
+            message=GENERIC_ERROR,
+            deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+        )
+        assert any(
+            rec.levelno == logging.ERROR and "Unexpected validation error submitting modal DemoModal" in rec.message
+            for rec in caplog.records
+        )

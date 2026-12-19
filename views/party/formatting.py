@@ -67,6 +67,7 @@ from views.common import (
     format_pagination_footer,
     format_user_display_name,
     format_user_profile_link,
+    format_validation_error_messages,
 )
 
 PARTY_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
@@ -1023,3 +1024,12 @@ def format_party_error_message(*, error: PartyError) -> str:
             return f"{channel_label} is already attached to another party in this server."
         case _:
             assert_never(error.code)
+
+
+def format_party_validation_errors(*, errors: Sequence[PartyError]) -> str:
+    """Formats one or more validation `PartyError`s into a single ephemeral notice."""
+    return format_validation_error_messages(
+        errors=errors,
+        format_error=lambda err: format_party_error_message(error=err),
+        error_label="PartyError",
+    )

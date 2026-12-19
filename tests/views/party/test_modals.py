@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import discord
 import pytest
+from pydantic import ValidationError
 
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party
@@ -1100,3 +1101,66 @@ async def test_join_and_add_modals_support_party_ref_by_alias_and_self_modal_not
         "Updated your bio.\nThe change succeeded, but the display could not be updated."
         in (post_ix.followup.send.call_args.args[0])
     )
+
+
+async def test_party_modal_maps_pydantic_validation_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+
+    # 1. JoinPartyModal validates inputs end-to-end and rejects before calling join_server_party.
+    join_mock = AsyncMock()
+    monkeypatch.setattr(modals_module, "join_server_party", join_mock)
+    modal = JoinPartyModal(party=PartyRef.by_alias("zak"), party_alias="zak")
+    modal.membership_radio._value = "temporary"
+    modal.duration_input._value = "30s"
+    modal.bio_input._value = "x" * 60
+    ix = _make_interaction(user_id=200)
+    await modal.on_submit(ix)  # type: ignore[arg-type]
+    join_mock.assert_not_awaited()
+    ix.followup.send.assert_not_awaited()
+    sent_message = ix.edit_original_response.await_args.kwargs["content"]
+    assert sent_message.startswith("Please fix the following issues:\n")
+    assert "• " in sent_message
+    assert "at least 1 minute" in sent_message
+    assert "50 characters" in sent_message
+    assert ix.edit_original_response.await_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
+
+    # 2. CreatePartyModal collects name and alias errors before calling create_server_party.
+    create_mock = AsyncMock()
+    monkeypatch.setattr(modals_module, "create_server_party", create_mock)
+    create_modal = CreatePartyModal(author_id=200)
+    create_modal.name_input._value = "   "
+    create_modal.alias_input._value = "create"
+    create_modal.category_select._values = ["boss"]
+    create_modal.access_radio._value = "public"
+    create_ix = _make_interaction(user_id=200)
+    await create_modal.on_submit(create_ix)  # type: ignore[arg-type]
+    create_mock.assert_not_awaited()
+    create_msg = create_ix.edit_original_response.await_args.kwargs["content"]
+    assert create_msg.startswith("Please fix the following issues:\n")
+    assert create_msg.count("• ") == 2
+
+    # 3. PartySelfModal propagates ValidationError raised inside update_party_self_info.
+    curr_time = datetime(2026, 12, 19, 0, 0, 0, tzinfo=UTC)
+    member = make_party_member(user_id=200, joined_at=curr_time, bio="Bishop")
+    self_modal = PartySelfModal(party_id=uuid4(), party_alias="zak", member=member, author_id=200)
+    self_modal.bio_input._value = "b" * 60
+    self_ix = _make_interaction(user_id=200)
+    await self_modal.on_submit(self_ix)  # type: ignore[arg-type]
+    self_msg = self_ix.edit_original_response.await_args.kwargs["content"]
+    assert not self_msg.startswith("Please fix the following issues:\n")
+    assert "50 characters" in self_msg
+
+    # 4. Unexpected programmer-bug ValidationError falls back to GENERIC_ERROR.
+    try:
+        EditPartyInput(unexpected="field")  # type: ignore[call-arg]
+    except ValidationError as exc:
+        bug_err = exc
+    else:
+        raise AssertionError("Expected ValidationError")
+
+    monkeypatch.setattr(modals_module, "join_server_party", AsyncMock(side_effect=bug_err))
+    bug_modal = JoinPartyModal(party=PartyRef.by_alias("zak"), party_alias="zak")
+    bug_ix = _make_interaction(user_id=200)
+    await bug_modal.on_submit(bug_ix)  # type: ignore[arg-type]
+    bug_ix.followup.send.assert_not_awaited()
+    _assert_edited_ephemeral_notice(bug_ix.edit_original_response, GENERIC_ERROR)

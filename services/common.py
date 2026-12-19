@@ -1,14 +1,16 @@
 import asyncio
 import logging
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Final, Self
+from typing import Any, Final, Self
 
 import discord
+from pydantic import TypeAdapter, ValidationError
 
-from data.common.validators import ensure_utc_datetime
+from data.common.validators import DataInputModel, ensure_utc_datetime
 from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.server_config.models import ServerConfig
 from data.server_config.queries import get_server_config
@@ -19,6 +21,7 @@ from services.errors import (
     AdminPermissionError,
     RestrictionVerificationError,
     ServerConfigLookupError,
+    ServiceError,
     TimeoutLookupError,
 )
 from utils.perms import has_member_role_data, is_role_blocked, is_server_admin
@@ -42,6 +45,92 @@ def resolve_now(*, curr_time: datetime | None = None) -> datetime:
 def resolve_action_now(*, curr_time: datetime | None = None, ctx: GuildContext | None = None) -> datetime:
     """Returns `curr_time` (falling back to `ctx.curr_time`, then current UTC time) normalized to UTC."""
     return resolve_now(curr_time=curr_time if curr_time is not None else (ctx.curr_time if ctx is not None else None))
+
+
+def extract_int_ctx(*, ctx: Mapping[str, object], key: str, default: int) -> int:
+    """Returns an int context value from a Pydantic error `ctx` dict, rejecting booleans."""
+    raw = ctx.get(key)
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    return default
+
+
+def extract_optional_int_ctx(*, ctx: Mapping[str, object], key: str, default: int | None = None) -> int | None:
+    """Returns an optional int context value, preserving explicit `None` and rejecting booleans."""
+    if key not in ctx:
+        return default
+    raw = ctx[key]
+    if raw is None:
+        return None
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    return default
+
+
+def extract_str_ctx(*, ctx: Mapping[str, object], key: str, default: str = "") -> str:
+    """Returns a string context value from a Pydantic error `ctx` dict, falling back to `default`."""
+    raw = ctx.get(key)
+    return raw if isinstance(raw, str) else default
+
+
+def extract_optional_str_ctx(*, ctx: Mapping[str, object], key: str) -> str | None:
+    """Returns an optional string context value from a Pydantic error `ctx` dict."""
+    raw = ctx.get(key)
+    return raw if isinstance(raw, str) else None
+
+
+def map_pydantic_validation_error[ErrT: ServiceError[Any, Any]](
+    *,
+    error: ValidationError,
+    map_entry: Callable[[str, Mapping[str, object]], ErrT | None],
+) -> tuple[ErrT, ...] | None:
+    """Maps all entries in a `ValidationError` into deduplicated domain errors, or `None` on caller bugs."""
+    # Step 1: Read collected Pydantic error entries; return None when empty.
+    errors = error.errors()
+    if not errors:
+        return None
+
+    # Step 2: Translate every entry via map_entry; abort with None if any entry is unmapped
+    # so programmer bugs (missing fields, extra fields, wrong types) are never masked.
+    mapped: list[ErrT] = []
+    seen_keys: set[tuple[object, object]] = set()
+    for entry in errors:
+        raw_type = entry.get("type")
+        if not isinstance(raw_type, str):
+            return None
+        raw_ctx = entry.get("ctx")
+        ctx = raw_ctx if isinstance(raw_ctx, Mapping) else {}
+        domain_error = map_entry(raw_type, ctx)
+        if domain_error is None:
+            return None
+
+        # Step 3: Deduplicate identical domain errors while preserving field order.
+        dedupe_key = (domain_error.code, domain_error.context)
+        if dedupe_key not in seen_keys:
+            seen_keys.add(dedupe_key)
+            mapped.append(domain_error)
+
+    return tuple(mapped)
+
+
+def validate_field_with_adapter[ValueT, ErrT: ServiceError[Any, Any]](
+    *,
+    adapter: TypeAdapter[ValueT],
+    value: object,
+    map_error: Callable[[ValidationError], tuple[ErrT, ...] | None],
+) -> ValueT:
+    """Validates a single value with `adapter`, raising the first mapped domain error on user-input failure."""
+    try:
+        return adapter.validate_python(value)
+    except ValidationError as err:
+        mapped = map_error(err)
+        if mapped:
+            raise mapped[0] from err
+        raise
+
+
+class ServiceInputModel(DataInputModel):
+    """Strict, frozen Pydantic base model for validating service-layer inputs."""
 
 
 class UserRestrictionKind(StrEnum):

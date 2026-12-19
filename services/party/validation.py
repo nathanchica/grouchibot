@@ -1,152 +1,174 @@
-import re
-from collections.abc import Callable
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from typing import Final, assert_never
+
+from pydantic import TypeAdapter, ValidationError
 
 from data.common.validators import ensure_utc_datetime
 from data.party.constants import (
-    DEFAULT_TEMP_PARTY_DURATION,
     MAX_TEMP_PARTY_SECONDS,
     MIN_TEMP_PARTY_SECONDS,
     PARTY_ALIAS_MAX_LENGTH,
-    PARTY_ALIAS_PATTERN,
     PARTY_BIO_MAX_LENGTH,
     PARTY_DESCRIPTION_MAX_LENGTH,
     PARTY_NAME_MAX_LENGTH,
-    PARTY_RESERVED_ALIASES,
     PartyAccess,
     PartyCategory,
     PartyMembershipType,
 )
+from data.party.validators import (
+    PartyAccessField,
+    PartyAlias,
+    PartyBio,
+    PartyCategoryField,
+    PartyDescription,
+    PartyFieldErrorType,
+    PartyLookupAlias,
+    PartyMembershipTypeField,
+    PartyName,
+    PartyTempDuration,
+)
+from services.common import (
+    extract_int_ctx,
+    extract_optional_int_ctx,
+    extract_optional_str_ctx,
+    extract_str_ctx,
+    map_pydantic_validation_error,
+    validate_field_with_adapter,
+)
 from services.party.errors import PartyError
 from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES
 from utils.discord import validate_guild_channel_selection
-from utils.duration import InvalidDurationError, parse_duration
-from utils.text import normalize_single_line
+from utils.duration import DurationErrorCode
 
-_PARTY_ALIAS_RE: Final[re.Pattern[str]] = re.compile(PARTY_ALIAS_PATTERN)
+_PARTY_CATEGORY_ADAPTER: Final[TypeAdapter[PartyCategory]] = TypeAdapter(PartyCategoryField)
+_PARTY_ACCESS_ADAPTER: Final[TypeAdapter[PartyAccess]] = TypeAdapter(PartyAccessField)
+_PARTY_MEMBERSHIP_TYPE_ADAPTER: Final[TypeAdapter[PartyMembershipType]] = TypeAdapter(PartyMembershipTypeField)
+_PARTY_NAME_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(PartyName)
+_PARTY_ALIAS_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(PartyAlias)
+_PARTY_LOOKUP_ALIAS_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(PartyLookupAlias)
+_PARTY_DESCRIPTION_ADAPTER: Final[TypeAdapter[str | None]] = TypeAdapter(PartyDescription)
+_PARTY_BIO_ADAPTER: Final[TypeAdapter[str | None]] = TypeAdapter(PartyBio)
+_PARTY_TEMP_DURATION_ADAPTER: Final[TypeAdapter[timedelta]] = TypeAdapter(PartyTempDuration)
 
 
-def _validate_party_enum[EnumT: (PartyCategory, PartyAccess, PartyMembershipType)](
+def _map_party_field_error(
     *,
-    value: object,
-    enum_cls: type[EnumT],
-    label: str,
-) -> EnumT:
-    if isinstance(value, enum_cls):
-        return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        try:
-            return enum_cls(normalized)
-        except ValueError as err:
-            valid = ", ".join(member.value for member in enum_cls)
-            raise ValueError(f"Unsupported party {label} {value!r}. Must be one of: {valid}") from err
-    raise ValueError(f"Party {label} must be a valid string or {enum_cls.__name__}")
+    error_type: PartyFieldErrorType,
+    ctx: Mapping[str, object],
+) -> PartyError | None:
+    """Maps one structured data-layer party field error type into a `PartyError`, or `None` if invalid."""
+    match error_type:
+        case PartyFieldErrorType.NAME_MISSING:
+            return PartyError.name_missing()
+        case PartyFieldErrorType.NAME_TOO_LONG:
+            return PartyError.name_too_long(
+                max_length=extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_NAME_MAX_LENGTH)
+            )
+        case PartyFieldErrorType.ALIAS_MISSING:
+            return PartyError.alias_missing(
+                max_length=extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_ALIAS_MAX_LENGTH)
+            )
+        case PartyFieldErrorType.ALIAS_INVALID_FORMAT:
+            return PartyError.alias_invalid_format(
+                alias=extract_str_ctx(ctx=ctx, key="alias"),
+                max_length=extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_ALIAS_MAX_LENGTH),
+            )
+        case PartyFieldErrorType.ALIAS_RESERVED:
+            return PartyError.alias_reserved(alias=extract_str_ctx(ctx=ctx, key="alias"))
+        case PartyFieldErrorType.DESCRIPTION_TOO_LONG:
+            return PartyError.description_too_long(
+                max_length=extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_DESCRIPTION_MAX_LENGTH)
+            )
+        case PartyFieldErrorType.BIO_TOO_LONG:
+            return PartyError.bio_too_long(
+                max_length=extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_BIO_MAX_LENGTH)
+            )
+        case PartyFieldErrorType.DURATION_INVALID:
+            raw_code = ctx.get("code")
+            try:
+                duration_code = DurationErrorCode(raw_code)
+            except ValueError:
+                return None
+            return PartyError.duration(
+                code=duration_code,
+                raw_value=extract_optional_str_ctx(ctx=ctx, key="raw_value"),
+                min_seconds=extract_optional_int_ctx(
+                    ctx=ctx,
+                    key="min_seconds",
+                    default=MIN_TEMP_PARTY_SECONDS,
+                ),
+                max_seconds=extract_optional_int_ctx(
+                    ctx=ctx,
+                    key="max_seconds",
+                    default=MAX_TEMP_PARTY_SECONDS,
+                ),
+            )
+        case _:
+            assert_never(error_type)
+
+
+def _map_party_error_entry(raw_type: str, ctx: Mapping[str, object]) -> PartyError | None:
+    try:
+        field_error_type = PartyFieldErrorType(raw_type)
+    except ValueError:
+        return None
+    return _map_party_field_error(error_type=field_error_type, ctx=ctx)
+
+
+def _validate_party_field[T](*, adapter: TypeAdapter[T], value: object) -> T:
+    """Validates a single field with `adapter`, translating user-input failures to `PartyError`."""
+    return validate_field_with_adapter(
+        adapter=adapter,
+        value=value,
+        map_error=lambda err: map_party_validation_error(error=err),
+    )
+
+
+def map_party_validation_error(*, error: ValidationError) -> tuple[PartyError, ...] | None:
+    """Translates user-facing `ValidationError` entries into `PartyError`s, or returns `None` on caller bugs."""
+    return map_pydantic_validation_error(error=error, map_entry=_map_party_error_entry)
 
 
 def validate_party_category(*, category: object) -> PartyCategory:
     """Validates and normalizes a party category string or enum."""
-    return _validate_party_enum(value=category, enum_cls=PartyCategory, label="category")
+    return _validate_party_field(adapter=_PARTY_CATEGORY_ADAPTER, value=category)
 
 
 def validate_party_access(*, access: object) -> PartyAccess:
     """Validates and normalizes a party access mode string or enum."""
-    return _validate_party_enum(value=access, enum_cls=PartyAccess, label="access")
+    return _validate_party_field(adapter=_PARTY_ACCESS_ADAPTER, value=access)
 
 
 def validate_party_membership_type(*, membership_type: object) -> PartyMembershipType:
     """Validates and normalizes a party membership type string or enum."""
-    return _validate_party_enum(
-        value=membership_type,
-        enum_cls=PartyMembershipType,
-        label="membership_type",
-    )
+    return _validate_party_field(adapter=_PARTY_MEMBERSHIP_TYPE_ADAPTER, value=membership_type)
 
 
 def validate_party_name(*, name: object) -> str:
     """Validates and single-line normalizes a required party display name (1-50 chars)."""
-    if not isinstance(name, str):
-        raise PartyError.name_missing()
-    normalized = normalize_single_line(text=name)
-    if normalized is None:
-        raise PartyError.name_missing()
-    if len(normalized) > PARTY_NAME_MAX_LENGTH:
-        raise PartyError.name_too_long(max_length=PARTY_NAME_MAX_LENGTH)
-    return normalized
+    return _validate_party_field(adapter=_PARTY_NAME_ADAPTER, value=name)
 
 
 def validate_party_alias(*, alias: object, allow_reserved: bool = False) -> str:
     """Validates and lowercases a party alias (`^[a-z0-9_-]{1,8}$`), rejecting reserved keywords by default."""
-    if not isinstance(alias, str):
-        raise PartyError.alias_missing(max_length=PARTY_ALIAS_MAX_LENGTH)
-    normalized = alias.strip().lower()
-    if not normalized:
-        raise PartyError.alias_missing(max_length=PARTY_ALIAS_MAX_LENGTH)
-    if not _PARTY_ALIAS_RE.fullmatch(normalized):
-        raise PartyError.alias_invalid_format(alias=normalized, max_length=PARTY_ALIAS_MAX_LENGTH)
-    if not allow_reserved and normalized in PARTY_RESERVED_ALIASES:
-        raise PartyError.alias_reserved(alias=normalized)
-    return normalized
-
-
-def _validate_optional_party_text(
-    *,
-    value: object,
-    field_name: str,
-    max_length: int,
-    error_factory: Callable[[int], PartyError],
-) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValueError(f"{field_name} must be a string or None")
-    normalized = normalize_single_line(text=value)
-    if normalized is None:
-        return None
-    if len(normalized) > max_length:
-        raise error_factory(max_length)
-    return normalized
+    adapter = _PARTY_LOOKUP_ALIAS_ADAPTER if allow_reserved else _PARTY_ALIAS_ADAPTER
+    return _validate_party_field(adapter=adapter, value=alias)
 
 
 def validate_party_description(*, description: object) -> str | None:
     """Validates and single-line normalizes an optional party description (max 50 chars)."""
-    return _validate_optional_party_text(
-        value=description,
-        field_name="description",
-        max_length=PARTY_DESCRIPTION_MAX_LENGTH,
-        error_factory=lambda limit: PartyError.description_too_long(max_length=limit),
-    )
+    return _validate_party_field(adapter=_PARTY_DESCRIPTION_ADAPTER, value=description)
 
 
 def validate_party_bio(*, bio: object) -> str | None:
     """Validates and single-line normalizes an optional party member bio (max 50 chars)."""
-    return _validate_optional_party_text(
-        value=bio,
-        field_name="bio",
-        max_length=PARTY_BIO_MAX_LENGTH,
-        error_factory=lambda limit: PartyError.bio_too_long(max_length=limit),
-    )
+    return _validate_party_field(adapter=_PARTY_BIO_ADAPTER, value=bio)
 
 
 def validate_party_duration(*, raw_duration: str | None) -> timedelta:
     """Validates a temporary membership duration (1m-5y), defaulting to 30 minutes when omitted."""
-    if raw_duration is None or not raw_duration.strip():
-        return DEFAULT_TEMP_PARTY_DURATION
-
-    try:
-        return parse_duration(
-            raw_duration=raw_duration,
-            min_seconds=MIN_TEMP_PARTY_SECONDS,
-            max_seconds=MAX_TEMP_PARTY_SECONDS,
-        )
-    except InvalidDurationError as err:
-        raise PartyError.duration(
-            code=err.code,
-            raw_value=err.context.raw_value,
-            min_seconds=err.context.min_seconds,
-            max_seconds=err.context.max_seconds,
-        ) from err
+    return _validate_party_field(adapter=_PARTY_TEMP_DURATION_ADAPTER, value=raw_duration)
 
 
 def compute_temp_member_expires_at(

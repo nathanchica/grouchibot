@@ -31,6 +31,12 @@ from data.rotation.constants import (
 from data.rotation.models import Rotation, RotationSlot, RotationTeam
 from data.rotation.validators import RotationFieldErrorType, RotationSlotName, RotationTeamName
 from data.server_config.cache import peek_cached_server_config
+from services.common import (
+    extract_int_ctx,
+    extract_str_ctx,
+    map_pydantic_validation_error,
+    validate_field_with_adapter,
+)
 from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES
@@ -63,13 +69,6 @@ _ROTATION_TEAM_NAME_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(RotationTeamN
 _ROTATION_SLOT_NAME_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(RotationSlotName)
 
 
-def _extract_int_ctx(*, ctx: Mapping[str, object], key: str, default: int) -> int:
-    raw = ctx.get(key)
-    if isinstance(raw, int) and not isinstance(raw, bool):
-        return raw
-    return default
-
-
 def _map_party_field_error(
     *,
     error_type: PartyFieldErrorType,
@@ -81,26 +80,24 @@ def _map_party_field_error(
             return RotationError.name_missing()
         case PartyFieldErrorType.NAME_TOO_LONG:
             return RotationError.name_too_long(
-                max_length=_extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_NAME_MAX_LENGTH)
+                max_length=extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_NAME_MAX_LENGTH)
             )
         case PartyFieldErrorType.ALIAS_MISSING:
             return RotationError.alias_missing(
-                max_length=_extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_ALIAS_MAX_LENGTH)
+                max_length=extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_ALIAS_MAX_LENGTH)
             )
         case PartyFieldErrorType.ALIAS_INVALID_FORMAT:
-            raw_alias = ctx.get("alias")
             return RotationError.alias_invalid_format(
-                alias=raw_alias if isinstance(raw_alias, str) else "",
-                max_length=_extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_ALIAS_MAX_LENGTH),
+                alias=extract_str_ctx(ctx=ctx, key="alias"),
+                max_length=extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_ALIAS_MAX_LENGTH),
             )
         case PartyFieldErrorType.ALIAS_RESERVED:
-            raw_alias = ctx.get("alias")
-            return RotationError.alias_reserved(alias=raw_alias if isinstance(raw_alias, str) else "")
+            return RotationError.alias_reserved(alias=extract_str_ctx(ctx=ctx, key="alias"))
         case PartyFieldErrorType.DESCRIPTION_TOO_LONG:
             return RotationError.description_too_long(
-                max_length=_extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_DESCRIPTION_MAX_LENGTH)
+                max_length=extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_DESCRIPTION_MAX_LENGTH)
             )
-        case PartyFieldErrorType.BIO_TOO_LONG:
+        case PartyFieldErrorType.BIO_TOO_LONG | PartyFieldErrorType.DURATION_INVALID:
             return None
         case _:
             assert_never(error_type)
@@ -117,68 +114,42 @@ def _map_rotation_field_error(
             return RotationError.team_name_missing()
         case RotationFieldErrorType.TEAM_NAME_TOO_LONG:
             return RotationError.team_name_too_long(
-                max_length=_extract_int_ctx(ctx=ctx, key="max_length", default=ROTATION_TEAM_NAME_MAX_LENGTH)
+                max_length=extract_int_ctx(ctx=ctx, key="max_length", default=ROTATION_TEAM_NAME_MAX_LENGTH)
             )
         case RotationFieldErrorType.SLOT_NAME_MISSING:
             return RotationError.slot_name_missing()
         case RotationFieldErrorType.SLOT_NAME_TOO_LONG:
             return RotationError.slot_name_too_long(
-                max_length=_extract_int_ctx(ctx=ctx, key="max_length", default=ROTATION_SLOT_NAME_MAX_LENGTH)
+                max_length=extract_int_ctx(ctx=ctx, key="max_length", default=ROTATION_SLOT_NAME_MAX_LENGTH)
             )
         case _:
             assert_never(error_type)
 
 
-def map_rotation_validation_error(*, error: ValidationError) -> tuple[RotationError, ...] | None:
-    """Translates user-facing `ValidationError` entries into `RotationError`s, or returns `None` on caller bugs."""
-    # Step 1: Read all collected Pydantic errors; return None if there are none.
-    errors = error.errors()
-    if not errors:
-        return None
-
-    # Step 2: Map each structured PartyFieldErrorType or RotationFieldErrorType to a RotationError.
-    # If any entry is an unexpected type (like missing field, extra field, or wrong Python type),
-    # return None so the caller re-raises the ValidationError instead of masking a programmer bug.
-    mapped: list[RotationError] = []
-    seen_keys: set[tuple[object, object]] = set()
-    for entry in errors:
-        raw_type = entry.get("type")
-        raw_ctx = entry.get("ctx")
-        ctx = raw_ctx if isinstance(raw_ctx, Mapping) else {}
-
-        domain_error: RotationError | None = None
+def _map_rotation_error_entry(raw_type: str, ctx: Mapping[str, object]) -> RotationError | None:
+    try:
+        party_error_type = PartyFieldErrorType(raw_type)
+    except ValueError:
         try:
-            party_error_type = PartyFieldErrorType(raw_type)
+            rotation_error_type = RotationFieldErrorType(raw_type)
         except ValueError:
-            try:
-                rotation_error_type = RotationFieldErrorType(raw_type)
-            except ValueError:
-                return None
-            domain_error = _map_rotation_field_error(error_type=rotation_error_type, ctx=ctx)
-        else:
-            domain_error = _map_party_field_error(error_type=party_error_type, ctx=ctx)
-
-        if domain_error is None:
             return None
-
-        # Step 3: Deduplicate identical domain errors while preserving field order.
-        dedupe_key = (domain_error.code, domain_error.context)
-        if dedupe_key not in seen_keys:
-            seen_keys.add(dedupe_key)
-            mapped.append(domain_error)
-
-    return tuple(mapped)
+        return _map_rotation_field_error(error_type=rotation_error_type, ctx=ctx)
+    return _map_party_field_error(error_type=party_error_type, ctx=ctx)
 
 
 def _validate_rotation_field[T](*, adapter: TypeAdapter[T], value: object) -> T:
     """Validates a single field with `adapter`, translating user-input failures to `RotationError`."""
-    try:
-        return adapter.validate_python(value)
-    except ValidationError as err:
-        mapped = map_rotation_validation_error(error=err)
-        if mapped is not None:
-            raise mapped[0] from err
-        raise
+    return validate_field_with_adapter(
+        adapter=adapter,
+        value=value,
+        map_error=lambda err: map_rotation_validation_error(error=err),
+    )
+
+
+def map_rotation_validation_error(*, error: ValidationError) -> tuple[RotationError, ...] | None:
+    """Translates user-facing `ValidationError` entries into `RotationError`s, or returns `None` on caller bugs."""
+    return map_pydantic_validation_error(error=error, map_entry=_map_rotation_error_entry)
 
 
 def validate_rotation_name(*, name: object) -> str:

@@ -1,6 +1,6 @@
 import re
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Annotated
 
@@ -23,6 +23,9 @@ from data.common.validators import (
 from data.party.constants import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     DEFAULT_PARTY_PAGE_SIZE,
+    DEFAULT_TEMP_PARTY_DURATION,
+    MAX_TEMP_PARTY_SECONDS,
+    MIN_TEMP_PARTY_SECONDS,
     PARTY_ALIAS_MAX_LENGTH,
     PARTY_ALIAS_PATTERN,
     PARTY_BIO_MAX_LENGTH,
@@ -40,6 +43,7 @@ from data.party.types import (
     PermanentMembership,
     TemporaryMembership,
 )
+from utils.duration import InvalidDurationError, parse_duration
 from utils.types import UNSET, UnsetType
 
 _PARTY_ALIAS_RE = re.compile(PARTY_ALIAS_PATTERN)
@@ -55,6 +59,7 @@ class PartyFieldErrorType(StrEnum):
     ALIAS_RESERVED = "party_alias_reserved"
     DESCRIPTION_TOO_LONG = "party_description_too_long"
     BIO_TOO_LONG = "party_bio_too_long"
+    DURATION_INVALID = "party_duration_invalid"
 
 
 def _coerce_party_name(value: object) -> str:
@@ -172,6 +177,34 @@ def _coerce_party_bio(value: object) -> str | None:
     )
 
 
+def coerce_party_temp_duration(value: object) -> timedelta:
+    """Parses a temporary party membership duration (1m-5y), defaulting blank/None to 30 minutes."""
+    if value is None:
+        return DEFAULT_TEMP_PARTY_DURATION
+    if not isinstance(value, str):
+        raise ValueError("duration must be a string or None")
+    if not value.strip():
+        return DEFAULT_TEMP_PARTY_DURATION
+
+    try:
+        return parse_duration(
+            raw_duration=value,
+            min_seconds=MIN_TEMP_PARTY_SECONDS,
+            max_seconds=MAX_TEMP_PARTY_SECONDS,
+        )
+    except InvalidDurationError as err:
+        raise PydanticCustomError(
+            PartyFieldErrorType.DURATION_INVALID,
+            "invalid temporary party duration",
+            {
+                "code": err.code.value,
+                "raw_value": err.context.raw_value,
+                "min_seconds": err.context.min_seconds,
+                "max_seconds": err.context.max_seconds,
+            },
+        ) from err
+
+
 PartyCategoryField = Annotated[PartyCategory, str_enum_validator(PartyCategory)]
 PartyAccessField = Annotated[PartyAccess, str_enum_validator(PartyAccess)]
 PartyKindField = Annotated[PartyKind, str_enum_validator(PartyKind)]
@@ -183,13 +216,19 @@ PartyAliasPrefix = Annotated[str | None, BeforeValidator(_coerce_party_alias_pre
 PartyExcludeAlias = Annotated[str | None, BeforeValidator(_coerce_party_exclude_alias)]
 PartyDescription = Annotated[str | None, BeforeValidator(_coerce_party_description)]
 PartyBio = Annotated[str | None, BeforeValidator(_coerce_party_bio)]
+PartyTempDuration = Annotated[timedelta, BeforeValidator(coerce_party_temp_duration)]
 
 UnsetOrPartyName = Annotated[str | UnsetType, unset_aware_before_validator(_coerce_party_name)]
 UnsetOrPartyAlias = Annotated[str | UnsetType, unset_aware_before_validator(_coerce_party_alias)]
+UnsetOrPartyCategory = Annotated[PartyCategory | UnsetType, str_enum_validator(PartyCategory, allow_unset=True)]
 UnsetOrPartyAccess = Annotated[PartyAccess | UnsetType, str_enum_validator(PartyAccess, allow_unset=True)]
 UnsetOrPartyDescription = Annotated[
     str | UnsetType | None,
     unset_aware_before_validator(_coerce_party_description),
+]
+UnsetOrPartyBio = Annotated[
+    str | UnsetType | None,
+    unset_aware_before_validator(_coerce_party_bio),
 ]
 
 _PARTY_CATEGORY_ADAPTER = TypeAdapter(PartyCategoryField)
@@ -209,7 +248,7 @@ class NormalizedPartyMemberInput(DataInputModel):
 
     user_id: SnowflakeId
     membership_type: PartyMembershipTypeField = PartyMembershipType.PERMANENT
-    bio: PartyBio | None = None
+    bio: PartyBio = None
     expires_at: UtcDatetime | None = None
 
     @model_validator(mode="after")
@@ -349,8 +388,8 @@ class CreatePartyInput(DataInputModel):
     creator_id: SnowflakeId
     curr_time: UtcDatetime
     access: PartyAccessField = PartyAccess.PUBLIC
-    description: PartyDescription | None = None
-    creator_bio: PartyBio | None = None
+    description: PartyDescription = None
+    creator_bio: PartyBio = None
     role_id: SnowflakeId | None = None
     channel_id: SnowflakeId | None = None
 
@@ -361,11 +400,11 @@ class UpdatePartyInput(DataInputModel):
     party_id: NormalizedUUID
     server_id: SnowflakeId
     curr_time: UtcDatetime
-    name: PartyName | UnsetType = UNSET
-    alias: PartyAlias | UnsetType = UNSET
-    category: PartyCategoryField | UnsetType = UNSET
-    access: PartyAccessField | UnsetType = UNSET
-    description: PartyDescription | UnsetType | None = UNSET
+    name: UnsetOrPartyName = UNSET
+    alias: UnsetOrPartyAlias = UNSET
+    category: UnsetOrPartyCategory = UNSET
+    access: UnsetOrPartyAccess = UNSET
+    description: UnsetOrPartyDescription = UNSET
     role_id: SnowflakeId | UnsetType | None = UNSET
     channel_id: SnowflakeId | UnsetType | None = UNSET
 
@@ -417,7 +456,7 @@ class UpdatePartyMemberInput(DataInputModel):
     user_id: SnowflakeId
     curr_time: UtcDatetime
     membership: PartyMembershipUpdateField | UnsetType = UNSET
-    bio: PartyBio | UnsetType | None = UNSET
+    bio: UnsetOrPartyBio = UNSET
 
     @model_validator(mode="after")
     def _validate_future_expiration(self) -> "UpdatePartyMemberInput":

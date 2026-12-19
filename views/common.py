@@ -1,11 +1,12 @@
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Final, Self, assert_never
 
 import discord
 from discord.ext import commands
+from pydantic import ValidationError
 
 from data.metrics.constants import MetricName
 from data.server_config.constants import DEFAULT_EMBED_COLOR
@@ -243,6 +244,53 @@ def format_duration_error(
             return f"{label} duration cannot exceed {_format_duration_bound(seconds=max_seconds)}."
         case _:
             assert_never(code)
+
+
+def format_validation_error_messages[ErrT](
+    *,
+    errors: Sequence[ErrT],
+    format_error: Callable[[ErrT], str],
+    error_label: str = "error",
+) -> str:
+    """Formats one or more validation errors into a single or bulleted user-facing message."""
+    if not errors:
+        raise ValueError(f"errors must contain at least one {error_label}")
+    if len(errors) == 1:
+        return format_error(errors[0])
+    lines = [f"• {format_error(err)}" for err in errors]
+    return "Please fix the following issues:\n" + "\n".join(lines)
+
+
+async def send_modal_validation_error_notice[ErrT](
+    *,
+    interaction: discord.Interaction,
+    modal_name: str,
+    error: ValidationError,
+    map_error: Callable[[ValidationError], tuple[ErrT, ...] | None],
+    format_errors: Callable[[Sequence[ErrT]], str],
+    deferred_mode: DeferredNoticeMode,
+) -> None:
+    """Sends a formatted ephemeral notice for mapped modal `ValidationError`s, or logs and falls back."""
+    mapped_errors = map_error(error)
+    if mapped_errors:
+        await send_deferred_ephemeral_notice(
+            interaction=interaction,
+            message=format_errors(mapped_errors),
+            deferred_mode=deferred_mode,
+        )
+        return
+    # Log unmapped validation failures as errors because they indicate a programmer bug, not user input.
+    logger.error(
+        "Unexpected validation error submitting modal %s in server %s",
+        modal_name,
+        getattr(interaction.guild, "id", None),
+        exc_info=error,
+    )
+    await send_deferred_ephemeral_notice(
+        interaction=interaction,
+        message=GENERIC_ERROR,
+        deferred_mode=deferred_mode,
+    )
 
 
 def sanitize_db_error_message(*, err: BaseException, fallback: str) -> str:

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
+from pydantic import ValidationError
 
 from data.common.errors import PartyChannelAlreadyAssignedError
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
@@ -34,6 +35,7 @@ from services.party.types import (
     JoinPartyInput,
     PartyRef,
 )
+from services.party.validation import map_party_validation_error
 from tests.services.party.helpers import (
     ADMIN_ID,
     ADMIN_ROLE_ID,
@@ -57,13 +59,11 @@ async def test_create_and_edit_server_party_rules_and_permissions(monkeypatch: p
     outsider = make_member(user_id=USER_2_ID)
     curr_time = datetime(2026, 12, 4, 10, 0, 0, tzinfo=UTC)
 
-    with pytest.raises(PartyError) as reserved_exc:
-        await create_server_party(
-            ctx=make_party_ctx(),
-            creator=LEADER_ID,
-            data=CreatePartyInput(name="Lucid", alias="CREATE", category="boss"),
-        )
-    assert reserved_exc.value.code is PartyErrorCode.ALIAS_RESERVED
+    with pytest.raises(ValidationError) as reserved_exc:
+        CreatePartyInput(name="Lucid", alias="CREATE", category="boss")
+    mapped_reserved = map_party_validation_error(error=reserved_exc.value)
+    assert mapped_reserved is not None
+    assert mapped_reserved[0].code is PartyErrorCode.ALIAS_RESERVED
 
     created = await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),

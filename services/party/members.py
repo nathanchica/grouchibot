@@ -68,14 +68,10 @@ from services.party.types import (
     PartySelfInfoResult,
     PromotePartyLeadersOutcome,
     RemovePartyMemberResult,
+    UpdatePartySelfInput,
     UpdatePartySelfResult,
 )
-from services.party.validation import (
-    compute_temp_member_expires_at,
-    validate_party_bio,
-    validate_party_duration,
-    validate_party_membership_type,
-)
+from services.party.validation import compute_temp_member_expires_at
 from utils.lock import KeyedAsyncLock
 from utils.metrics import increment_metric
 from utils.types import UNSET, UnsetType
@@ -122,14 +118,8 @@ async def join_server_party(
     party: PartyRef,
     data: JoinPartyInput = DEFAULT_JOIN_PARTY_INPUT,
 ) -> JoinPartyResult:
-    """Validates join parameters, adds the caller to a party, and assigns the party role if present."""
-    validated_type = validate_party_membership_type(membership_type=data.membership_type)
-    validated_bio = validate_party_bio(bio=data.bio)
-    duration = (
-        validate_party_duration(raw_duration=data.raw_duration)
-        if validated_type == PartyMembershipType.TEMPORARY
-        else None
-    )
+    """Adds the caller to a party using validated `data` and assigns the party role if present."""
+    duration = data.duration
 
     party_ctx = to_party_ctx(ctx=ctx)
     actor_id = actor.id
@@ -160,8 +150,8 @@ async def join_server_party(
                 members=[
                     CreatePartyMemberInput(
                         user_id=actor_id,
-                        membership_type=validated_type,
-                        bio=validated_bio,
+                        membership_type=data.membership_type,
+                        bio=data.bio,
                         expires_at=expires_at,
                     )
                 ],
@@ -223,7 +213,7 @@ async def join_server_party(
         server_id=party_ctx.guild_id,
         metric_key=(
             MetricName.PARTY_MEMBER_JOINED_TEMPORARY
-            if validated_type == PartyMembershipType.TEMPORARY
+            if data.membership_type == PartyMembershipType.TEMPORARY
             else MetricName.PARTY_MEMBER_JOINED_PERMANENT
         ),
         user_type=actor_user_type,
@@ -264,7 +254,7 @@ async def update_party_self_info(
     upgrade_to_permanent: bool = False,
 ) -> UpdatePartySelfResult:
     """Updates caller's bio and/or upgrades `temporary` membership to `permanent`."""
-    validated_bio = UNSET if isinstance(bio, UnsetType) else validate_party_bio(bio=bio)
+    params = UpdatePartySelfInput(bio=bio, upgrade_to_permanent=upgrade_to_permanent)
     party_ctx = to_party_ctx(ctx=ctx)
     actor_id = resolve_user_target_id(target=actor)
     expired_warnings: list[PartyRoleWarningCode] = []
@@ -285,8 +275,8 @@ async def update_party_self_info(
             server_id=party_ctx.guild_id,
             user_id=actor_id,
             curr_time=locked_now,
-            membership=PermanentMembership() if upgrade_to_permanent else UNSET,
-            bio=validated_bio,
+            membership=PermanentMembership() if params.upgrade_to_permanent else UNSET,
+            bio=params.bio,
         )
         if res is None:
             raise PartyError.not_found(party_id=str(party_oid))
@@ -295,7 +285,7 @@ async def update_party_self_info(
             raise PartyError.not_member(alias=updated_party.alias, user_id=actor_id, action="self")
         tx_expired_entries = res.expired_entries
 
-    if upgrade_to_permanent and existing_member.expires_at is not None:
+    if params.upgrade_to_permanent and existing_member.expires_at is not None:
         invalidate_party_member_expiration(cleared_expires_at=existing_member.expires_at)
 
     tx_expired_warnings = (
@@ -427,12 +417,7 @@ async def add_members_to_party(
         guild_id=ctx.guild_id,
         action="add",
     )
-    validated_type = validate_party_membership_type(membership_type=data.membership_type)
-    duration = (
-        validate_party_duration(raw_duration=data.raw_duration)
-        if validated_type == PartyMembershipType.TEMPORARY
-        else None
-    )
+    duration = data.duration
 
     party_ctx = to_party_ctx(ctx=ctx)
     expired_warnings: list[PartyRoleWarningCode] = []
@@ -454,7 +439,7 @@ async def add_members_to_party(
                 members=[
                     CreatePartyMemberInput(
                         user_id=uid,
-                        membership_type=validated_type,
+                        membership_type=data.membership_type,
                         expires_at=expires_at,
                     )
                     for uid in deduped_ids
@@ -508,7 +493,7 @@ async def add_members_to_party(
         party=updated_party,
         added_user_ids=added_user_ids,
         skipped_user_ids=skipped_user_ids,
-        membership_type=validated_type,
+        membership_type=data.membership_type,
         expires_at=expires_at,
         role_warnings=merge_role_warnings(expired_warnings, tx_expired_warnings, assign_warnings),
     )

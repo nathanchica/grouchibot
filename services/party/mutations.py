@@ -42,17 +42,9 @@ from services.party.types import (
     PartyRoleWarningCode,
     UpdatePartyChannelResult,
 )
-from services.party.validation import (
-    validate_party_access,
-    validate_party_alias,
-    validate_party_bio,
-    validate_party_category,
-    validate_party_channel,
-    validate_party_description,
-    validate_party_name,
-)
+from services.party.validation import validate_party_channel
 from utils.metrics import increment_metric
-from utils.types import UNSET, UnsetType
+from utils.types import UnsetType
 
 logger = logging.getLogger(__name__)
 
@@ -63,31 +55,25 @@ async def create_server_party(
     creator: UserTarget,
     data: CreatePartyInput,
 ) -> CreatePartyResult:
-    """Validates inputs, creates a new server party, and provisions its Discord role when `ctx.guild` is provided."""
+    """Creates a new server party using validated `data` and provisions its Discord role when `ctx.guild` is set."""
     party_ctx = to_party_ctx(ctx=ctx)
     creator_id = resolve_user_target_id(target=creator)
-    validated_name = validate_party_name(name=data.name)
-    validated_alias = validate_party_alias(alias=data.alias)
-    validated_category = validate_party_category(category=data.category)
-    validated_access = validate_party_access(access=data.access)
-    validated_description = validate_party_description(description=data.description)
-    validated_bio = validate_party_bio(bio=data.creator_bio)
 
-    async with party_ctx.locks.acquire((party_ctx.guild_id, f"create:{validated_alias}")):
+    async with party_ctx.locks.acquire((party_ctx.guild_id, f"create:{data.alias}")):
         try:
             party = await create_party(
                 server_id=party_ctx.guild_id,
-                name=validated_name,
-                alias=validated_alias,
-                category=validated_category,
+                name=data.name,
+                alias=data.alias,
+                category=data.category,
                 creator_id=creator_id,
                 curr_time=resolve_now(curr_time=party_ctx.curr_time),
-                access=validated_access,
-                description=validated_description,
-                creator_bio=validated_bio,
+                access=data.access,
+                description=data.description,
+                creator_bio=data.creator_bio,
             )
         except DuplicateRecordError as err:
-            raise PartyError.already_exists(alias=validated_alias) from err
+            raise PartyError.already_exists(alias=data.alias) from err
 
     warnings: list[PartyRoleWarningCode] = []
     if party_ctx.guild is not None:
@@ -194,19 +180,7 @@ async def edit_server_party(
     party_id: PartyId | str,
     changes: EditPartyInput,
 ) -> EditPartyResult:
-    """Validates updated metadata, enforces leader/admin access, updates the party, and renames its role if needed."""
-    validated_name = UNSET if isinstance(changes.name, UnsetType) else validate_party_name(name=changes.name)
-    validated_alias = UNSET if isinstance(changes.alias, UnsetType) else validate_party_alias(alias=changes.alias)
-    validated_category = (
-        UNSET if isinstance(changes.category, UnsetType) else validate_party_category(category=changes.category)
-    )
-    validated_access = UNSET if isinstance(changes.access, UnsetType) else validate_party_access(access=changes.access)
-    validated_description = (
-        UNSET
-        if isinstance(changes.description, UnsetType)
-        else validate_party_description(description=changes.description)
-    )
-
+    """Enforces leader/admin access, updates party metadata from validated `changes`, and renames its role if needed."""
     party_ctx = to_party_ctx(ctx=ctx)
     expired_warnings: list[PartyRoleWarningCode] = []
     tx_expired_entries: tuple[ExpiredPartyMembers, ...] = ()
@@ -222,14 +196,14 @@ async def edit_server_party(
                 party_id=party_oid,
                 server_id=party_ctx.guild_id,
                 curr_time=locked_now,
-                name=validated_name,
-                alias=validated_alias,
-                category=validated_category,
-                access=validated_access,
-                description=validated_description,
+                name=changes.name,
+                alias=changes.alias,
+                category=changes.category,
+                access=changes.access,
+                description=changes.description,
             )
         except DuplicateRecordError as err:
-            target_alias = previous.alias if isinstance(validated_alias, UnsetType) else validated_alias
+            target_alias = previous.alias if isinstance(changes.alias, UnsetType) else changes.alias
             raise PartyError.already_exists(alias=target_alias) from err
 
         if updated_res is None:
