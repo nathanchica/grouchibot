@@ -35,7 +35,7 @@ Commands are available as slash commands (`/`) and `@grouchibot` mention command
 - **In-Memory Caching**: Preloads authoritative server configurations and active user timeouts into memory at startup (with per-server locked write-through on mutations and fallback single-server reload on ambiguous commits), uses `AsyncTTLCache` in `data/` and `utils/avatars.py` for personal user settings, user availability, user characters, ClassicRank, and avatar PNGs, and uses `async-lru` in `utils/` for Discord user/webhook bot checks and display names (alongside `bot.cached_messages` lookups to minimize REST calls).
 - **On-Demand Slash Command Sync**: Fast bot startup with rate-limit protection using `sync.py`.
 - **Hot Reloading**: Fast local development via `dev.py`.
-- **Automated Testing & Deployment**: GitHub Actions runs Ruff lint/format checks and the `pytest` suite on pull requests and merges to `main`, deploys the verified commit over SSH to the GCP systemd service via `scripts/deploy.sh`, and comments on the merged PR once production is updated (see the [Deployment Guide](docs/Deployment.md)).
+- **On-Demand Testing, Deployment & Docs Publishing**: Commenting `!deploy` (optionally with `guild`/`global` slash command sync) or `!publish-docs` on a PR merged into `main` (or triggering `workflow_dispatch`) runs GitHub Actions; deploys execute Ruff lint/format checks, Pyright type checks, and `pytest`, deploy the verified `main` head over SSH to the GCP systemd service via `scripts/deploy.sh`, and comment back on the PR with the result (see the [Deployment Guide](docs/Deployment.md)).
 - **Runtime, Deployment & Health Alerting**: Sends deduplicated, rate-limited Discord webhook notifications via `ALERT_WEBHOOK_URL` on unexpected runtime errors (`utils/alerting.py`), if a `main` deploy workflow fails (`.github/workflows/deploy.yml`), or if VM health checks (`scripts/health_alert.sh`) detect service stops/restarts, kernel OOM kills, or RAM/swap/disk threshold breaches.
 
 ## Setup & Running
@@ -121,17 +121,20 @@ See the [Server Configuration Guide](docs/ServerConfig.md) for all available com
 
 ## Deployment
 
-Automated CI checks (`ruff` + `pytest`) and SSH deployments to the GCP `e2-micro` systemd service ([grouchibot.service](grouchibot.service)) are configured via GitHub Actions. See the [Deployment Guide](docs/Deployment.md) for one-time VM and GitHub secret setup.
+Automated CI checks (`ruff` + `pyright` + `pytest`) and SSH deployments to the GCP `e2-micro` systemd service ([grouchibot.service](grouchibot.service)) are configured via GitHub Actions. See the [Deployment Guide](docs/Deployment.md) for one-time VM and GitHub secret setup.
 
 ## Development & Code Quality
 
-This project uses **[Ruff](https://docs.astral.sh/ruff/)** for linting/formatting and **[pre-commit](https://pre-commit.com/)** to trigger checks automatically before git commits.
+This project uses **[Ruff](https://docs.astral.sh/ruff/)** for linting/formatting, **[Pyright](https://github.com/microsoft/pyright)** for static type checking (configured in `pyproject.toml`), and **[pre-commit](https://pre-commit.com/)** to trigger checks automatically before git commits.
 
 Whenever you want to run checks manually:
 
 ```bash
 # Run tests with pytest
 pytest
+
+# Run Pyright static type checks
+pyright
 
 # Run all pre-commit hooks on all files
 pre-commit run --all-files

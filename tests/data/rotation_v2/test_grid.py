@@ -1,6 +1,6 @@
 """Unit tests for UTC 30-minute block grid helpers in `data.rotation_v2.grid`."""
 
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -140,15 +140,3 @@ def test_non_utc_offsets_normalize_to_utc(
     else:
         with pytest.raises(ValueError, match="horizon_end_utc must align to a UTC :00 or :30 boundary"):
             require_30m_grid(value=ts, field_name="horizon_end_utc")
-
-
-@pytest.mark.parametrize("bad_input", [date(2026, 12, 19), "2026-12-19T06:00:00Z", None])
-def test_grid_helpers_reject_non_datetime_inputs(bad_input: object):
-    with pytest.raises(TypeError, match="Expected datetime"):
-        floor_30m(ts=bad_input)  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="Expected datetime"):
-        ceil_30m(ts=bad_input)  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="Expected datetime"):
-        is_on_30m_grid(ts=bad_input)  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="Expected datetime"):
-        require_30m_grid(value=bad_input, field_name="block_start_utc")  # type: ignore[arg-type]

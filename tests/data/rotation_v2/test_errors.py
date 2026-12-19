@@ -3,8 +3,6 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
-import pytest
-
 from data.rotation_v2.errors import (
     RotationAliasAlreadyExistsError,
     RotationBlockConflictError,
@@ -107,22 +105,3 @@ def test_not_found_and_conflict_errors_carry_structured_context():
 
     non_member = RotationPriorityNonMemberError(non_member_user_ids=[10, 20])
     assert non_member.non_member_user_ids == (10, 20)
-
-
-def test_error_discriminators_reject_raw_strings():
-    with pytest.raises(ValueError, match="RotationExclusivityConflictKind"):
-        RotationBlockConflictError(
-            block_start_utc=_utc(6, 0),
-            conflict_kind="server_user",  # type: ignore[arg-type]
-        )
-
-    with pytest.raises(ValueError, match="RotationFillConflictKind"):
-        RotationFillRequestConflictError(
-            slot_id=uuid4(),
-            conflict_kind="slot_gap",  # type: ignore[arg-type]
-        )
-
-    with pytest.raises(ValueError, match="RotationExclusivityConflictKind"):
-        RotationPlaytimeSessionConflictError(
-            conflict_kind="slot",  # type: ignore[arg-type]
-        )

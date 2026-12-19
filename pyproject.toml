@@ -37,3 +37,24 @@ pythonpath = ["."]
 addopts = ["--import-mode=importlib"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.pyright]
+pythonVersion = "3.12"
+venvPath = "."
+venv = ".venv"
+typeCheckingMode = "standard"
+include = [
+    "data/rotation_v2",
+    "services/rotation_v2",
+    "tests/data/rotation_v2",
+    "tests/services/rotation_v2",
+]
+strict = [
+    "data/rotation_v2",
+    "services/rotation_v2",
+]
+reportMatchNotExhaustive = "error"
+reportUnnecessaryIsInstance = "error"
+reportUnnecessaryComparison = "error"
+reportUnnecessaryCast = "error"
+reportUnnecessaryTypeIgnoreComment = "error"

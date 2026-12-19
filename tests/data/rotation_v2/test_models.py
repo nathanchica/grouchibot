@@ -84,7 +84,7 @@ def test_all_v2_models_compile_and_fit_postgres_identifier_limits():
         for column in table.columns:
             assert len(column.name.encode("utf-8")) <= 63, f"Column {table.name}.{column.name} exceeds 63 bytes"
         for constraint in table.constraints:
-            if constraint.name is not None:
+            if isinstance(constraint.name, str):
                 assert len(constraint.name.encode("utf-8")) <= 63, (
                     f"Constraint {constraint.name!r} on {table.name} exceeds 63 bytes"
                 )

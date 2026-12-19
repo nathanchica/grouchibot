@@ -27,9 +27,11 @@ from data.common.validators import (
     SnowflakeId,
     SourceId,
     UniqueSnowflakes,
+    UniqueSnowflakeTuple,
     UnsetOrNullableSnowflakeId,
     UnsetOrSnowflakeId,
     UnsetOrUniqueSnowflakes,
+    UnsetOrUniqueSnowflakeTuple,
     UtcDatetime,
     coerce_non_string_iterable,
     ensure_utc_datetime,
@@ -169,6 +171,23 @@ def test_str_enum_validator():
     with pytest.raises(ValidationError, match="Must be a string"):
         req_adapter.validate_python(UNSET)
 
+    SafeOnlyMode = Annotated[_SampleMode, str_enum_validator(_SampleMode, allowed=(_SampleMode.SAFE,))]
+    safe_adapter = TypeAdapter(SafeOnlyMode, config=DataInputModel.model_config)
+    assert safe_adapter.validate_python(_SampleMode.SAFE) is _SampleMode.SAFE
+    assert safe_adapter.validate_python(" SAFE ") is _SampleMode.SAFE
+    for bad_mode in (_SampleMode.FAST, "fast", "unknown", 123):
+        with pytest.raises(ValidationError) as exc_info:
+            safe_adapter.validate_python(bad_mode)
+        msg = exc_info.value.errors()[0]["msg"]
+        assert "safe" in msg
+        if isinstance(bad_mode, int):
+            assert msg.startswith("Value error, Must be a string (safe),")
+        else:
+            assert msg.endswith("Must be one of: safe")
+
+    with pytest.raises(ValueError, match="allowed must contain at least one _SampleMode member"):
+        str_enum_validator(_SampleMode, allowed=())
+
 
 def test_unset_aware_snowflake_aliases():
     sf_adapter = TypeAdapter(UnsetOrSnowflakeId, config=DataInputModel.model_config)
@@ -199,6 +218,19 @@ def test_unset_aware_snowflake_aliases():
     with pytest.raises(ValidationError) as exc_info_item:
         sfs_adapter.validate_python([1, 0])
     assert len(exc_info_item.value.errors()) == 1
+
+    sfs_tuple_adapter = TypeAdapter(UnsetOrUniqueSnowflakeTuple, config=DataInputModel.model_config)
+    assert sfs_tuple_adapter.validate_python(UNSET) is UNSET
+    parsed_tuple = sfs_tuple_adapter.validate_python([1, "1", 2])
+    assert parsed_tuple == (1, 2)
+    assert isinstance(parsed_tuple, tuple)
+    assert sfs_tuple_adapter.validate_python((3, 3, "4")) == (3, 4)
+    assert sfs_tuple_adapter.validate_python(n for n in (5, 5, 6)) == (5, 6)
+    assert len(sfs_tuple_adapter.validate_python({7, 8})) == 2
+    for bad_tuple in ("123", b"123", {1: 2}, 123, [1, 0]):
+        with pytest.raises(ValidationError) as exc_info_tuple:
+            sfs_tuple_adapter.validate_python(bad_tuple)
+        assert len(exc_info_tuple.value.errors()) == 1
 
 
 def test_pydantic_models_enforce_strict_frozen_extra_forbid_and_from_attributes():
@@ -245,6 +277,17 @@ def test_pydantic_field_types():
     for bad_sfs in ("123", b"123", {1: 2}, 123):
         with pytest.raises(ValidationError):
             sfs_adapter.validate_python(bad_sfs)
+
+    sfs_tuple_adapter = TypeAdapter(UniqueSnowflakeTuple, config=DataInputModel.model_config)
+    parsed_sfs_tuple = sfs_tuple_adapter.validate_python([1, "1", 2, "3", 2])
+    assert parsed_sfs_tuple == (1, 2, 3)
+    assert isinstance(parsed_sfs_tuple, tuple)
+    assert sfs_tuple_adapter.validate_python((4, "4", 5)) == (4, 5)
+    assert sfs_tuple_adapter.validate_python(n for n in (6, 6, 7)) == (6, 7)
+    assert set(sfs_tuple_adapter.validate_python({8, 9})) == {8, 9}
+    for bad_sfs in ("123", b"123", {1: 2}, 123, [1, 0]):
+        with pytest.raises(ValidationError):
+            sfs_tuple_adapter.validate_python(bad_sfs)
 
     uid = uuid4()
     uid_adapter = TypeAdapter(NormalizedUUID, config=DataInputModel.model_config)

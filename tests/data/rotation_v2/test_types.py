@@ -57,7 +57,8 @@ def _make_rotation(*, status: RotationStatus = RotationStatus.STOPPED) -> Rotati
 def test_read_dtos_are_frozen_and_expose_computed_properties():
     rotation = _make_rotation(status=RotationStatus.RUNNING)
     with pytest.raises(FrozenInstanceError):
-        rotation.alias = "other"  # type: ignore[misc]
+        field_name = "alias"
+        setattr(rotation, field_name, "other")
 
     block = RotationBlockRecord(
         slot_id=uuid4(),
