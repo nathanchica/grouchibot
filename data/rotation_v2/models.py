@@ -42,8 +42,6 @@ from data.common.models import (
     str_enum_column,
 )
 from data.rotation_v2.constants import (
-    MAX_SHIFT_BLOCKS,
-    MAX_SHIFT_DURATION_HOURS,
     ROTATION_ALIAS_MAX_LENGTH,
     ROTATION_ALIAS_PATTERN,
     ROTATION_DESCRIPTION_MAX_LENGTH,
@@ -317,11 +315,11 @@ class RotationSlot(TimestampMixin, RotationV2Base):
         ),
         UniqueConstraint("rotation_id", "id", name="uq_rotation_slots_rotation_id_id"),
         CheckConstraint("name ~ '[^[:space:]]'", name="name_nonempty"),
-        # Seeded user and block count must either both be empty or form a valid 1..36 block seed.
+        # Seeded user and block count must either both be empty or specify a positive block count.
         CheckConstraint(
             "(seeded_user_id IS NULL AND seeded_block_count IS NULL) OR "
-            f"(seeded_user_id IS NOT NULL AND seeded_user_id > 0 AND seeded_block_count IS NOT NULL "
-            f"AND seeded_block_count >= 1 AND seeded_block_count <= {MAX_SHIFT_BLOCKS})",
+            "(seeded_user_id IS NOT NULL AND seeded_user_id > 0 AND seeded_block_count IS NOT NULL "
+            "AND seeded_block_count >= 1)",
             name="seeded_pair_valid",
         ),
         Index("uq_rotation_slots_team_name", "team_id", func.lower(name), unique=True),
@@ -426,17 +424,11 @@ class RotationBlock(TimestampMixin, RotationV2Base):
         # Claimed and pre-seeded blocks are locked immediately and never start unconfirmed.
         CheckConstraint("source NOT IN ('claim', 'seed') OR state != 'unconfirmed'", name="claim_seed_confirmed"),
         Index("ix_rotation_blocks_rotation_start", "rotation_id", "block_start_utc"),
-        Index("ix_rotation_blocks_rotation_user_start", "rotation_id", "user_id", "block_start_utc"),
         Index("ix_rotation_blocks_user_start", "user_id", "block_start_utc"),
         Index(
             "ix_rotation_blocks_unconfirmed_start",
             "block_start_utc",
             postgresql_where=text("state = 'unconfirmed'"),
-        ),
-        Index(
-            "ix_rotation_blocks_needs_cover_start",
-            "block_start_utc",
-            postgresql_where=text("state = 'needs_cover'"),
         ),
         Index("ix_rotation_blocks_start", "block_start_utc"),
     )
@@ -475,11 +467,7 @@ class RotationCheckin(TimestampMixin, RotationV2Base):
         CheckConstraint("message_id IS NULL OR message_id > 0", name="message_id_positive"),
         CheckConstraint(_grid_30m_check_sql(column_name="shift_start_utc"), name="shift_start_30m_grid"),
         CheckConstraint(_grid_30m_check_sql(column_name="shift_end_utc"), name="shift_end_30m_grid"),
-        CheckConstraint(
-            "shift_end_utc > shift_start_utc "
-            f"AND shift_end_utc <= shift_start_utc + interval '{MAX_SHIFT_DURATION_HOURS} hours'",
-            name="shift_window_valid",
-        ),
+        CheckConstraint("shift_end_utc > shift_start_utc", name="shift_window_valid"),
         # Check-ins are strictly pre-start prompts and cannot expire after the shift begins.
         CheckConstraint(
             "deadline_at >= pinged_at AND deadline_at <= shift_start_utc",

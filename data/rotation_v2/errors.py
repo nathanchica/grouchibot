@@ -1,11 +1,9 @@
-"""Self-contained exception hierarchy for the rotation v2 data layer."""
+"""Persistence exception hierarchy for the rotation v2 data layer."""
 
+from collections.abc import Sequence
 from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
-
-from data.rotation_v2._invariants import validate_enum_member
-from data.rotation_v2.constants import RotationStatus
 
 
 class RotationExclusivityConflictKind(StrEnum):
@@ -22,11 +20,10 @@ class RotationFillConflictKind(StrEnum):
     ACTIVE_HOLDER = "active_holder"
 
 
-class RotationLastSlotTargetKind(StrEnum):
-    """Target entity protected by the running rotation's last-slot guard."""
-
-    TEAM = "team"
-    SLOT = "slot"
+def _require_enum[E: StrEnum](*, value: E, enum_cls: type[E], field_name: str) -> None:
+    """Checks that `value` is an instance of `enum_cls` rather than a raw string or wrong enum."""
+    if not isinstance(value, enum_cls):
+        raise ValueError(f"{field_name} must be a {enum_cls.__name__} value")
 
 
 class RotationV2DataError(Exception):
@@ -168,7 +165,7 @@ class RotationBlockConflictError(RotationV2DataError):
         conflict_rotation_id: UUID | None = None,
         constraint_name: str | None = None,
     ) -> None:
-        validate_enum_member(
+        _require_enum(
             value=conflict_kind,
             enum_cls=RotationExclusivityConflictKind,
             field_name="conflict_kind",
@@ -219,7 +216,7 @@ class RotationFillRequestConflictError(RotationV2DataError):
         gap_start_utc: datetime | None = None,
         conflict_kind: RotationFillConflictKind = RotationFillConflictKind.SLOT_GAP,
     ) -> None:
-        validate_enum_member(
+        _require_enum(
             value=conflict_kind,
             enum_cls=RotationFillConflictKind,
             field_name="conflict_kind",
@@ -240,7 +237,7 @@ class RotationPlaytimeSessionConflictError(RotationV2DataError):
         slot_id: UUID | None = None,
         user_id: int | None = None,
     ) -> None:
-        validate_enum_member(
+        _require_enum(
             value=conflict_kind,
             enum_cls=RotationExclusivityConflictKind,
             field_name="conflict_kind",
@@ -251,115 +248,9 @@ class RotationPlaytimeSessionConflictError(RotationV2DataError):
         super().__init__(f"Active playtime session already exists ({conflict_kind.value})")
 
 
-class RotationMemberCapacityError(RotationV2DataError):
-    """Raised when adding members would exceed the rotation roster limit."""
-
-    def __init__(
-        self,
-        *,
-        max_members: int,
-        current_count: int | None = None,
-        requested_count: int | None = None,
-    ) -> None:
-        self.max_members = max_members
-        self.current_count = current_count
-        self.requested_count = requested_count
-        super().__init__(f"Rotation cannot exceed {max_members} roster members")
-
-
-class RotationLeaderCapacityError(RotationV2DataError):
-    """Raised when adding leaders would exceed the rotation leader limit."""
-
-    def __init__(
-        self,
-        *,
-        max_leaders: int,
-        current_count: int | None = None,
-        requested_count: int | None = None,
-    ) -> None:
-        self.max_leaders = max_leaders
-        self.current_count = current_count
-        self.requested_count = requested_count
-        super().__init__(f"Rotation cannot exceed {max_leaders} leaders")
-
-
-class RotationTeamCapacityError(RotationV2DataError):
-    """Raised when adding a team would exceed the maximum teams per rotation."""
-
-    def __init__(self, *, max_teams: int, current_count: int | None = None) -> None:
-        self.max_teams = max_teams
-        self.current_count = current_count
-        super().__init__(f"Rotation cannot exceed {max_teams} teams")
-
-
-class RotationSlotCapacityError(RotationV2DataError):
-    """Raised when adding a slot would exceed the maximum slots per team."""
-
-    def __init__(
-        self,
-        *,
-        max_slots: int,
-        current_count: int | None = None,
-        team_name: str | None = None,
-    ) -> None:
-        self.max_slots = max_slots
-        self.current_count = current_count
-        self.team_name = team_name
-        super().__init__(f"Team cannot exceed {max_slots} slots")
-
-
-class RotationSlotPriorityCapacityError(RotationV2DataError):
-    """Raised when a slot priority pool exceeds the maximum allowed members."""
-
-    def __init__(self, *, max_priorities: int, requested_count: int | None = None) -> None:
-        self.max_priorities = max_priorities
-        self.requested_count = requested_count
-        super().__init__(f"Slot priority pool cannot exceed {max_priorities} members")
-
-
 class RotationPriorityNonMemberError(RotationV2DataError):
-    """Raised when requested priority users do not belong to the rotation roster."""
+    """Raised when requested priority users fail the composite roster FK check."""
 
-    def __init__(self, *, non_member_user_ids: tuple[int, ...]) -> None:
+    def __init__(self, *, non_member_user_ids: Sequence[int]) -> None:
         self.non_member_user_ids = tuple(non_member_user_ids)
         super().__init__("All slot priority members must belong to the rotation roster")
-
-
-class RotationStatusConflictError(RotationV2DataError):
-    """Raised when a lifecycle operation finds the rotation in the wrong status."""
-
-    def __init__(self, *, current_status: RotationStatus, expected_status: RotationStatus) -> None:
-        validate_enum_member(value=current_status, enum_cls=RotationStatus, field_name="current_status")
-        validate_enum_member(value=expected_status, enum_cls=RotationStatus, field_name="expected_status")
-        self.current_status = current_status
-        self.expected_status = expected_status
-        super().__init__(f"Rotation is '{current_status.value}', expected '{expected_status.value}'")
-
-
-class RotationNoSlotsError(RotationV2DataError):
-    """Raised when attempting to start a rotation that has zero configured slots."""
-
-    def __init__(self, *, rotation_id: UUID | None = None) -> None:
-        self.rotation_id = rotation_id
-        super().__init__("Rotation must have at least one configured slot before starting")
-
-
-class RotationLastSlotGuardError(RotationV2DataError):
-    """Raised when deleting the last slot or last slotted team of a running rotation."""
-
-    def __init__(self, *, target_kind: RotationLastSlotTargetKind) -> None:
-        validate_enum_member(
-            value=target_kind,
-            enum_cls=RotationLastSlotTargetKind,
-            field_name="target_kind",
-        )
-        self.target_kind = target_kind
-        label = "last slotted team" if target_kind is RotationLastSlotTargetKind.TEAM else "last remaining slot"
-        super().__init__(f"Cannot remove the {label} while the rotation is running")
-
-
-class RotationInvalidBlockTransitionError(RotationV2DataError):
-    """Raised when attempting an illegal block state or source transition."""
-
-    def __init__(self, *, message: str) -> None:
-        super().__init__(message)

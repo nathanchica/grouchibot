@@ -14,8 +14,6 @@ import data.rotation_v2.models as v2_models
 from data.client import UnsupportedPostgreSQLVersionError
 from data.common.models import Base, UTCDateTime
 from data.rotation_v2.constants import (
-    MAX_SHIFT_BLOCKS,
-    MAX_SHIFT_DURATION_HOURS,
     ROTATION_ALIAS_MAX_LENGTH,
     ROTATION_ALIAS_PATTERN,
     ROTATION_DESCRIPTION_MAX_LENGTH,
@@ -144,7 +142,8 @@ def test_v2_core_tables_postgres_ddl():
     slots_sql = _compile_table_ddl("rotation_slots")
     assert f"name VARCHAR({ROTATION_SLOT_NAME_MAX_LENGTH}) NOT NULL" in slots_sql
     assert "seeded_block_count SMALLINT" in slots_sql
-    assert f"seeded_block_count <= {MAX_SHIFT_BLOCKS}" in slots_sql
+    assert "seeded_block_count >= 1" in slots_sql
+    assert "seeded_block_count <=" not in slots_sql
     slot_indexes = _compile_index_ddls("rotation_slots")
     assert "uq_rotation_slots_rotation_seeded_user" in slot_indexes
 
@@ -165,12 +164,18 @@ def test_v2_blocks_checkins_fills_opt_outs_and_playtime_ddl():
     assert "source IN ('auto', 'manual', 'claim', 'seed')" in blocks_sql
     assert "state IN ('unconfirmed', 'confirmed', 'needs_cover')" in blocks_sql
     block_indexes = _compile_index_ddls("rotation_blocks")
-    assert "ix_rotation_blocks_user_start" in block_indexes
-    assert "ix_rotation_blocks_unconfirmed_start" in block_indexes
-    assert "ix_rotation_blocks_needs_cover_start" in block_indexes
+    assert set(block_indexes.keys()) == {
+        "ix_rotation_blocks_rotation_start",
+        "ix_rotation_blocks_user_start",
+        "ix_rotation_blocks_unconfirmed_start",
+        "ix_rotation_blocks_start",
+    }
+    assert "ix_rotation_blocks_rotation_user_start" not in block_indexes
+    assert "ix_rotation_blocks_needs_cover_start" not in block_indexes
 
     checkins_sql = _compile_table_ddl("rotation_checkins")
-    assert f"interval '{MAX_SHIFT_DURATION_HOURS} hours'" in checkins_sql
+    assert "CONSTRAINT ck_rotation_checkins_shift_window_valid CHECK (shift_end_utc > shift_start_utc)" in checkins_sql
+    assert "interval '" not in checkins_sql
     assert (
         "CONSTRAINT ck_rotation_checkins_deadline_window_valid "
         "CHECK (deadline_at >= pinged_at AND deadline_at <= shift_start_utc)"
@@ -243,7 +248,16 @@ def test_v2_relationships_use_lazy_raise_and_datetimes_use_utc():
 def test_rotation_v2_package_respects_layer_encapsulation():
     package_root = Path(__file__).resolve().parents[3] / "data" / "rotation_v2"
     py_files = sorted(package_root.rglob("*.py"))
-    assert len(py_files) == 10
+    assert {
+        "__init__.py",
+        "constants.py",
+        "errors.py",
+        "grid.py",
+        "models.py",
+        "protocols.py",
+        "types.py",
+        "validators.py",
+    } <= {py_file.name for py_file in py_files}
 
     for py_file in py_files:
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))

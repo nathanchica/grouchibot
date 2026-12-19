@@ -6,12 +6,14 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
+from data.common.validators import MAX_BIGINT
 from data.rotation_v2.constants import (
-    MAX_SHIFT_BLOCKS,
+    MAX_AUTOCOMPLETE_LIMIT,
     ROTATION_DESCRIPTION_MAX_LENGTH,
     ROTATION_NAME_MAX_LENGTH,
     ROTATION_SLOT_NAME_MAX_LENGTH,
     ROTATION_TEAM_NAME_MAX_LENGTH,
+    RotationAccess,
     RotationBlockSource,
     RotationBlockState,
     RotationCheckinStatus,
@@ -19,8 +21,8 @@ from data.rotation_v2.constants import (
     RotationFillStatus,
     RotationOptOutReason,
     RotationPlaytimeEndReason,
+    RotationStatus,
 )
-from data.rotation_v2.types import RotationBlockWrite, RotationOptOutWrite
 from data.rotation_v2.validators import (
     CloseFillRequestInput,
     ClosePlaytimeSessionInput,
@@ -32,6 +34,7 @@ from data.rotation_v2.validators import (
     DeleteBlocksFromInput,
     DeleteBlocksInput,
     DeleteOptOutsInput,
+    DeleteUserBlocksFromInput,
     GetBlocksInput,
     GetRollingPlaytimeInput,
     GetRotationInput,
@@ -40,380 +43,284 @@ from data.rotation_v2.validators import (
     ListRotationsInput,
     PruneHistoryInput,
     RecordOptOutsInput,
-    RemoveMemberInput,
     RenameSlotInput,
     RenameTeamInput,
     ResolveCheckinInput,
     RosterUsersInput,
+    RotationBlockWrite,
     RotationFieldErrorType,
+    RotationOptOutWrite,
     SearchSlotsInput,
     SearchTeamsInput,
+    SetRotationHorizonInput,
+    SetRotationStatusInput,
     SetSlotPrioritiesInput,
     SetSlotSeedInput,
     StartPlaytimeSessionInput,
-    StartRotationInput,
-    StopRotationInput,
     UpdateBlocksStateInput,
     UpdateFillRequestProgressInput,
     UpdateRotationInput,
     UpsertBlocksInput,
 )
+from utils.constants import MAX_SMALLINT
+from utils.types import UNSET
 
 
 def _utc(hour: int, minute: int = 0) -> datetime:
     return datetime(2026, 12, 19, hour, minute, 0, tzinfo=UTC)
 
 
-def test_metadata_selectors_and_pagination_validators():
-    now = _utc(6, 12)
+def test_rotation_create_and_alias_structural_validation():
+    now_est = datetime(2026, 12, 19, 1, 12, 0, tzinfo=timezone(timedelta(hours=-5)))
     created = CreateRotationInput(
-        server_id=1,
-        channel_id=2,
-        name="  Henesys   Map  ",
-        alias="  Map_1 ",
-        created_by=3,
-        curr_time=now,
-        description="x" * ROTATION_DESCRIPTION_MAX_LENGTH,
+        server_id=123,
+        channel_id=456,
+        name="  Boss   Rotation  ",
+        alias="  COVER ",
+        created_by=789,
+        curr_time=now_est,
+        description="   ",
     )
-    assert created.name == "Henesys Map"
-    assert created.alias == "map_1"
-    assert created.description is not None
-    assert len(created.description) == ROTATION_DESCRIPTION_MAX_LENGTH
+    assert created.name == "Boss Rotation"
+    # Reserved slash subcommand names are checked in services, not in data validators.
+    assert created.alias == "cover"
+    assert created.access is RotationAccess.PUBLIC
+    assert created.description is None
+    assert created.curr_time == _utc(6, 12)
 
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as exc_info:
         CreateRotationInput(
-            server_id=1,
-            channel_id=2,
-            name="Map",
-            alias="cover",  # reserved alias
-            created_by=3,
-            curr_time=now,
+            server_id=123,
+            channel_id=456,
+            name="Test",
+            alias="bad!",
+            created_by=789,
+            curr_time=now_est,
         )
+    assert exc_info.value.errors()[0]["type"] == RotationFieldErrorType.ALIAS_INVALID_FORMAT.value
 
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as exc_info:
         CreateRotationInput(
-            server_id=1,
-            channel_id=2,
-            name="Map",
-            alias="ok",
-            created_by=3,
-            curr_time=now,
-            description="x" * (ROTATION_DESCRIPTION_MAX_LENGTH + 1),
+            server_id=123,
+            channel_id=456,
+            name="Test",
+            alias="   ",
+            created_by=789,
+            curr_time=now_est,
         )
+    assert exc_info.value.errors()[0]["type"] == RotationFieldErrorType.ALIAS_MISSING.value
 
-    # Partial update detects whether any field was explicitly provided.
-    noop_update = UpdateRotationInput(rotation_id=uuid4(), server_id=1, curr_time=now)
-    assert noop_update.has_changes is False
-    changed_update = UpdateRotationInput(rotation_id=uuid4(), server_id=1, curr_time=now, alias="new1")
-    assert changed_update.has_changes is True
-    assert changed_update.alias == "new1"
-
-    # Lookup requires exactly one selector and server_id for alias/channel.
-    with pytest.raises(ValidationError):
-        GetRotationInput()
-    with pytest.raises(ValidationError):
-        GetRotationInput(server_id=1, rotation_id=uuid4(), alias="abc")
-    with pytest.raises(ValidationError):
-        GetRotationInput(alias="abc")
-    assert GetRotationInput(rotation_id=uuid4()).alias is None
-
-    # Pagination rejects negative pages.
-    with pytest.raises(ValidationError):
-        ListRotationsInput(server_id=1, page=-1)
-    with pytest.raises(ValidationError):
-        ListRotationMembersInput(rotation_id=uuid4(), server_id=1, page=-1)
+    lookup = GetRotationInput(server_id=123, alias="cover")
+    assert lookup.alias == "cover"
+    with pytest.raises(ValidationError, match="One of rotation_id, alias, or channel_id"):
+        GetRotationInput(server_id=123)
+    with pytest.raises(ValidationError, match="Provide only one"):
+        GetRotationInput(server_id=123, rotation_id=uuid4(), alias="map1")
+    with pytest.raises(ValidationError, match="server_id is required"):
+        GetRotationInput(channel_id=456)
 
 
-def test_start_seed_and_slot_search_validators():
-    now = _utc(6, 12)
-    pst_half_hour = datetime(2026, 12, 18, 22, 30, 0, tzinfo=timezone(timedelta(hours=-8)))
-    started = StartRotationInput(
-        rotation_id=uuid4(),
-        server_id=1,
-        started_at=datetime(2026, 12, 19, 6, 0),
-        horizon_end_utc=pst_half_hour,
-    )
-    assert started.horizon_end_utc == _utc(6, 30)
-
-    with pytest.raises(ValidationError):
-        StartRotationInput(
-            rotation_id=uuid4(),
-            server_id=1,
-            started_at=now,
-            horizon_end_utc=_utc(6, 15),
-        )
-
-    # Seed block count defaults to 1 and enforces 1..36 range.
-    default_seed = SetSlotSeedInput(
-        rotation_id=uuid4(),
-        server_id=1,
-        slot_id=uuid4(),
-        user_id=9,
-        curr_time=now,
-    )
-    assert default_seed.block_count == 1
-    with pytest.raises(ValidationError):
-        SetSlotSeedInput(
-            rotation_id=uuid4(),
-            server_id=1,
-            slot_id=uuid4(),
-            user_id=9,
-            block_count=MAX_SHIFT_BLOCKS + 1,
-            curr_time=now,
-        )
-
-    team_id = uuid4()
-    slot_search = SearchSlotsInput(server_id=1, channel_id=2, team_id=team_id)
-    assert slot_search.team_id == team_id
-
-
-def test_block_and_opt_out_batch_validators():
-    now = _utc(6, 12)
-    slot_a, slot_b = uuid4(), uuid4()
+def test_status_horizon_and_block_write_validators():
     rot_id = uuid4()
-
-    # Batch block writes reject duplicate slot keys and intra-batch double-booking.
-    with pytest.raises(ValidationError, match="Duplicate block write for slot"):
-        UpsertBlocksInput(
-            rotation_id=rot_id,
-            server_id=1,
-            curr_time=now,
-            blocks=(
-                RotationBlockWrite(
-                    slot_id=slot_a,
-                    block_start_utc=_utc(7, 0),
-                    user_id=1,
-                    source=RotationBlockSource.AUTO,
-                    state=RotationBlockState.UNCONFIRMED,
-                ),
-                RotationBlockWrite(
-                    slot_id=slot_a,
-                    block_start_utc=_utc(7, 0),
-                    user_id=2,
-                    source=RotationBlockSource.AUTO,
-                    state=RotationBlockState.UNCONFIRMED,
-                ),
-            ),
-        )
-    with pytest.raises(ValidationError, match="Duplicate block write for user"):
-        UpsertBlocksInput(
-            rotation_id=rot_id,
-            server_id=1,
-            curr_time=now,
-            blocks=(
-                RotationBlockWrite(
-                    slot_id=slot_a,
-                    block_start_utc=_utc(7, 0),
-                    user_id=1,
-                    source=RotationBlockSource.AUTO,
-                    state=RotationBlockState.UNCONFIRMED,
-                ),
-                RotationBlockWrite(
-                    slot_id=slot_b,
-                    block_start_utc=_utc(7, 0),
-                    user_id=1,
-                    source=RotationBlockSource.AUTO,
-                    state=RotationBlockState.UNCONFIRMED,
-                ),
-            ),
-        )
-
-    # Batch opt-out writes reject duplicate keys; DeleteOptOutsInput coerces and dedupes reasons.
-    opt_write = RotationOptOutWrite(
-        rotation_id=rot_id,
-        user_id=5,
-        block_start_utc=_utc(7, 0),
-        reason=RotationOptOutReason.COVER_REQUESTED,
-    )
-    with pytest.raises(ValidationError, match="Duplicate opt-out write"):
-        RecordOptOutsInput(opt_outs=(opt_write, opt_write), curr_time=now)
-
-    delete_opts = DeleteOptOutsInput(
-        rotation_id=rot_id,
-        user_id=5,
-        block_starts_utc=(_utc(7, 0), _utc(7, 0)),
-        reasons=["cover_requested", RotationOptOutReason.COVER_REQUESTED],  # type: ignore[list-item]
-    )
-    assert delete_opts.block_starts_utc == (_utc(7, 0),)
-    assert delete_opts.reasons == (RotationOptOutReason.COVER_REQUESTED,)
-
-    bulk_del = DeleteBlocksFromInput(rotation_id=rot_id, server_id=1, from_utc=_utc(6, 0))
-    assert bulk_del.from_utc == _utc(6, 0)
-
-
-def test_checkin_fill_and_prune_validators():
+    slot_id = uuid4()
     now = _utc(6, 12)
 
-    # Terminal transitions reject active/pinged statuses.
-    with pytest.raises(ValidationError):
-        ResolveCheckinInput(checkin_id=uuid4(), status=RotationCheckinStatus.PINGED, resolved_at=now)
-    with pytest.raises(ValidationError):
-        CloseFillRequestInput(fill_request_id=uuid4(), status=RotationFillStatus.ACTIVE, curr_time=now)
-
-    # Check-in allows pre-start deadlines up to shift_start_utc inclusive.
-    valid_checkin = CreateCheckinInput(
-        rotation_id=uuid4(),
-        slot_id=uuid4(),
-        user_id=1,
-        shift_start_utc=_utc(7, 0),
-        shift_end_utc=_utc(8, 0),
-        pinged_at=_utc(6, 45),
-        deadline_at=_utc(6, 55),
+    stopped = SetRotationStatusInput(
+        rotation_id=rot_id,
+        server_id=1,
+        status=RotationStatus.STOPPED,
+        curr_time=now,
     )
-    assert valid_checkin.deadline_at == _utc(6, 55)
-    boundary_checkin = CreateCheckinInput(
-        rotation_id=uuid4(),
-        slot_id=uuid4(),
-        user_id=1,
-        shift_start_utc=_utc(7, 0),
-        shift_end_utc=_utc(8, 0),
-        pinged_at=_utc(6, 45),
-        deadline_at=_utc(7, 0),
-    )
-    assert boundary_checkin.deadline_at == boundary_checkin.shift_start_utc
+    assert stopped.horizon_end_utc is None
 
-    # Check-in validates deadline bounds and 18-hour shift cap.
+    running = SetRotationStatusInput(
+        rotation_id=rot_id,
+        server_id=1,
+        status=RotationStatus.RUNNING,
+        curr_time=now,
+        horizon_end_utc=_utc(8, 0),
+        started_at=now,
+    )
+    assert running.horizon_end_utc == _utc(8, 0)
+
+    with pytest.raises(ValidationError, match="horizon_end_utc must be None when status is stopped"):
+        SetRotationStatusInput(
+            rotation_id=rot_id,
+            server_id=1,
+            status=RotationStatus.STOPPED,
+            curr_time=now,
+            horizon_end_utc=_utc(8, 0),
+        )
+    with pytest.raises(ValidationError, match="horizon_end_utc is required when status is running"):
+        SetRotationStatusInput(
+            rotation_id=rot_id,
+            server_id=1,
+            status=RotationStatus.RUNNING,
+            curr_time=now,
+            started_at=now,
+        )
+    with pytest.raises(ValidationError, match="started_at is required when status is running"):
+        SetRotationStatusInput(
+            rotation_id=rot_id,
+            server_id=1,
+            status=RotationStatus.RUNNING,
+            curr_time=now,
+            horizon_end_utc=_utc(8, 0),
+        )
+    with pytest.raises(ValidationError, match="horizon_end_utc must be after started_at"):
+        SetRotationStatusInput(
+            rotation_id=rot_id,
+            server_id=1,
+            status=RotationStatus.RUNNING,
+            curr_time=now,
+            horizon_end_utc=_utc(6, 0),
+            started_at=now,
+        )
+
+    horizon = SetRotationHorizonInput(
+        rotation_id=rot_id,
+        server_id=1,
+        horizon_end_utc=_utc(8, 0),
+        curr_time=now,
+    )
+    assert horizon.horizon_end_utc == _utc(8, 0)
+    with pytest.raises(ValidationError, match="horizon_end_utc must be after curr_time"):
+        SetRotationHorizonInput(
+            rotation_id=rot_id,
+            server_id=1,
+            horizon_end_utc=_utc(6, 0),
+            curr_time=now,
+        )
+
+    # RotationBlockWrite is now a Pydantic DataInputModel enforcing source/state and 30m alignment.
+    valid_block = RotationBlockWrite(
+        slot_id=slot_id,
+        block_start_utc=_utc(6, 30),
+        user_id=5,
+        source=RotationBlockSource.CLAIM,
+        state=RotationBlockState.CONFIRMED,
+    )
+    with pytest.raises(ValidationError, match="cannot have state 'unconfirmed'"):
+        RotationBlockWrite(
+            slot_id=slot_id,
+            block_start_utc=_utc(6, 30),
+            user_id=5,
+            source=RotationBlockSource.SEED,
+            state=RotationBlockState.UNCONFIRMED,
+        )
+    with pytest.raises(ValidationError) as exc_info:
+        RotationBlockWrite(
+            slot_id=slot_id,
+            block_start_utc=_utc(6, 15),
+            user_id=5,
+            source=RotationBlockSource.AUTO,
+            state=RotationBlockState.UNCONFIRMED,
+        )
+    assert exc_info.value.errors()[0]["type"] == RotationFieldErrorType.BLOCK_NOT_ALIGNED.value
+
+    upsert = UpsertBlocksInput(rotation_id=rot_id, server_id=1, blocks=(valid_block,), curr_time=now)
+    assert len(upsert.blocks) == 1
+    with pytest.raises(ValidationError):
+        UpsertBlocksInput(rotation_id=rot_id, server_id=1, blocks=(), curr_time=now)
+
+    dup_user_block = RotationBlockWrite(
+        slot_id=uuid4(),
+        block_start_utc=_utc(6, 30),
+        user_id=5,
+        source=RotationBlockSource.AUTO,
+        state=RotationBlockState.UNCONFIRMED,
+    )
+    with pytest.raises(ValidationError, match="Duplicate block write for user"):
+        UpsertBlocksInput(rotation_id=rot_id, server_id=1, blocks=(valid_block, dup_user_block), curr_time=now)
+
+    dup_slot_block = RotationBlockWrite(
+        slot_id=slot_id,
+        block_start_utc=_utc(6, 30),
+        user_id=6,
+        source=RotationBlockSource.AUTO,
+        state=RotationBlockState.UNCONFIRMED,
+    )
+    with pytest.raises(ValidationError, match="Duplicate block write for slot"):
+        UpsertBlocksInput(rotation_id=rot_id, server_id=1, blocks=(valid_block, dup_slot_block), curr_time=now)
+
+
+def test_business_upper_bounds_deferred_to_services():
+    now = _utc(6, 12)
+    rot_id = uuid4()
+    slot_id = uuid4()
+
+    # Data layer enforces PostgreSQL SMALLINT bounds (1..MAX_SMALLINT) without the 36-block policy cap.
+    seed = SetSlotSeedInput(
+        rotation_id=rot_id,
+        server_id=1,
+        slot_id=slot_id,
+        user_id=5,
+        block_count=MAX_SMALLINT,
+        curr_time=now,
+    )
+    assert seed.block_count == MAX_SMALLINT
+    for bad_count in (0, -1, MAX_SMALLINT + 1, True):
+        with pytest.raises(ValidationError) as exc_info:
+            SetSlotSeedInput(
+                rotation_id=rot_id,
+                server_id=1,
+                slot_id=slot_id,
+                user_id=5,
+                block_count=bad_count,  # type: ignore[arg-type]
+                curr_time=now,
+            )
+        assert exc_info.value.errors()[0]["type"] == RotationFieldErrorType.SEED_BLOCK_COUNT_INVALID.value
+
+    # Data layer enforces shift_end_utc > shift_start_utc without the 18-hour policy cap.
+    long_checkin = CreateCheckinInput(
+        rotation_id=rot_id,
+        slot_id=slot_id,
+        user_id=5,
+        shift_start_utc=_utc(0, 0),
+        shift_end_utc=_utc(22, 0),
+        pinged_at=_utc(0, 0) - timedelta(minutes=15),
+        deadline_at=_utc(0, 0) - timedelta(minutes=5),
+    )
+    assert long_checkin.shift_end_utc == _utc(22, 0)
+    with pytest.raises(ValidationError, match="shift_end_utc must be after shift_start_utc"):
+        CreateCheckinInput(
+            rotation_id=rot_id,
+            slot_id=slot_id,
+            user_id=5,
+            shift_start_utc=_utc(6, 0),
+            shift_end_utc=_utc(6, 0),
+            pinged_at=_utc(5, 45),
+            deadline_at=_utc(5, 55),
+        )
     with pytest.raises(ValidationError, match="deadline_at cannot be earlier than pinged_at"):
         CreateCheckinInput(
-            rotation_id=uuid4(),
-            slot_id=uuid4(),
-            user_id=1,
-            shift_start_utc=_utc(7, 0),
+            rotation_id=rot_id,
+            slot_id=slot_id,
+            user_id=5,
+            shift_start_utc=_utc(6, 0),
             shift_end_utc=_utc(8, 0),
-            pinged_at=_utc(6, 45),
-            deadline_at=_utc(6, 44),
+            pinged_at=_utc(5, 50),
+            deadline_at=_utc(5, 45),
         )
     with pytest.raises(ValidationError, match="deadline_at cannot be after shift_start_utc"):
         CreateCheckinInput(
-            rotation_id=uuid4(),
-            slot_id=uuid4(),
-            user_id=1,
-            shift_start_utc=_utc(7, 0),
+            rotation_id=rot_id,
+            slot_id=slot_id,
+            user_id=5,
+            shift_start_utc=_utc(6, 0),
             shift_end_utc=_utc(8, 0),
-            pinged_at=_utc(6, 45),
-            deadline_at=_utc(7, 1),
-        )
-    with pytest.raises(ValidationError, match="18 hours"):
-        CreateCheckinInput(
-            rotation_id=uuid4(),
-            slot_id=uuid4(),
-            user_id=1,
-            shift_start_utc=_utc(0, 0),
-            shift_end_utc=_utc(18, 30),
-            pinged_at=_utc(0, 0),
-            deadline_at=_utc(0, 0),
+            pinged_at=_utc(5, 45),
+            deadline_at=_utc(6, 5),
         )
 
-    # Fill requests validate gap containment and reject holder_user_id on non-cover reasons,
-    # while allowing holder_user_id=None for pre-start imminent cover requests.
-    with pytest.raises(ValidationError):
-        CreateFillRequestInput(
-            rotation_id=uuid4(),
-            slot_id=uuid4(),
-            reason=RotationFillReason.COVER_REQUESTED,
-            gap_start_utc=_utc(7, 0),
-            gap_end_utc=_utc(8, 0),
-            current_target_block_utc=_utc(8, 0),
-            curr_time=now,
-        )
-    pre_start_cover_input = CreateFillRequestInput(
-        rotation_id=uuid4(),
-        slot_id=uuid4(),
-        holder_user_id=None,
-        reason=RotationFillReason.COVER_REQUESTED,
-        gap_start_utc=_utc(7, 0),
-        gap_end_utc=_utc(8, 0),
-        current_target_block_utc=_utc(7, 0),
-        curr_time=now,
-    )
-    assert pre_start_cover_input.holder_user_id is None
-    with pytest.raises(ValidationError, match="cover_requested"):
-        CreateFillRequestInput(
-            rotation_id=uuid4(),
-            slot_id=uuid4(),
-            holder_user_id=5,
-            reason=RotationFillReason.CHECKIN_DECLINED,
-            gap_start_utc=_utc(7, 0),
-            gap_end_utc=_utc(8, 0),
-            current_target_block_utc=_utc(7, 0),
-            curr_time=now,
-        )
 
-    noop_fill = UpdateFillRequestProgressInput(fill_request_id=uuid4(), curr_time=now)
-    assert noop_fill.has_changes is False
-    reset_fill = UpdateFillRequestProgressInput(fill_request_id=uuid4(), curr_time=now, pinged_user_ids=())
-    assert reset_fill.has_changes is True
-    assert reset_fill.pinged_user_ids == []
-
-    # Non-nullable progress fields reject None and use UNSET when omitted.
-    with pytest.raises(ValidationError):
-        UpdateFillRequestProgressInput(fill_request_id=uuid4(), curr_time=now, pinged_user_ids=None)  # type: ignore[arg-type]
-    with pytest.raises(ValidationError):
-        UpdateFillRequestProgressInput(fill_request_id=uuid4(), curr_time=now, current_target_block_utc=None)  # type: ignore[arg-type]
-    clear_next_ping = UpdateFillRequestProgressInput(fill_request_id=uuid4(), curr_time=now, next_ping_at=None)
-    assert clear_next_ping.has_changes is True
-    assert clear_next_ping.next_ping_at is None
-    update_target = UpdateFillRequestProgressInput(
-        fill_request_id=uuid4(),
-        curr_time=now,
-        current_target_block_utc=_utc(7, 30),
-    )
-    assert update_target.has_changes is True
-    assert update_target.current_target_block_utc == _utc(7, 30)
-
-    # StartRotationInput enforces initial_blocks fall within [floor_30m(started_at), horizon_end_utc).
+def test_snapshot_fill_and_prune_validators():
+    now = _utc(6, 12)
+    rot_id = uuid4()
     slot_id = uuid4()
-    valid_start_block = RotationBlockWrite(
-        slot_id=slot_id,
-        block_start_utc=_utc(6, 0),
-        user_id=5,
-        source=RotationBlockSource.SEED,
-        state=RotationBlockState.CONFIRMED,
-    )
-    start_with_seed = StartRotationInput(
-        rotation_id=uuid4(),
-        server_id=1,
-        started_at=_utc(6, 12),
-        horizon_end_utc=_utc(8, 0),
-        initial_blocks=(valid_start_block,),
-    )
-    assert len(start_with_seed.initial_blocks) == 1
-    with pytest.raises(ValidationError, match="initial_blocks must fall within"):
-        StartRotationInput(
-            rotation_id=uuid4(),
-            server_id=1,
-            started_at=_utc(6, 12),
-            horizon_end_utc=_utc(8, 0),
-            initial_blocks=(
-                RotationBlockWrite(
-                    slot_id=slot_id,
-                    block_start_utc=_utc(5, 30),
-                    user_id=5,
-                    source=RotationBlockSource.SEED,
-                    state=RotationBlockState.CONFIRMED,
-                ),
-            ),
-        )
-    with pytest.raises(ValidationError, match="initial_blocks must fall within"):
-        StartRotationInput(
-            rotation_id=uuid4(),
-            server_id=1,
-            started_at=_utc(6, 12),
-            horizon_end_utc=_utc(8, 0),
-            initial_blocks=(
-                RotationBlockWrite(
-                    slot_id=slot_id,
-                    block_start_utc=_utc(8, 0),
-                    user_id=5,
-                    source=RotationBlockSource.SEED,
-                    state=RotationBlockState.CONFIRMED,
-                ),
-            ),
-        )
 
-    # GetSchedulingSnapshotInput validates both block and history windows.
     snap = GetSchedulingSnapshotInput(
-        rotation_id=uuid4(),
+        rotation_id=rot_id,
         server_id=1,
         window_start_utc=_utc(6, 0),
         window_end_utc=_utc(8, 0),
@@ -422,7 +329,7 @@ def test_checkin_fill_and_prune_validators():
     )
     assert snap.as_of_utc == now
     snap_equal_start = GetSchedulingSnapshotInput(
-        rotation_id=uuid4(),
+        rotation_id=rot_id,
         server_id=1,
         window_start_utc=_utc(6, 0),
         window_end_utc=_utc(8, 0),
@@ -432,7 +339,7 @@ def test_checkin_fill_and_prune_validators():
     assert snap_equal_start.history_start_utc == snap_equal_start.window_start_utc
     with pytest.raises(ValidationError, match="window_end_utc must be after window_start_utc"):
         GetSchedulingSnapshotInput(
-            rotation_id=uuid4(),
+            rotation_id=rot_id,
             server_id=1,
             window_start_utc=_utc(8, 0),
             window_end_utc=_utc(8, 0),
@@ -441,7 +348,7 @@ def test_checkin_fill_and_prune_validators():
         )
     with pytest.raises(ValidationError, match="as_of_utc cannot be earlier than history_start_utc"):
         GetSchedulingSnapshotInput(
-            rotation_id=uuid4(),
+            rotation_id=rot_id,
             server_id=1,
             window_start_utc=_utc(6, 0),
             window_end_utc=_utc(8, 0),
@@ -450,12 +357,45 @@ def test_checkin_fill_and_prune_validators():
         )
     with pytest.raises(ValidationError, match="history_start_utc must be on or before window_start_utc"):
         GetSchedulingSnapshotInput(
-            rotation_id=uuid4(),
+            rotation_id=rot_id,
             server_id=1,
             window_start_utc=_utc(6, 0),
             window_end_utc=_utc(8, 0),
             history_start_utc=_utc(7, 0),
             as_of_utc=_utc(7, 30),
+        )
+
+    fill = CreateFillRequestInput(
+        rotation_id=rot_id,
+        slot_id=slot_id,
+        reason=RotationFillReason.COVER_REQUESTED,
+        gap_start_utc=_utc(6, 0),
+        gap_end_utc=_utc(8, 0),
+        current_target_block_utc=_utc(6, 30),
+        curr_time=now,
+        holder_user_id=5,
+    )
+    assert fill.holder_user_id == 5
+    with pytest.raises(ValidationError, match="holder_user_id can only be set"):
+        CreateFillRequestInput(
+            rotation_id=rot_id,
+            slot_id=slot_id,
+            reason=RotationFillReason.SLOT_UNASSIGNED,
+            gap_start_utc=_utc(6, 0),
+            gap_end_utc=_utc(8, 0),
+            current_target_block_utc=_utc(6, 0),
+            curr_time=now,
+            holder_user_id=5,
+        )
+    with pytest.raises(ValidationError, match="current_target_block_utc must fall within"):
+        CreateFillRequestInput(
+            rotation_id=rot_id,
+            slot_id=slot_id,
+            reason=RotationFillReason.SLOT_UNASSIGNED,
+            gap_start_utc=_utc(6, 0),
+            gap_end_utc=_utc(8, 0),
+            current_target_block_utc=_utc(8, 0),
+            curr_time=now,
         )
 
     prune = PruneHistoryInput(
@@ -478,13 +418,17 @@ def test_checkin_fill_and_prune_validators():
         )
 
 
-def test_unset_partial_updates_emit_single_clean_error():
+def test_unset_partial_updates_and_field_errors():
     now = _utc(6, 12)
     rot_id = uuid4()
     fill_id = uuid4()
+    team_id = uuid4()
+
+    empty_update = UpdateRotationInput(rotation_id=rot_id, server_id=1, curr_time=now)
+    assert empty_update.has_changes is False
+    assert empty_update.alias is UNSET
 
     for field_name, bad_value, expected_type in (
-        ("alias", "cover", RotationFieldErrorType.ALIAS_RESERVED.value),
         ("alias", "BAD!", RotationFieldErrorType.ALIAS_INVALID_FORMAT.value),
         ("alias", "   ", RotationFieldErrorType.ALIAS_MISSING.value),
         ("name", "  ", RotationFieldErrorType.NAME_MISSING.value),
@@ -497,10 +441,17 @@ def test_unset_partial_updates_emit_single_clean_error():
         with pytest.raises(ValidationError) as exc_info:
             UpdateRotationInput(rotation_id=rot_id, server_id=1, curr_time=now, **{field_name: bad_value})  # type: ignore[arg-type]
         errors = exc_info.value.errors()
-        assert len(errors) == 1, f"Expected 1 error for {field_name}={bad_value!r}, got {errors}"
+        assert len(errors) == 1
         assert errors[0]["loc"] == (field_name,)
         assert errors[0]["type"] == expected_type
 
+    clear_next_ping = UpdateFillRequestProgressInput(fill_request_id=fill_id, curr_time=now, next_ping_at=None)
+    assert clear_next_ping.has_changes is True
+    rollover_reset = UpdateFillRequestProgressInput(fill_request_id=fill_id, curr_time=now, pinged_user_ids=())
+    assert rollover_reset.has_changes is True
+    assert rollover_reset.pinged_user_ids == []
+    deduped_pings = UpdateFillRequestProgressInput(fill_request_id=fill_id, curr_time=now, pinged_user_ids=[1, 1, 2])
+    assert deduped_pings.pinged_user_ids == [1, 2]
     for field_name, bad_value, expected_type in (
         ("pinged_user_ids", None, "value_error"),
         ("current_target_block_utc", None, "value_error"),
@@ -511,26 +462,15 @@ def test_unset_partial_updates_emit_single_clean_error():
         with pytest.raises(ValidationError) as exc_info:
             UpdateFillRequestProgressInput(fill_request_id=fill_id, curr_time=now, **{field_name: bad_value})  # type: ignore[arg-type]
         errors = exc_info.value.errors()
-        assert len(errors) == 1, f"Expected 1 error for {field_name}={bad_value!r}, got {errors}"
+        assert len(errors) == 1
         assert errors[0]["loc"] == (field_name,)
         assert errors[0]["type"] == expected_type
-
-
-def test_field_error_codes_and_alias_prefix():
-    now = _utc(6, 12)
-    rot_id = uuid4()
-    team_id = uuid4()
-    slot_id = uuid4()
 
     assert ListRotationsInput(server_id=1, alias_prefix="   ").alias_prefix == ""
     assert ListRotationsInput(server_id=1, alias_prefix="bad!prefix").alias_prefix is None
     assert ListRotationsInput(server_id=1, alias_prefix="  Map_1 ").alias_prefix == "map_1"
 
     for factory, expected_type in (
-        (
-            lambda: CreateRotationInput(server_id=1, channel_id=2, name="  ", alias="ok", created_by=3, curr_time=now),
-            RotationFieldErrorType.NAME_MISSING,
-        ),
         (
             lambda: CreateTeamInput(rotation_id=rot_id, server_id=1, name="  ", curr_time=now),
             RotationFieldErrorType.TEAM_NAME_MISSING,
@@ -559,17 +499,6 @@ def test_field_error_codes_and_alias_prefix():
             RotationFieldErrorType.SLOT_NAME_TOO_LONG,
         ),
         (
-            lambda: SetSlotSeedInput(
-                rotation_id=rot_id,
-                server_id=1,
-                slot_id=slot_id,
-                user_id=5,
-                block_count=0,
-                curr_time=now,
-            ),
-            RotationFieldErrorType.SEED_BLOCK_COUNT_INVALID,
-        ),
-        (
             lambda: DeleteBlocksFromInput(rotation_id=rot_id, server_id=1, from_utc=_utc(6, 15)),
             RotationFieldErrorType.BLOCK_NOT_ALIGNED,
         ),
@@ -579,113 +508,104 @@ def test_field_error_codes_and_alias_prefix():
         assert exc_info.value.errors()[0]["type"] == expected_type.value
 
 
-def test_upsert_blocks_horizon_delete_opt_outs_and_remaining_inputs():
+def test_remaining_input_models_and_autocomplete_limits():
     now = _utc(6, 12)
     rot_id = uuid4()
     team_id = uuid4()
     slot_id = uuid4()
     session_id = uuid4()
 
-    block_at_7 = RotationBlockWrite(
-        slot_id=slot_id,
-        block_start_utc=_utc(7, 0),
+    assert SearchTeamsInput(server_id=1, channel_id=2).limit == MAX_AUTOCOMPLETE_LIMIT
+    assert SearchSlotsInput(server_id=1, channel_id=2).limit == MAX_AUTOCOMPLETE_LIMIT
+    with pytest.raises(ValidationError):
+        SearchTeamsInput(server_id=1, channel_id=2, limit=MAX_AUTOCOMPLETE_LIMIT + 1)
+    with pytest.raises(ValidationError):
+        SearchSlotsInput(server_id=1, channel_id=2, limit=MAX_AUTOCOMPLETE_LIMIT + 1)
+
+    opt_out = RotationOptOutWrite(
+        rotation_id=rot_id,
         user_id=5,
-        source=RotationBlockSource.AUTO,
-        state=RotationBlockState.UNCONFIRMED,
+        block_start_utc=_utc(7, 0),
+        reason=RotationOptOutReason.COVER_REQUESTED,
     )
-    # Horizon-only advance is permitted, while completely empty upsert is rejected.
-    horizon_only = UpsertBlocksInput(
+    assert len(RecordOptOutsInput(opt_outs=(opt_out,), curr_time=now).opt_outs) == 1
+    with pytest.raises(ValidationError, match="Duplicate opt-out write"):
+        RecordOptOutsInput(opt_outs=(opt_out, opt_out), curr_time=now)
+
+    del_opt_outs = DeleteOptOutsInput(
+        rotation_id=rot_id,
+        user_id=5,
+        block_starts_utc=(_utc(7, 0), _utc(7, 0)),
+        reasons=(RotationOptOutReason.COVER_REQUESTED, RotationOptOutReason.COVER_REQUESTED),
+    )
+    assert del_opt_outs.block_starts_utc == (_utc(7, 0),)
+    assert del_opt_outs.reasons == (RotationOptOutReason.COVER_REQUESTED,)
+
+    assert DeleteUserBlocksFromInput(
         rotation_id=rot_id,
         server_id=1,
-        blocks=(),
-        curr_time=now,
-        horizon_end_utc=_utc(8, 0),
-    )
-    assert horizon_only.horizon_end_utc == _utc(8, 0)
-    with pytest.raises(ValidationError, match="blocks must be non-empty"):
-        UpsertBlocksInput(rotation_id=rot_id, server_id=1, blocks=(), curr_time=now, horizon_end_utc=None)
-    with pytest.raises(ValidationError, match="horizon_end_utc must be after curr_time"):
-        UpsertBlocksInput(
-            rotation_id=rot_id,
-            server_id=1,
-            blocks=(),
-            curr_time=now,
-            horizon_end_utc=_utc(6, 0),
-        )
-    with pytest.raises(ValidationError, match="blocks must start before horizon_end_utc"):
-        UpsertBlocksInput(
-            rotation_id=rot_id,
-            server_id=1,
-            blocks=(block_at_7,),
-            curr_time=now,
-            horizon_end_utc=_utc(7, 0),
-        )
-
-    # DeleteOptOutsInput rejects empty reason sequences and accepts None for unfiltered deletes.
-    assert (
-        DeleteOptOutsInput(
-            rotation_id=rot_id,
-            user_id=5,
-            block_starts_utc=(_utc(7, 0),),
-            reasons=None,
-        ).reasons
-        is None
-    )
-    with pytest.raises(ValidationError):
-        DeleteOptOutsInput(rotation_id=rot_id, user_id=5, block_starts_utc=(_utc(7, 0),), reasons=())
-    with pytest.raises(ValidationError):
-        DeleteOptOutsInput(rotation_id=rot_id, user_id=5, block_starts_utc=(_utc(7, 0),), reasons=[])  # type: ignore[arg-type]
-
-    # Remaining input models.
-    assert StopRotationInput(rotation_id=rot_id, server_id=1, curr_time=now).allow_already_stopped is False
-    assert RosterUsersInput(rotation_id=rot_id, server_id=1, user_ids=[1, "1", 2], curr_time=now).user_ids == [1, 2]  # type: ignore[list-item]
-    assert RemoveMemberInput(rotation_id=rot_id, server_id=1, user_id=5, curr_time=now).user_id == 5
-    assert (
-        RenameTeamInput(rotation_id=rot_id, server_id=1, team_id=team_id, name="  Ch 20 ", curr_time=now).name
-        == "Ch 20"
-    )
-    assert RenameSlotInput(rotation_id=rot_id, server_id=1, slot_id=slot_id, name=" Mid ", curr_time=now).name == "Mid"
-    assert SetSlotPrioritiesInput(
-        rotation_id=rot_id,
-        server_id=1,
-        slot_id=slot_id,
-        user_ids=[2, 2, 3],
-        curr_time=now,
-    ).user_ids == [2, 3]
-    assert SearchTeamsInput(server_id=1, channel_id=2, query="ch").query == "ch"
-    with pytest.raises(ValidationError):
-        SearchTeamsInput(server_id=1, channel_id=2, limit=0)
-
-    blocks_query = GetBlocksInput(
-        rotation_id=rot_id,
-        server_id=1,
-        start_utc=_utc(6, 0),
-        end_utc=_utc(7, 0),
-    )
-    assert blocks_query.end_utc == _utc(7, 0)
-    with pytest.raises(ValidationError, match="end_utc must be after start_utc"):
-        GetBlocksInput(rotation_id=rot_id, server_id=1, start_utc=_utc(7, 0), end_utc=_utc(7, 0))
-
+        user_id=5,
+        from_utc=_utc(6, 0),
+    ).from_utc == _utc(6, 0)
     assert DeleteBlocksInput(
         rotation_id=rot_id,
         server_id=1,
         slot_id=slot_id,
-        block_starts_utc=(_utc(7, 0), _utc(7, 0)),
-    ).block_starts_utc == (_utc(7, 0),)
-    with pytest.raises(ValidationError):
-        DeleteBlocksInput(rotation_id=rot_id, server_id=1, slot_id=slot_id, block_starts_utc=())
-
+        block_starts_utc=(_utc(6, 0), _utc(6, 0)),
+    ).block_starts_utc == (_utc(6, 0),)
     assert (
         UpdateBlocksStateInput(
             rotation_id=rot_id,
             server_id=1,
             slot_id=slot_id,
-            block_starts_utc=(_utc(7, 0),),
-            new_state="confirmed",  # type: ignore[arg-type]
+            block_starts_utc=(_utc(6, 0),),
+            new_state=RotationBlockState.CONFIRMED,
             curr_time=now,
         ).new_state
         is RotationBlockState.CONFIRMED
     )
+
+    assert GetBlocksInput(rotation_id=rot_id, server_id=1, start_utc=_utc(6, 0), end_utc=_utc(8, 0)).slot_id is None
+    with pytest.raises(ValidationError, match="end_utc must be after start_utc"):
+        GetBlocksInput(rotation_id=rot_id, server_id=1, start_utc=_utc(8, 0), end_utc=_utc(8, 0))
+
+    assert ListRotationMembersInput(rotation_id=rot_id, server_id=1).page == 0
+    assert RosterUsersInput(rotation_id=rot_id, server_id=1, user_ids=[1, 1, 2], curr_time=now).user_ids == [1, 2]
+    assert RenameTeamInput(rotation_id=rot_id, server_id=1, team_id=team_id, name="ch2", curr_time=now).name == "ch2"
+    assert RenameSlotInput(rotation_id=rot_id, server_id=1, slot_id=slot_id, name="Mid", curr_time=now).name == "Mid"
+    assert (
+        SetSlotPrioritiesInput(
+            rotation_id=rot_id,
+            server_id=1,
+            slot_id=slot_id,
+            user_ids=[],
+            curr_time=now,
+        ).user_ids
+        == []
+    )
+
+    assert (
+        ResolveCheckinInput(
+            checkin_id=uuid4(),
+            status=RotationCheckinStatus.CONFIRMED,
+            resolved_at=now,
+        ).status
+        is RotationCheckinStatus.CONFIRMED
+    )
+    with pytest.raises(ValidationError, match="terminal check-in state"):
+        ResolveCheckinInput(checkin_id=uuid4(), status=RotationCheckinStatus.PINGED, resolved_at=now)
+
+    assert (
+        CloseFillRequestInput(
+            fill_request_id=uuid4(),
+            status=RotationFillStatus.FILLED,
+            curr_time=now,
+        ).status
+        is RotationFillStatus.FILLED
+    )
+    with pytest.raises(ValidationError, match="terminal fill status"):
+        CloseFillRequestInput(fill_request_id=uuid4(), status=RotationFillStatus.ACTIVE, curr_time=now)
+
     assert (
         StartPlaytimeSessionInput(
             rotation_id=rot_id,
@@ -700,16 +620,26 @@ def test_upsert_blocks_horizon_delete_opt_outs_and_remaining_inputs():
         ClosePlaytimeSessionInput(
             session_id=session_id,
             ended_at=now,
-            end_reason="dropped",  # type: ignore[arg-type]
+            end_reason=RotationPlaytimeEndReason.DROPPED,
         ).end_reason
         is RotationPlaytimeEndReason.DROPPED
     )
-    rolling = GetRollingPlaytimeInput(
-        rotation_id=rot_id,
-        window_start_utc=_utc(0, 0),
-        as_of_utc=now,
-        user_ids=[5, 5],
+    assert (
+        GetRollingPlaytimeInput(
+            rotation_id=rot_id,
+            window_start_utc=_utc(0, 0),
+            as_of_utc=now,
+        ).user_ids
+        is None
     )
-    assert rolling.user_ids == [5]
-    with pytest.raises(ValidationError, match="as_of_utc cannot be earlier than window_start_utc"):
-        GetRollingPlaytimeInput(rotation_id=rot_id, window_start_utc=_utc(8, 0), as_of_utc=now)
+    with pytest.raises(ValidationError, match="as_of_utc cannot be earlier"):
+        GetRollingPlaytimeInput(rotation_id=rot_id, window_start_utc=_utc(7, 0), as_of_utc=now)
+    with pytest.raises(ValidationError):
+        CreateRotationInput(
+            server_id=MAX_BIGINT + 1,
+            channel_id=1,
+            name="Too Big",
+            alias="big",
+            created_by=1,
+            curr_time=now,
+        )

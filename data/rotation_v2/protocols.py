@@ -1,7 +1,7 @@
-"""Repository, Unit-of-Work, and cache protocols for the rotation v2 data layer.
+"""Thin repository, Unit-of-Work, and channel-cache protocols for rotation v2.
 
-All protocol methods return pure frozen DTOs rather than SQLAlchemy ORM models so
-services and tests never depend on attached database sessions or `lazy="raise"` state.
+Repositories expose composable persistence operations returning frozen DTOs;
+domain policies, capacity limits, and post-commit effects live in `services/rotation_v2/`.
 """
 
 from datetime import datetime
@@ -10,11 +10,9 @@ from typing import Protocol, Self, runtime_checkable
 from uuid import UUID
 
 from data.rotation_v2.constants import RotationPlaytimeEndReason, RotationStatus
-from data.rotation_v2.events import RotationDomainEvent
 from data.rotation_v2.types import (
     CachedRotationChannelBinding,
     NextWakeDescriptor,
-    RemoveMemberResult,
     RosterBatchResult,
     RotationBlockRecord,
     RotationCheckinRecord,
@@ -35,7 +33,6 @@ from data.rotation_v2.types import (
     RotationTeamAutocompleteEntry,
     RotationTeamRecord,
     RunningRotationRef,
-    StickyChannelState,
     UserRotationMembershipRef,
 )
 from data.rotation_v2.validators import (
@@ -49,6 +46,7 @@ from data.rotation_v2.validators import (
     DeleteBlocksFromInput,
     DeleteBlocksInput,
     DeleteOptOutsInput,
+    DeleteUserBlocksFromInput,
     GetBlocksInput,
     GetRollingPlaytimeInput,
     GetRotationInput,
@@ -57,18 +55,17 @@ from data.rotation_v2.validators import (
     ListRotationsInput,
     PruneHistoryInput,
     RecordOptOutsInput,
-    RemoveMemberInput,
     RenameSlotInput,
     RenameTeamInput,
     ResolveCheckinInput,
     RosterUsersInput,
     SearchSlotsInput,
     SearchTeamsInput,
+    SetRotationHorizonInput,
+    SetRotationStatusInput,
     SetSlotPrioritiesInput,
     SetSlotSeedInput,
     StartPlaytimeSessionInput,
-    StartRotationInput,
-    StopRotationInput,
     UpdateBlocksStateInput,
     UpdateFillRequestProgressInput,
     UpdateRotationInput,
@@ -78,9 +75,13 @@ from data.rotation_v2.validators import (
 
 @runtime_checkable
 class RotationRepository(Protocol):
-    """CRUD and lifecycle persistence for standalone rotation records."""
+    """Thin CRUD, locking, and lifecycle-column persistence for rotation records."""
 
     async def get(self, payload: GetRotationInput) -> RotationRecord | None: ...
+
+    async def lock_for_update(self, *, server_id: int, rotation_id: UUID) -> RotationRecord | None:
+        """Acquires a row-level lock (`SELECT ... FOR UPDATE`) on the rotation within the active transaction."""
+        ...
 
     async def get_summary(
         self,
@@ -95,7 +96,15 @@ class RotationRepository(Protocol):
 
     async def list_running(self, *, server_id: int | None = None) -> tuple[RunningRotationRef, ...]: ...
 
-    async def create(self, payload: CreateRotationInput) -> tuple[RotationRecord, RotationTeamRecord]: ...
+    async def list_channel_bindings(
+        self,
+        *,
+        server_id: int | None = None,
+    ) -> tuple[CachedRotationChannelBinding, ...]:
+        """Returns both running and stopped channel bindings for startup warmup or per-server cache reloads."""
+        ...
+
+    async def create(self, payload: CreateRotationInput) -> RotationRecord: ...
 
     async def update(self, payload: UpdateRotationInput) -> RotationRecord: ...
 
@@ -108,11 +117,11 @@ class RotationRepository(Protocol):
         """
         ...
 
-    async def start(self, payload: StartRotationInput) -> tuple[RotationRecord, tuple[UUID, ...]]:
-        """Transitions a rotation to running and returns `(rotation, cleared_seed_slot_ids)`."""
+    async def set_status(self, payload: SetRotationStatusInput) -> RotationRecord:
+        """Persists `status`, `horizon_end_utc`, and `started_at` verbatim (passing `started_at=None` clears it)."""
         ...
 
-    async def stop(self, payload: StopRotationInput) -> RotationRecord: ...
+    async def set_horizon_end_utc(self, payload: SetRotationHorizonInput) -> RotationRecord: ...
 
     async def set_sticky_message_id(
         self,
@@ -128,11 +137,15 @@ class RotationRepository(Protocol):
 class RotationRosterRepository(Protocol):
     """Persistence for rotation leaders and playing roster members."""
 
+    async def count_leaders(self, *, rotation_id: UUID) -> int: ...
+
     async def list_leaders(self, *, rotation_id: UUID) -> tuple[RotationLeaderRecord, ...]: ...
 
     async def add_leaders(self, payload: RosterUsersInput) -> RosterBatchResult: ...
 
     async def remove_leaders(self, payload: RosterUsersInput) -> RosterBatchResult: ...
+
+    async def count_members(self, *, rotation_id: UUID) -> int: ...
 
     async def list_members_page(self, payload: ListRotationMembersInput) -> RotationMembersPage: ...
 
@@ -140,7 +153,9 @@ class RotationRosterRepository(Protocol):
 
     async def add_members(self, payload: RosterUsersInput) -> RosterBatchResult: ...
 
-    async def remove_member(self, payload: RemoveMemberInput) -> RemoveMemberResult: ...
+    async def remove_member(self, *, server_id: int, rotation_id: UUID, user_id: int) -> bool:
+        """Deletes one roster member row (FK cascades slot priorities) and returns True if deleted."""
+        ...
 
     async def list_user_memberships(
         self,
@@ -154,6 +169,10 @@ class RotationRosterRepository(Protocol):
 @runtime_checkable
 class RotationStructureRepository(Protocol):
     """Persistence for teams, map slots, priority lists, and pre-start seeds."""
+
+    async def count_teams(self, *, rotation_id: UUID) -> int: ...
+
+    async def count_slots(self, *, rotation_id: UUID, team_id: UUID | None = None) -> int: ...
 
     async def list_teams(self, *, server_id: int, rotation_id: UUID) -> tuple[RotationTeamRecord, ...]: ...
 
@@ -208,6 +227,23 @@ class RotationStructureRepository(Protocol):
         curr_time: datetime,
     ) -> bool: ...
 
+    async def clear_all_seeds(
+        self,
+        *,
+        server_id: int,
+        rotation_id: UUID,
+        curr_time: datetime,
+    ) -> tuple[UUID, ...]: ...
+
+    async def clear_user_seeds(
+        self,
+        *,
+        server_id: int,
+        rotation_id: UUID,
+        user_id: int,
+        curr_time: datetime,
+    ) -> tuple[UUID, ...]: ...
+
 
 @runtime_checkable
 class RotationScheduleRepository(Protocol):
@@ -235,6 +271,8 @@ class RotationScheduleRepository(Protocol):
     async def delete_blocks_from(self, payload: DeleteBlocksFromInput) -> int:
         """Deletes all blocks at or after `from_utc` (pass `floor_30m(ts=curr_time)` on stop) and returns row count."""
         ...
+
+    async def delete_user_blocks_from(self, payload: DeleteUserBlocksFromInput) -> tuple[RotationBlockRecord, ...]: ...
 
     async def update_blocks_state(self, payload: UpdateBlocksStateInput) -> tuple[RotationBlockRecord, ...]: ...
 
@@ -362,7 +400,7 @@ class RotationSchedulerWakeRepository(Protocol):
 
 @runtime_checkable
 class RotationUnitOfWork(Protocol):
-    """Async transactional boundary grouping all rotation v2 repositories and events."""
+    """Async transactional boundary grouping all rotation v2 repositories."""
 
     async def __aenter__(self) -> Self: ...
 
@@ -376,10 +414,6 @@ class RotationUnitOfWork(Protocol):
     async def commit(self) -> None: ...
 
     async def rollback(self) -> None: ...
-
-    def record_event(self, event: RotationDomainEvent) -> None: ...
-
-    def drain_events(self) -> tuple[RotationDomainEvent, ...]: ...
 
     @property
     def rotations(self) -> RotationRepository: ...
@@ -408,13 +442,15 @@ class RotationUnitOfWork(Protocol):
 
 @runtime_checkable
 class RotationChannelCacheProtocol(Protocol):
-    """In-memory cache interface for channel bindings and sticky claim board state."""
+    """In-memory cache interface strictly for DB-backed channel-to-rotation bindings."""
 
     def lookup_binding(self, *, server_id: int, channel_id: int) -> tuple[bool, CachedRotationChannelBinding | None]:
         """Returns `(True, binding_or_none)` when cached, or `(False, None)` on miss."""
         ...
 
-    def put_binding(self, binding: CachedRotationChannelBinding) -> bool: ...
+    def put_binding(self, binding: CachedRotationChannelBinding) -> bool:
+        """Stores `binding` and evicts any prior channel entry for the same `rotation_id` on channel moves."""
+        ...
 
     def put_server_bindings(
         self,
@@ -439,20 +475,11 @@ class RotationChannelCacheProtocol(Protocol):
         server_id: int,
         rotation_id: UUID | None = None,
         channel_id: int | None = None,
-    ) -> bool: ...
+    ) -> bool:
+        """Removes cached bindings matching `rotation_id` or `channel_id`.
+
+        Implementations must raise `ValueError` when both `rotation_id` and `channel_id` are `None`.
+        """
+        ...
 
     def invalidate_server(self, *, server_id: int) -> bool: ...
-
-    def peek_sticky(self, *, channel_id: int) -> StickyChannelState | None: ...
-
-    def put_sticky(self, state: StickyChannelState) -> bool: ...
-
-    def record_message_seen(self, *, channel_id: int, message_id: int) -> StickyChannelState | None: ...
-
-    def delete_sticky(
-        self,
-        *,
-        channel_id: int | None = None,
-        rotation_id: UUID | None = None,
-        server_id: int | None = None,
-    ) -> bool: ...
