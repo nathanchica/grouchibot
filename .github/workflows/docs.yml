@@ -1,28 +1,70 @@
 name: Publish Public Docs
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "docs/**"
-      - "command_docs/**"
-      - "cogs/**"
-      - "scripts/build_public_docs.py"
-      - ".github/workflows/docs.yml"
+  issue_comment:
+    types: [created]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: docs-pages-deploy
-  cancel-in-progress: false
-
 jobs:
+  gate:
+    name: Validate Docs Publish Trigger
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.comment.user.type != 'Bot' && contains(github.event.comment.body, '!publish-docs')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    outputs:
+      should_run: ${{ steps.eval_dispatch.outputs.should_run || steps.eval_comment.outputs.should_run }}
+      pr_number: ${{ steps.eval_dispatch.outputs.pr_number || steps.eval_comment.outputs.pr_number }}
+      comment_id: ${{ steps.eval_dispatch.outputs.comment_id || steps.eval_comment.outputs.comment_id }}
+
+    steps:
+      - name: Approve manual workflow_dispatch trigger
+        id: eval_dispatch
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          {
+            echo "should_run=true"
+            echo "pr_number="
+            echo "comment_id="
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        if: github.event_name == 'issue_comment'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate PR comment command
+        id: eval_comment
+        if: github.event_name == 'issue_comment'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
+          COMMENT_AUTHOR_TYPE: ${{ github.event.comment.user.type }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          TARGET_BRANCH: main
+        run: python3 scripts/pr_command_gate.py gate --command publish-docs
+
   publish-docs:
     name: Build & Deploy Public Docs (Cloudflare Pages)
+    needs: gate
+    if: ${{ needs.gate.outputs.should_run == 'true' }}
+    concurrency:
+      group: docs-pages-deploy
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      configured: ${{ steps.config.outputs.configured }}
+      base_url: ${{ steps.config.outputs.base_url }}
 
     steps:
       - name: Check Cloudflare Pages configuration
@@ -148,3 +190,29 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: "3"
           command: pages deploy site --project-name=${{ steps.config.outputs.project }} --branch=${{ steps.pages_branch.outputs.branch }}
+
+  notify-pr:
+    name: Comment Docs Publish Result on PR
+    needs: [gate, publish-docs]
+    if: ${{ !cancelled() && needs.gate.outputs.should_run == 'true' && github.event_name == 'issue_comment' && (needs.publish-docs.result == 'success' || needs.publish-docs.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Post docs publish status comment on PR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ needs.gate.outputs.pr_number || '' }}
+          COMMENT_ID: ${{ needs.gate.outputs.comment_id || '' }}
+          DOCS_RESULT: ${{ needs.publish-docs.result }}
+          DOCS_CONFIGURED: ${{ needs.publish-docs.outputs.configured || 'false' }}
+          DOCS_BASE_URL: ${{ needs.publish-docs.outputs.base_url || '' }}
+        run: python3 scripts/pr_command_gate.py notify-docs

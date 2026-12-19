@@ -1,8 +1,8 @@
 name: Deploy
 
 on:
-  push:
-    branches: [main]
+  issue_comment:
+    types: [created]
   workflow_dispatch:
     inputs:
       sync_commands:
@@ -18,18 +18,67 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: production-deploy
-  cancel-in-progress: false
-
 jobs:
+  gate:
+    name: Validate Deploy Trigger
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.comment.user.type != 'Bot' && contains(github.event.comment.body, '!deploy')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    outputs:
+      should_run: ${{ steps.eval_dispatch.outputs.should_run || steps.eval_comment.outputs.should_run }}
+      sync_commands: ${{ steps.eval_dispatch.outputs.sync_commands || steps.eval_comment.outputs.sync_commands }}
+      pr_number: ${{ steps.eval_dispatch.outputs.pr_number || steps.eval_comment.outputs.pr_number }}
+      comment_id: ${{ steps.eval_dispatch.outputs.comment_id || steps.eval_comment.outputs.comment_id }}
+
+    steps:
+      - name: Approve manual workflow_dispatch trigger
+        id: eval_dispatch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SYNC_COMMANDS: ${{ inputs.sync_commands || 'none' }}
+        run: |
+          {
+            echo "should_run=true"
+            echo "sync_commands=${SYNC_COMMANDS}"
+            echo "pr_number="
+            echo "comment_id="
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        if: github.event_name == 'issue_comment'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate PR comment command
+        id: eval_comment
+        if: github.event_name == 'issue_comment'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
+          COMMENT_AUTHOR_TYPE: ${{ github.event.comment.user.type }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          TARGET_BRANCH: main
+        run: python3 scripts/pr_command_gate.py gate --command deploy
+
   ci:
+    needs: gate
+    if: ${{ needs.gate.outputs.should_run == 'true' }}
     uses: ./.github/workflows/ci.yml
 
   deploy:
     name: Deploy to GCP VM
-    needs: ci
-    if: success() && github.ref == 'refs/heads/main'
+    needs: [gate, ci]
+    if: ${{ needs.gate.outputs.should_run == 'true' && needs.ci.result == 'success' && github.ref == 'refs/heads/main' }}
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: production
@@ -64,7 +113,7 @@ jobs:
           VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
           VM_SSH_KNOWN_HOSTS: ${{ secrets.VM_SSH_KNOWN_HOSTS }}
           VM_APP_DIR: ${{ vars.VM_APP_DIR }}
-          SYNC_COMMANDS: ${{ inputs.sync_commands || 'none' }}
+          SYNC_COMMANDS: ${{ needs.gate.outputs.sync_commands || 'none' }}
           DEPLOY_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -143,6 +192,11 @@ jobs:
             echo "Error: Commit $TARGET_SHA is not reachable from origin/main." >&2
             exit 1
           fi
+          ORIGIN_MAIN_SHA="$(git rev-parse origin/main)"
+          if [ "$TARGET_SHA" != "$ORIGIN_MAIN_SHA" ]; then
+            echo "Error: Commit $TARGET_SHA is stale (origin/main is now at $ORIGIN_MAIN_SHA). Re-run !deploy to test and deploy the latest main head." >&2
+            exit 1
+          fi
 
           git checkout -f -B main "$TARGET_SHA"
 
@@ -210,8 +264,8 @@ jobs:
 
   notify-pr:
     name: Comment on Merged PR
-    needs: [ci, deploy]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.ci.result == 'success' && needs.deploy.result == 'success' }}
+    needs: [gate, ci, deploy]
+    if: ${{ !cancelled() && needs.gate.outputs.should_run == 'true' && github.ref == 'refs/heads/main' && github.event_name == 'issue_comment' && needs.ci.result == 'success' && needs.deploy.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -225,31 +279,76 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Read deployed commit subject
+        id: commit
+        run: |
+          subject="$(git log -1 --pretty=%s | tr -d '\r\n')"
+          printf 'commit_subject=%s\n' "$subject" >> "$GITHUB_OUTPUT"
+
       - name: Post deploy confirmation on merged PR
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message || '' }}
+          PR_NUMBER: ${{ needs.gate.outputs.pr_number || '' }}
+          COMMENT_ID: ${{ needs.gate.outputs.comment_id || '' }}
+          SYNC_COMMANDS: ${{ needs.gate.outputs.sync_commands || 'none' }}
+          COMMIT_MESSAGE: ${{ steps.commit.outputs.commit_subject || '' }}
           MIGRATION_STATUS: ${{ needs.deploy.outputs.migration_status || '' }}
           MIGRATION_BEFORE: ${{ needs.deploy.outputs.migration_before || '' }}
           MIGRATION_APPLIED: ${{ needs.deploy.outputs.migration_applied || '' }}
           MIGRATION_AFTER: ${{ needs.deploy.outputs.migration_after || '' }}
         run: python3 scripts/notify_pr_deploy.py
 
+  notify-pr-failure:
+    name: Comment Failure on PR
+    needs: [gate, ci, deploy]
+    if: ${{ !cancelled() && needs.gate.outputs.should_run == 'true' && github.ref == 'refs/heads/main' && github.event_name == 'issue_comment' && (needs.ci.result == 'failure' || needs.deploy.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Post deploy failure comment on PR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ needs.gate.outputs.pr_number || '' }}
+          COMMENT_ID: ${{ needs.gate.outputs.comment_id || '' }}
+          CI_RESULT: ${{ needs.ci.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+        run: python3 scripts/pr_command_gate.py notify-deploy-failure
+
   notify-failure:
     name: Notify Discord on Failure
-    needs: [ci, deploy]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.ci.result == 'failure' || needs.deploy.result == 'failure') }}
+    needs: [gate, ci, deploy]
+    if: ${{ !cancelled() && needs.gate.outputs.should_run == 'true' && github.ref == 'refs/heads/main' && (needs.ci.result == 'failure' || needs.deploy.result == 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: production
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Read deployed commit subject
+        id: commit
+        run: |
+          subject="$(git log -1 --pretty=%s | tr -d '\r\n')"
+          printf 'commit_subject=%s\n' "$subject" >> "$GITHUB_OUTPUT"
+
       - name: Send Discord failure alert
         env:
           ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
           CI_RESULT: ${{ needs.ci.result }}
           DEPLOY_RESULT: ${{ needs.deploy.result }}
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message || '' }}
+          COMMIT_MESSAGE: ${{ steps.commit.outputs.commit_subject || '' }}
         run: |
           python3 - <<'PY'
           import json

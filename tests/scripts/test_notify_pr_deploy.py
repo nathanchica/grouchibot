@@ -614,3 +614,97 @@ def test_load_deploy_context_and_main_validation(monkeypatch: pytest.MonkeyPatch
     assert ctx.migration_before == ("0010_user_availability_paused",)
     assert ctx.migration_applied == ("0011_party_channel_id",)
     assert ctx.migration_after == ("0011_party_channel_id",)
+    assert ctx.pr_number is None
+    assert ctx.comment_id is None
+    assert ctx.sync_commands == ""
+
+    monkeypatch.setenv("PR_NUMBER", "108")
+    monkeypatch.setenv("COMMENT_ID", "777")
+    monkeypatch.setenv("SYNC_COMMANDS", "guild")
+    ctx_with_pr = load_deploy_context_from_env()
+    assert ctx_with_pr.pr_number == 108
+    assert ctx_with_pr.comment_id == 777
+    assert ctx_with_pr.sync_commands == "guild"
+
+
+def test_build_deploy_comment_body_includes_slash_command_sync():
+    ctx_guild = DeployContext(
+        repo="nathanchica/grouchibot",
+        sha="92afe8a111111111111111111111111111111111",
+        branch="main",
+        token="ghs_test_token",
+        sync_commands="guild",
+    )
+    guild_body = build_deploy_comment_body(ctx=ctx_guild, latest_head_sha=ctx_guild.sha)
+    assert "- **Slash Commands:** Synced (`guild`)" in guild_body
+
+    ctx_none = DeployContext(
+        repo="nathanchica/grouchibot",
+        sha="92afe8a111111111111111111111111111111111",
+        branch="main",
+        token="ghs_test_token",
+        sync_commands="none",
+    )
+    assert "Slash Commands" not in build_deploy_comment_body(ctx=ctx_none, latest_head_sha=ctx_none.sha)
+
+
+def test_notify_merged_prs_targets_pr_number_and_adds_rocket_reaction():
+    ctx = DeployContext(
+        repo="nathanchica/grouchibot",
+        sha="92afe8a111111111111111111111111111111111",
+        branch="main",
+        token="ghs_test_token",
+        api_url="https://api.github.com",
+        server_url="https://github.com",
+        pr_number=108,
+        comment_id=777,
+        sync_commands="global",
+    )
+    calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def fake_request(*, url: str, token: str, method: str = "GET", payload: dict[str, Any] | None = None) -> Any:
+        calls.append((method, url, payload))
+        assert "/pulls?per_page=100" not in url
+        if "/git/ref/heads/main" in url:
+            return {"object": {"sha": ctx.sha}}
+        if method == "GET" and "/issues/108/comments?" in url:
+            return []
+        if method == "POST" and url.endswith("/issues/108/comments"):
+            return {"id": 900}
+        if method == "POST" and url.endswith("/issues/comments/777/reactions"):
+            return {"id": 1}
+        raise AssertionError(f"Unexpected call: {method} {url}")
+
+    assert notify_merged_prs(ctx=ctx, request_fn=fake_request) == 1
+    assert calls[-1] == (
+        "POST",
+        "https://api.github.com/repos/nathanchica/grouchibot/issues/comments/777/reactions",
+        {"content": "rocket"},
+    )
+    assert calls[-2][2] is not None
+    assert "- **Slash Commands:** Synced (`global`)" in calls[-2][2]["body"]
+
+
+def test_notify_merged_prs_reaction_failure_is_best_effort(capsys: pytest.CaptureFixture[str]):
+    ctx = DeployContext(
+        repo="nathanchica/grouchibot",
+        sha="92afe8a111111111111111111111111111111111",
+        branch="main",
+        token="ghs_test_token",
+        api_url="https://api.github.com",
+        server_url="https://github.com",
+        pr_number=108,
+        comment_id=777,
+    )
+
+    def fake_request(*, url: str, token: str, method: str = "GET", payload: dict[str, Any] | None = None) -> Any:
+        if "/git/ref/heads/main" in url:
+            return {"object": {"sha": ctx.sha}}
+        if method == "GET":
+            return []
+        if method == "POST" and url.endswith("/reactions"):
+            raise GitHubApiError(message="reaction forbidden", status_code=403)
+        return {"id": 900}
+
+    assert notify_merged_prs(ctx=ctx, request_fn=fake_request) == 1
+    assert "Failed to add 'rocket' reaction to comment 777" in capsys.readouterr().err

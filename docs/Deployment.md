@@ -1,21 +1,23 @@
 <!-- public-docs: ignore -->
 # Deployment Guide (GCP `e2-micro` + GitHub Actions)
 
-Grouchibot uses **GitHub Actions** to run checks on pull requests and automatically deploy to the GCP Ubuntu VM over SSH whenever code is merged to `main`. Keeping CI on GitHub's runners avoids running a heavy CI server inside the `e2-micro` VM's 1 GB RAM budget.
+Grouchibot uses **GitHub Actions** to run CI checks and deploy to the GCP Ubuntu VM over SSH on demand when triggered from a merged PR or manually. Keeping CI on GitHub's runners avoids running a heavy CI server inside the `e2-micro` VM's 1 GB RAM budget.
 
 ## Workflow Overview
 
-- **Pull Requests to `main`** (`.github/workflows/ci.yml`): Runs `ruff check .`, `ruff format --check .`, and `pytest` on GitHub-hosted `ubuntu-latest`.
-- **Merges / Pushes to `main`** (`.github/workflows/deploy.yml`):
-  1. Runs the `CI` workflow first; deploys only if all checks pass.
-  2. SSHs into the GCP VM, checks out/resets `main` to the exact tested commit SHA, and runs `scripts/deploy.sh`.
-  3. Cleans up stale repo bytecode (`__pycache__` / `*.pyc` outside `.venv` and `.git`), `~/.cache/pip`, and user-owned `/tmp/pip-*` temp directories.
-  4. Reinstalls `requirements.txt` (`--no-cache-dir`) only if `requirements.txt` changed.
-  5. Runs `alembic upgrade head` (using `DIRECT_DATABASE_URL` when configured in `.env`, otherwise falling back to `DATABASE_URL`). This is a fast idempotent no-op when the database is already at `head`, or applies any pending migrations.
-  6. Restarts `grouchibot.service` and verifies systemd reports `active (running)`.
-  7. On `push` events (e.g., after merging a PR), posts or updates a confirmation comment on the merged pull request (`scripts/notify_pr_deploy.py`) showing the deployed commit, whether production is on the latest `main` head, and the database migration status.
-  8. If `ci` or `deploy` fails on `main` (and `ALERT_WEBHOOK_URL` is configured), sends a failure alert embed to Discord.
-- **Manual Deploy / Slash Command Sync** (`workflow_dispatch` on `.github/workflows/deploy.yml`): Lets you manually redeploy and optionally run `sync.py` (`none`, `guild`, or `global`).
+- **Reusable CI Checks** (`.github/workflows/ci.yml`): Runs `ruff check .`, `ruff format --check .`, and `pytest` on GitHub-hosted `ubuntu-latest` when invoked by `.github/workflows/deploy.yml`.
+- **On-Demand Production Deploy** (`.github/workflows/deploy.yml`): Triggered by commenting `!deploy` (or `!deploy guild` / `!deploy global`, optional `--sync` flag supported) on a pull request that has already been merged into `main`, or manually via `workflow_dispatch`.
+  1. Validates the commenter has repository write/maintain/admin permission, the command syntax is valid, and the PR has been merged into `main` (`scripts/pr_command_gate.py`). Always tests and deploys the latest `main` head so commenting on an older merged PR cannot roll back production.
+  2. Runs the `CI` workflow first; deploys only if all checks pass.
+  3. SSHs into the GCP VM, checks out/resets `main` to the exact tested commit SHA, and runs `scripts/deploy.sh`.
+  4. Cleans up stale repo bytecode (`__pycache__` / `*.pyc` outside `.venv` and `.git`), `~/.cache/pip`, and user-owned `/tmp/pip-*` temp directories.
+  5. Reinstalls `requirements.txt` (`--no-cache-dir`) only if `requirements.txt` changed.
+  6. Runs `alembic upgrade head` (using `DIRECT_DATABASE_URL` when configured in `.env`, otherwise falling back to `DATABASE_URL`). This is a fast idempotent no-op when the database is already at `head`, or applies any pending migrations.
+  7. Restarts `grouchibot.service` and verifies systemd reports `active (running)`.
+  8. On PR comment triggers, posts or updates a confirmation comment on the PR (`scripts/notify_pr_deploy.py`) showing the deployed commit, whether production is on the latest `main` head, slash command sync status (when `guild` or `global` was requested), and database migration status (or posts a failure comment if `ci` or `deploy` failed).
+  9. If `ci` or `deploy` fails on `main` (and `ALERT_WEBHOOK_URL` is configured), sends a failure alert embed to Discord.
+- **On-Demand Public Docs Publish** (`.github/workflows/docs.yml`): Triggered by commenting `!publish-docs` on a PR merged into `main` (requires write/maintain/admin permission), or manually via `workflow_dispatch`. Posts the result back to the triggering PR when run from a comment.
+- **Manual Fallback** (`workflow_dispatch` on `.github/workflows/deploy.yml` and `.github/workflows/docs.yml`): Lets you manually run deploys (including `sync_commands`: `none`, `guild`, or `global`) or publish public docs directly from the GitHub Actions tab.
 
 ---
 
@@ -231,14 +233,13 @@ Go to your GitHub repository → **Settings → Secrets and variables → Action
 
 ## Syncing Slash Commands
 
-Normal merges to `main` skip `sync.py` so deploys stay fast and avoid Discord command-sync rate limits. When you add, rename, or remove slash commands:
+Normal `!deploy` runs skip `sync.py` so deploys stay fast and avoid Discord command-sync rate limits. When you add, rename, or remove slash commands:
 
-1. Open **Actions → Deploy → Run workflow** in GitHub.
-2. Choose `sync_commands`:
-   - `guild`: Runs `.venv/bin/python sync.py` (syncs to `DISCORD_GUILD_ID` in the VM's `.env`).
-   - `global`: Runs `.venv/bin/python sync.py --global` (syncs globally to all servers; takes up to 1 hour to propagate).
+- Comment `!deploy guild` on a PR merged into `main` to deploy and run `.venv/bin/python sync.py` (syncs to `DISCORD_GUILD_ID` in the VM's `.env`).
+- Comment `!deploy global` on a PR merged into `main` to deploy and run `.venv/bin/python sync.py --global` (syncs globally to all servers; takes up to 1 hour to propagate).
+- Optional `--sync` syntax is also accepted (for example, `!deploy --sync guild`).
 
-Or SSH into the VM and run `.venv/bin/python sync.py --global` manually.
+Alternatively, open **Actions → Deploy → Run workflow** in GitHub as a manual fallback and choose `sync_commands` (`guild` or `global`), or SSH into the VM and run `.venv/bin/python sync.py --global` manually.
 
 ---
 
@@ -262,7 +263,7 @@ Hosting on Cloudflare Pages gives you a neutral `https://<project>.pages.dev` UR
    - Secret `CLOUDFLARE_ACCOUNT_ID`: your Cloudflare Account ID
    - Variable `CLOUDFLARE_PAGES_PROJECT`: your Cloudflare Pages project name (e.g. `grouchibot-docs`)
    - *(Optional)* Variable `DOCS_BASE_URL`: defaults to `https://<CLOUDFLARE_PAGES_PROJECT>.pages.dev`
-5. Run **Actions -> Publish Public Docs -> Run workflow** from `main` (or push changes under `docs/`, `command_docs/`, or `cogs/` to `main`). The workflow queries the project's configured `production_branch` (Dashboard Direct Upload projects default to `production`) so deploys publish directly to `https://<CLOUDFLARE_PAGES_PROJECT>.pages.dev` instead of a branch preview URL.
+5. Comment `!publish-docs` on a PR merged into `main` (requires repository write/maintain/admin permission), or run **Actions -> Publish Public Docs -> Run workflow** from `main` as a manual fallback. The workflow queries the project's configured `production_branch` (Dashboard Direct Upload projects default to `production`) so deploys publish directly to `https://<CLOUDFLARE_PAGES_PROJECT>.pages.dev` instead of a branch preview URL.
 6. Verify automated fetchers (such as ChatGPT) can read the published file without bot-protection blocks:
 
    ```bash
