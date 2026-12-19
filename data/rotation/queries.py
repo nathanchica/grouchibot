@@ -12,30 +12,44 @@ from data.rotation.constants import (
 from data.rotation.models import Rotation, RotationSlot, RotationTeam
 from data.rotation.query_handlers import (
     handle_find_user_shift_overlap_conflict,
+    handle_get_active_rotation_roster_first_characters,
+    handle_get_due_checkin_shifts,
+    handle_get_due_fill_escalation_requests,
+    handle_get_due_noshow_seeking_fill_shifts,
+    handle_get_due_unconfirmed_checkin_shifts,
     handle_get_guild_rotation_roster_members,
+    handle_get_next_rotation_wake_utc,
     handle_get_rotation,
     handle_get_rotation_members,
     handle_get_rotation_scheduled_holder_ids,
     handle_get_rotation_scheduling_snapshot,
     handle_get_rotation_slot,
     handle_get_rotation_slots,
+    handle_get_rotation_sticky_snapshot,
     handle_get_rotation_summary,
     handle_get_rotation_team_inspector,
     handle_get_rotation_team_slots,
     handle_get_rotation_teams,
     handle_get_rotations,
     handle_get_running_rotations_for_server,
+    handle_get_running_rotations_for_sticky_sync,
+    handle_get_running_rotations_needing_horizon_replenishment,
     handle_get_user_rotations,
     handle_search_rotation_slots_autocomplete,
     handle_search_rotation_teams_autocomplete,
 )
 from data.rotation.types import (
+    ActiveRosterCharacterRef,
     GuildRotationMemberEntry,
     RotationListPage,
     RotationMembersPage,
+    RotationSchedulerDueFillRequest,
+    RotationSchedulerDueShift,
+    RotationSchedulerHorizonCandidate,
     RotationSchedulingSnapshot,
     RotationSlotAutocompleteEntry,
     RotationSlotSummary,
+    RotationStickySnapshot,
     RotationSummary,
     RotationTeamAutocompleteEntry,
     RotationTeamInspectorSnapshot,
@@ -494,3 +508,138 @@ async def get_rotation_scheduled_holder_ids(
         server_id=server_id,
         curr_time=curr_time,
     )
+
+
+async def get_next_rotation_wake_utc(
+    *,
+    curr_time: datetime,
+) -> datetime | None:
+    """Computes the earliest future scheduler wake timestamp across all running rotations.
+
+    Args:
+        curr_time: Current UTC timestamp used as the baseline for wake calculations.
+
+    Returns:
+        Earliest UTC wake timestamp across all 6 scheduler wake categories, or `None`
+        when no running rotations have pending wakes.
+    """
+    return await handle_get_next_rotation_wake_utc(curr_time=curr_time)
+
+
+async def get_due_checkin_shifts(
+    *,
+    curr_time: datetime,
+) -> list[RotationSchedulerDueShift]:
+    """Lists pending shifts within 15 minutes of start on running rotations.
+
+    Args:
+        curr_time: Current UTC timestamp.
+
+    Returns:
+        List of `RotationSchedulerDueShift` entries ordered by `start_utc` and `shift_id`.
+    """
+    return await handle_get_due_checkin_shifts(curr_time=curr_time)
+
+
+async def get_due_unconfirmed_checkin_shifts(
+    *,
+    curr_time: datetime,
+) -> list[RotationSchedulerDueShift]:
+    """Lists pinged shifts whose grace-aware confirmation deadline has arrived.
+
+    Args:
+        curr_time: Current UTC timestamp.
+
+    Returns:
+        List of `RotationSchedulerDueShift` entries ordered by `start_utc` and `shift_id`.
+    """
+    return await handle_get_due_unconfirmed_checkin_shifts(curr_time=curr_time)
+
+
+async def get_due_noshow_seeking_fill_shifts(
+    *,
+    curr_time: datetime,
+) -> list[RotationSchedulerDueShift]:
+    """Lists `seeking_fill` shifts past T+15m backed by an active `checkin_unconfirmed` fill.
+
+    Args:
+        curr_time: Current UTC timestamp.
+
+    Returns:
+        List of `RotationSchedulerDueShift` entries with `fill_request_id` and `fill_reason`
+        populated, ordered by `start_utc` and `shift_id`.
+    """
+    return await handle_get_due_noshow_seeking_fill_shifts(curr_time=curr_time)
+
+
+async def get_due_fill_escalation_requests(
+    *,
+    curr_time: datetime,
+) -> list[RotationSchedulerDueFillRequest]:
+    """Lists active fill requests on running rotations due for their next escalation batch.
+
+    Args:
+        curr_time: Current UTC timestamp.
+
+    Returns:
+        List of `RotationSchedulerDueFillRequest` entries ordered by `next_escalation_at`
+        and `fill_request_id`.
+    """
+    return await handle_get_due_fill_escalation_requests(curr_time=curr_time)
+
+
+async def get_running_rotations_needing_horizon_replenishment(
+    *,
+    curr_time: datetime,
+) -> list[RotationSchedulerHorizonCandidate]:
+    """Lists running rotations whose materialized horizon is within 18 hours of `curr_time`.
+
+    Args:
+        curr_time: Current UTC timestamp.
+
+    Returns:
+        List of `RotationSchedulerHorizonCandidate` entries ordered by `horizon_end_utc`
+        and `rotation_id`.
+    """
+    return await handle_get_running_rotations_needing_horizon_replenishment(curr_time=curr_time)
+
+
+async def get_running_rotations_for_sticky_sync() -> list[RotationSchedulerHorizonCandidate]:
+    """Lists all running rotations for startup sticky cache warmup and boundary sync.
+
+    Returns:
+        List of `RotationSchedulerHorizonCandidate` entries ordered by `server_id` and `rotation_id`.
+    """
+    return await handle_get_running_rotations_for_sticky_sync()
+
+
+async def get_rotation_sticky_snapshot(
+    *,
+    rotation_id: UUIDInput,
+    server_id: SnowflakeInput,
+    curr_time: datetime,
+) -> RotationStickySnapshot | None:
+    """Loads teams, slots, active/future shifts, and active fills for sticky board rendering.
+
+    Args:
+        rotation_id: Rotation UUID primary key.
+        server_id: Server Discord snowflake ID.
+        curr_time: Current UTC cutoff used to exclude ended shifts and expired fill requests.
+
+    Returns:
+        A `RotationStickySnapshot`, or `None` if the rotation does not exist in `server_id`.
+    """
+    return await handle_get_rotation_sticky_snapshot(
+        rotation_id=rotation_id,
+        server_id=server_id,
+        curr_time=curr_time,
+    )
+
+
+async def get_active_rotation_roster_first_characters() -> list[ActiveRosterCharacterRef]:
+    """Lists the oldest registered character for each user on any running rotation roster.
+
+    Returns:
+        List of `ActiveRosterCharacterRef` entries ordered by `user_id` ascending.
+    """
+    return await handle_get_active_rotation_roster_first_characters()

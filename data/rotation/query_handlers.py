@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data.common.pagination import compute_page_bounds
 from data.common.retry import run_read
 from data.common.types import SnowflakeInput, UUIDInput
+from data.common.validators import CurrTimeInput
 from data.rotation.constants import (
     DEFAULT_ROTATION_MEMBERS_PAGE_SIZE,
     DEFAULT_ROTATION_PAGE_SIZE,
@@ -29,6 +30,9 @@ from data.rotation.executors import (
     rotations as rotation_executors,
 )
 from data.rotation.executors import (
+    scheduler as scheduler_executors,
+)
+from data.rotation.executors import (
     scheduling as scheduling_executors,
 )
 from data.rotation.executors import (
@@ -36,12 +40,17 @@ from data.rotation.executors import (
 )
 from data.rotation.models import Rotation, RotationSlot, RotationTeam
 from data.rotation.types import (
+    ActiveRosterCharacterRef,
     GuildRotationMemberEntry,
     RotationListPage,
     RotationMembersPage,
+    RotationSchedulerDueFillRequest,
+    RotationSchedulerDueShift,
+    RotationSchedulerHorizonCandidate,
     RotationSchedulingSnapshot,
     RotationSlotAutocompleteEntry,
     RotationSlotSummary,
+    RotationStickySnapshot,
     RotationSummary,
     RotationTeamAutocompleteEntry,
     RotationTeamInspectorSnapshot,
@@ -59,6 +68,7 @@ from data.rotation.validators import (
     GetRotationsInput,
     GetRotationSlotInput,
     GetRotationSlotsInput,
+    GetRotationStickySnapshotInput,
     GetRotationSummaryInput,
     GetRotationTeamInspectorInput,
     GetRotationTeamsInput,
@@ -644,5 +654,143 @@ async def handle_get_rotation_scheduled_holder_ids(
             rotation_id=resolved_rotation_id,
             curr_time=params.curr_time,
         )
+
+    return await run_read(_read)
+
+
+async def handle_get_next_rotation_wake_utc(
+    *,
+    curr_time: datetime,
+) -> datetime | None:
+    """Validates `curr_time` and returns the earliest scheduler wake timestamp across running rotations."""
+    params = CurrTimeInput(curr_time=curr_time)
+
+    async def _read(session: AsyncSession) -> datetime | None:
+        return await scheduler_executors.select_next_rotation_wake_utc(
+            session=session,
+            curr_time=params.curr_time,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_due_checkin_shifts(
+    *,
+    curr_time: datetime,
+) -> list[RotationSchedulerDueShift]:
+    """Validates `curr_time` and returns pending shifts due for T-15m check-in pings."""
+    params = CurrTimeInput(curr_time=curr_time)
+
+    async def _read(session: AsyncSession) -> list[RotationSchedulerDueShift]:
+        return await scheduler_executors.select_due_checkin_shifts(
+            session=session,
+            curr_time=params.curr_time,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_due_unconfirmed_checkin_shifts(
+    *,
+    curr_time: datetime,
+) -> list[RotationSchedulerDueShift]:
+    """Validates `curr_time` and returns pinged shifts whose grace-aware deadline has passed."""
+    params = CurrTimeInput(curr_time=curr_time)
+
+    async def _read(session: AsyncSession) -> list[RotationSchedulerDueShift]:
+        return await scheduler_executors.select_due_unconfirmed_checkin_shifts(
+            session=session,
+            curr_time=params.curr_time,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_due_noshow_seeking_fill_shifts(
+    *,
+    curr_time: datetime,
+) -> list[RotationSchedulerDueShift]:
+    """Validates `curr_time` and returns unconfirmed `seeking_fill` shifts past T+15m."""
+    params = CurrTimeInput(curr_time=curr_time)
+
+    async def _read(session: AsyncSession) -> list[RotationSchedulerDueShift]:
+        return await scheduler_executors.select_due_noshow_seeking_fill_shifts(
+            session=session,
+            curr_time=params.curr_time,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_due_fill_escalation_requests(
+    *,
+    curr_time: datetime,
+) -> list[RotationSchedulerDueFillRequest]:
+    """Validates `curr_time` and returns active fill requests due for their next escalation batch."""
+    params = CurrTimeInput(curr_time=curr_time)
+
+    async def _read(session: AsyncSession) -> list[RotationSchedulerDueFillRequest]:
+        return await scheduler_executors.select_due_fill_escalation_requests(
+            session=session,
+            curr_time=params.curr_time,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_running_rotations_needing_horizon_replenishment(
+    *,
+    curr_time: datetime,
+) -> list[RotationSchedulerHorizonCandidate]:
+    """Validates `curr_time` and returns running rotations whose horizon is within 18 hours of `curr_time`."""
+    params = CurrTimeInput(curr_time=curr_time)
+
+    async def _read(session: AsyncSession) -> list[RotationSchedulerHorizonCandidate]:
+        return await scheduler_executors.select_running_rotations_needing_horizon_replenishment(
+            session=session,
+            curr_time=params.curr_time,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_running_rotations_for_sticky_sync() -> list[RotationSchedulerHorizonCandidate]:
+    """Returns all running rotations for startup sticky cache warmup and boundary sync."""
+
+    async def _read(session: AsyncSession) -> list[RotationSchedulerHorizonCandidate]:
+        return await scheduler_executors.select_running_rotations_for_sticky_sync(session=session)
+
+    return await run_read(_read)
+
+
+async def handle_get_rotation_sticky_snapshot(
+    *,
+    rotation_id: UUIDInput,
+    server_id: SnowflakeInput,
+    curr_time: datetime,
+) -> RotationStickySnapshot | None:
+    """Validates inputs and returns the full sticky claim board snapshot for a rotation."""
+    params = GetRotationStickySnapshotInput(
+        rotation_id=rotation_id,
+        server_id=server_id,
+        curr_time=curr_time,
+    )
+
+    async def _read(session: AsyncSession) -> RotationStickySnapshot | None:
+        return await scheduler_executors.select_rotation_sticky_snapshot(
+            session=session,
+            rotation_id=params.rotation_id,
+            server_id=params.server_id,
+            curr_time=params.curr_time,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_active_rotation_roster_first_characters() -> list[ActiveRosterCharacterRef]:
+    """Returns the oldest registered character for each user on any running rotation roster."""
+
+    async def _read(session: AsyncSession) -> list[ActiveRosterCharacterRef]:
+        return await scheduler_executors.select_active_rotation_roster_first_characters(session=session)
 
     return await run_read(_read)

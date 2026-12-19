@@ -9,10 +9,18 @@ from data.rotation.constants import (
     MAX_SHIFT_DURATION_HOURS,
     MAX_STICKY_CLAIMABLE_GAPS,
     RotationCheckinStatus,
+    RotationFillReason,
     RotationShiftSource,
     RotationStatus,
 )
-from data.rotation.models import Rotation, RotationOptOut, RotationShift, RotationSlot, RotationTeam
+from data.rotation.models import (
+    Rotation,
+    RotationFillRequest,
+    RotationOptOut,
+    RotationShift,
+    RotationSlot,
+    RotationTeam,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -774,6 +782,246 @@ class VacateRotationShiftsForUsersResult:
     vacated_shifts: tuple[VacatedRotationShift, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class RotationSchedulerDueShift:
+    """Due shift record returned to the scheduler for check-in, escalation, or no-show handling."""
+
+    shift_id: UUID
+    rotation_id: UUID
+    server_id: int
+    channel_id: int
+    alias: str
+    team_id: UUID
+    team_name: str
+    slot_id: UUID
+    slot_name: str
+    user_id: int
+    start_utc: datetime
+    end_utc: datetime
+    checkin_status: RotationCheckinStatus
+    checkin_pinged_at: datetime | None
+    checkin_message_id: int | None
+    fill_request_id: UUID | None = None
+    fill_reason: RotationFillReason | None = None
+
+    def __post_init__(self) -> None:
+        for uuid_value, field_name in (
+            (self.shift_id, "shift_id"),
+            (self.rotation_id, "rotation_id"),
+            (self.team_id, "team_id"),
+            (self.slot_id, "slot_id"),
+        ):
+            if not isinstance(uuid_value, UUID):
+                raise ValueError(f"{field_name} must be a UUID")
+        if self.fill_request_id is not None and not isinstance(self.fill_request_id, UUID):
+            raise ValueError("fill_request_id must be a UUID or None")
+        validate_positive_snowflake(value=self.server_id, field_name="server_id")
+        validate_positive_snowflake(value=self.channel_id, field_name="channel_id")
+        validate_positive_snowflake(value=self.user_id, field_name="user_id")
+        _validate_non_empty_str(value=self.alias, field_name="alias")
+        _validate_non_empty_str(value=self.team_name, field_name="team_name")
+        _validate_non_empty_str(value=self.slot_name, field_name="slot_name")
+        if self.checkin_message_id is not None:
+            validate_positive_snowflake(value=self.checkin_message_id, field_name="checkin_message_id")
+        if not isinstance(self.checkin_status, RotationCheckinStatus):
+            raise ValueError("checkin_status must be a RotationCheckinStatus value")
+        if self.fill_reason is not None and not isinstance(self.fill_reason, RotationFillReason):
+            raise ValueError("fill_reason must be a RotationFillReason value or None")
+        if (self.fill_request_id is None) != (self.fill_reason is None):
+            raise ValueError("fill_request_id and fill_reason must both be set or None")
+        start = ensure_utc_datetime(self.start_utc)
+        end = ensure_utc_datetime(self.end_utc)
+        if end <= start:
+            raise ValueError("end_utc must be after start_utc")
+        object.__setattr__(self, "start_utc", start)
+        object.__setattr__(self, "end_utc", end)
+        if self.checkin_pinged_at is not None:
+            object.__setattr__(self, "checkin_pinged_at", ensure_utc_datetime(self.checkin_pinged_at))
+
+
+@dataclass(frozen=True, slots=True)
+class RotationSchedulerDueFillRequest:
+    """Due active fill request returned to the scheduler for 5-minute batch escalation."""
+
+    fill_request_id: UUID
+    rotation_id: UUID
+    server_id: int
+    channel_id: int
+    alias: str
+    team_id: UUID
+    team_name: str
+    slot_id: UUID
+    slot_name: str
+    shift_id: UUID | None
+    requested_by_user_id: int | None
+    reason: RotationFillReason
+    gap_start_utc: datetime
+    gap_end_utc: datetime
+    pinged_user_ids: tuple[int, ...]
+    next_escalation_at: datetime | None
+    prompt_message_id: int | None
+
+    def __post_init__(self) -> None:
+        for uuid_value, field_name in (
+            (self.fill_request_id, "fill_request_id"),
+            (self.rotation_id, "rotation_id"),
+            (self.team_id, "team_id"),
+            (self.slot_id, "slot_id"),
+        ):
+            if not isinstance(uuid_value, UUID):
+                raise ValueError(f"{field_name} must be a UUID")
+        if self.shift_id is not None and not isinstance(self.shift_id, UUID):
+            raise ValueError("shift_id must be a UUID or None")
+        validate_positive_snowflake(value=self.server_id, field_name="server_id")
+        validate_positive_snowflake(value=self.channel_id, field_name="channel_id")
+        _validate_non_empty_str(value=self.alias, field_name="alias")
+        _validate_non_empty_str(value=self.team_name, field_name="team_name")
+        _validate_non_empty_str(value=self.slot_name, field_name="slot_name")
+        if self.requested_by_user_id is not None:
+            validate_positive_snowflake(value=self.requested_by_user_id, field_name="requested_by_user_id")
+        if self.prompt_message_id is not None:
+            validate_positive_snowflake(value=self.prompt_message_id, field_name="prompt_message_id")
+        for user_id in self.pinged_user_ids:
+            validate_positive_snowflake(value=user_id, field_name="pinged_user_ids")
+        if not isinstance(self.reason, RotationFillReason):
+            raise ValueError("reason must be a RotationFillReason value")
+        gap_start = ensure_utc_datetime(self.gap_start_utc)
+        gap_end = ensure_utc_datetime(self.gap_end_utc)
+        if gap_end <= gap_start:
+            raise ValueError("gap_end_utc must be after gap_start_utc")
+        object.__setattr__(self, "gap_start_utc", gap_start)
+        object.__setattr__(self, "gap_end_utc", gap_end)
+        if self.next_escalation_at is not None:
+            object.__setattr__(self, "next_escalation_at", ensure_utc_datetime(self.next_escalation_at))
+
+
+@dataclass(frozen=True, slots=True)
+class RotationSchedulerHorizonCandidate:
+    """Running rotation metadata for horizon replenishment or sticky claim board synchronization."""
+
+    rotation_id: UUID
+    server_id: int
+    channel_id: int
+    alias: str
+    horizon_end_utc: datetime
+    sticky_message_id: int | None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.rotation_id, UUID):
+            raise ValueError("rotation_id must be a UUID")
+        validate_positive_snowflake(value=self.server_id, field_name="server_id")
+        validate_positive_snowflake(value=self.channel_id, field_name="channel_id")
+        _validate_non_empty_str(value=self.alias, field_name="alias")
+        if self.sticky_message_id is not None:
+            validate_positive_snowflake(value=self.sticky_message_id, field_name="sticky_message_id")
+        object.__setattr__(self, "horizon_end_utc", ensure_utc_datetime(self.horizon_end_utc))
+
+
+@dataclass(frozen=True, slots=True)
+class ExpiredFillPromptRef:
+    """Reference to an active fill request transitioned to expired."""
+
+    fill_request_id: UUID
+    rotation_id: UUID
+    server_id: int
+    channel_id: int
+    prompt_message_id: int | None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.fill_request_id, UUID):
+            raise ValueError("fill_request_id must be a UUID")
+        if not isinstance(self.rotation_id, UUID):
+            raise ValueError("rotation_id must be a UUID")
+        validate_positive_snowflake(value=self.server_id, field_name="server_id")
+        validate_positive_snowflake(value=self.channel_id, field_name="channel_id")
+        if self.prompt_message_id is not None:
+            validate_positive_snowflake(value=self.prompt_message_id, field_name="prompt_message_id")
+
+
+@dataclass(frozen=True, slots=True)
+class RotationStartupCatchUpResult:
+    """Summary of expired fill requests and skipped pending check-ins processed on startup."""
+
+    expired_fill_requests: tuple[ExpiredFillPromptRef, ...]
+    skipped_pending_shift_count: int
+
+    def __post_init__(self) -> None:
+        _validate_non_negative_int(
+            value=self.skipped_pending_shift_count,
+            field_name="skipped_pending_shift_count",
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class RotationHistoricalPruneResult:
+    """Row counts deleted by historical rotation shift, fill request, and opt-out pruning."""
+
+    deleted_shifts_count: int
+    deleted_fill_requests_count: int
+    deleted_opt_outs_count: int
+
+    def __post_init__(self) -> None:
+        _validate_non_negative_int(
+            value=self.deleted_shifts_count,
+            field_name="deleted_shifts_count",
+        )
+        _validate_non_negative_int(
+            value=self.deleted_fill_requests_count,
+            field_name="deleted_fill_requests_count",
+        )
+        _validate_non_negative_int(
+            value=self.deleted_opt_outs_count,
+            field_name="deleted_opt_outs_count",
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class RotationStickySnapshot:
+    """Full database snapshot needed to render or refresh a rotation's sticky claim board."""
+
+    rotation_id: UUID
+    server_id: int
+    channel_id: int
+    alias: str
+    name: str
+    status: RotationStatus
+    horizon_end_utc: datetime | None
+    sticky_message_id: int | None
+    teams: tuple[RotationTeam, ...]
+    shifts: tuple[RotationShift, ...]
+    active_fill_requests: tuple[RotationFillRequest, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.rotation_id, UUID):
+            raise ValueError("rotation_id must be a UUID")
+        validate_positive_snowflake(value=self.server_id, field_name="server_id")
+        validate_positive_snowflake(value=self.channel_id, field_name="channel_id")
+        _validate_non_empty_str(value=self.alias, field_name="alias")
+        _validate_non_empty_str(value=self.name, field_name="name")
+        if self.sticky_message_id is not None:
+            validate_positive_snowflake(value=self.sticky_message_id, field_name="sticky_message_id")
+        if not isinstance(self.status, RotationStatus):
+            raise ValueError("status must be a RotationStatus value")
+        if self.status is RotationStatus.RUNNING and self.horizon_end_utc is None:
+            raise ValueError("horizon_end_utc must be set when status is running")
+        if self.status is RotationStatus.STOPPED and self.horizon_end_utc is not None:
+            raise ValueError("horizon_end_utc must be None when status is stopped")
+        if self.horizon_end_utc is not None:
+            object.__setattr__(self, "horizon_end_utc", ensure_utc_datetime(self.horizon_end_utc))
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveRosterCharacterRef:
+    """Oldest registered character name for a user on at least one running rotation roster."""
+
+    user_id: int
+    character_name: str
+
+    def __post_init__(self) -> None:
+        validate_positive_snowflake(value=self.user_id, field_name="user_id")
+        _validate_non_empty_str(value=self.character_name, field_name="character_name")
+
+
 def _validate_rotation_ref_fields(
     *,
     rotation_id: UUID,
@@ -806,6 +1054,18 @@ def _validate_vacate_fields(
     if vac_end <= vac_start:
         raise ValueError("vacated_end_utc must be after vacated_start_utc")
     return vac_start, vac_end
+
+
+def _validate_non_empty_str(*, value: str, field_name: str) -> None:
+    """Validates that `value` is a non-empty string."""
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{field_name} must be a non-empty string")
+
+
+def _validate_non_negative_int(*, value: int, field_name: str) -> None:
+    """Validates that `value` is a non-negative integer (excluding bool)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{field_name} must be a non-negative integer")
 
 
 def _validate_optional_swap_leg(
