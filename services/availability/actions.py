@@ -61,6 +61,7 @@ from utils.lock import KeyedAsyncLock
 from utils.metrics import increment_metric
 from utils.timezone import TimezoneInfo, get_timezone_info
 from utils.user import is_bot_or_system_user
+from utils.validation import is_strict_int
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +85,7 @@ def _ensure_guild_member_target(*, target: UserTarget, guild_id: int, action: st
     if not isinstance(target, discord.Member):
         raise AvailabilityError.member_not_found(user_id=target_id, action=action)
     target_guild_id = getattr(getattr(target, "guild", None), "id", None)
-    if isinstance(target_guild_id, int) and not isinstance(target_guild_id, bool) and target_guild_id != guild_id:
+    if is_strict_int(target_guild_id) and target_guild_id != guild_id:
         raise AvailabilityError.member_not_found(user_id=target_id, action=action)
     return target
 
@@ -157,8 +158,6 @@ def parse_clear_scope(*, raw_scope: AvailabilityClearScope | str) -> Availabilit
     """Validates and normalizes a `/availability clear` scope string or enum."""
     if isinstance(raw_scope, AvailabilityClearScope):
         return raw_scope
-    if not isinstance(raw_scope, str):
-        raise AvailabilityError.invalid_clear_scope(raw_scope=str(raw_scope))
     normalized = raw_scope.strip().lower()
     try:
         return AvailabilityClearScope(normalized)

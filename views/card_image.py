@@ -70,17 +70,20 @@ def apply_variable_weight(*, font: ImageFont.FreeTypeFont, size: int, bold: bool
 
     # Map each font axis to our target weight or size while keeping unfamiliar axes at their defaults.
     target_weight = 700 if bold else 500
-    axis_values: list[int | float] = []
+    axis_values: list[float] = []
     for axis in axes:
         name = axis.get("name")
-        minimum = axis["minimum"]
-        maximum = axis["maximum"]
-        if name == b"Weight":
+        minimum = axis.get("minimum")
+        maximum = axis.get("maximum")
+        default = axis.get("default")
+        if name == b"Weight" and minimum is not None and maximum is not None:
             axis_values.append(max(minimum, min(maximum, target_weight)))
-        elif name == b"Optical size":
+        elif name == b"Optical size" and minimum is not None and maximum is not None:
             axis_values.append(max(minimum, min(maximum, size)))
+        elif default is not None:
+            axis_values.append(default)
         else:
-            axis_values.append(axis["default"])
+            return
 
     try:
         font.set_variation_by_axes(axis_values)

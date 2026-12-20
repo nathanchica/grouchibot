@@ -424,6 +424,7 @@ async def test_process_emoji_picker_reaction_restriction_auth_and_load_errors():
         out = await process_emoji_picker_reaction(ctx=ctx, user_id=222, actor=admin, field="fame", raw_emoji="⭐")
     assert out.status == "restricted"
     assert out.restriction == timeout_restriction
+    assert mock_check.await_args is not None
     assert mock_check.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
 
     with patch(

@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -23,7 +23,8 @@ from services.party.types import (
     EditPartyResult,
     JoinPartyInput,
     JoinPartyResult,
-    PartyRef,
+    PartyByAlias,
+    PartyById,
     UpdatePartySelfResult,
 )
 from tests.factories import make_party, make_party_member
@@ -76,6 +77,7 @@ def _make_interaction(
 
 def _assert_edited_ephemeral_notice(mock_edit: AsyncMock, expected_content: str) -> None:
     mock_edit.assert_awaited_once()
+    assert mock_edit.await_args is not None
     kwargs = mock_edit.await_args.kwargs
     assert kwargs["content"] == expected_content
     assert kwargs["allowed_mentions"].to_dict() == {"parse": []}
@@ -114,10 +116,8 @@ def _copy_party(party: Party, **updates: Any) -> Party:
             for m in party.members
         ],
     )
-    has_id_override = "id" in updates
-    party_id = updates.pop("id", party.id)
-    copied = make_party(
-        id=uuid4() if party_id is None else party_id,
+    return make_party(
+        id=updates.pop("id", party.id),
         server_id=updates.pop("server_id", party.server_id),
         name=updates.pop("name", party.name),
         alias=updates.pop("alias", party.alias),
@@ -131,9 +131,6 @@ def _copy_party(party: Party, **updates: Any) -> Party:
         created_at=updates.pop("created_at", party.created_at),
         updated_at=updates.pop("updated_at", party.updated_at),
     )
-    if has_id_override and party_id is None:
-        copied.id = None  # type: ignore[assignment]
-    return copied
 
 
 async def test_modal_timeout_and_guild_checks_block_timed_out_users_and_deduplicate(
@@ -324,8 +321,8 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
         data=CreatePartyInput(
             name="Zakum Run",
             alias="ZAK",
-            category="boss",
-            access="private",
+            category=PartyCategory.BOSS,
+            access=PartyAccess.PRIVATE,
             description="Bring potions",
         ),
     )
@@ -333,9 +330,6 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     ok_ix.delete_original_response.assert_not_awaited()
 
     # EditPartyModal pre-populates all 5 fields and handles external party deletion.
-    with pytest.raises(ValueError, match=r"party\.id is required"):
-        EditPartyModal(party=_copy_party(party, id=None))
-
     on_edited = AsyncMock()
     on_deleted = AsyncMock()
     edit_modal = EditPartyModal(
@@ -365,8 +359,8 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
         changes=EditPartyInput(
             name="Zakum Run",
             alias="ZKM",
-            category="quest",
-            access="private",
+            category=PartyCategory.QUEST,
+            access=PartyAccess.PRIVATE,
             description="Bring keys",
         ),
     )
@@ -441,9 +435,9 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     join_service_mock.assert_awaited_once_with(
         ctx=GuildContext(guild_id=1, guild=ok_join_ix.guild),
         actor=ok_join_ix.user,
-        party=PartyRef.by_id(party.id),
+        party=PartyById(party.id),
         data=JoinPartyInput(
-            membership_type="temporary",
+            membership_type=PartyMembershipType.TEMPORARY,
             raw_duration="1h",
             bio="NL",
         ),
@@ -686,32 +680,35 @@ async def test_add_party_members_modal_layout_resolution_and_submission_paths(
     refresh_ix = _make_interaction(guild_id=1, user_id=100)
     modal._refresh(
         refresh_ix,  # type: ignore[arg-type]
-        [
-            {
-                "type": 18,
-                "component": {
-                    "type": 5,
-                    "custom_id": modal.members_select.custom_id,
-                    "values": ["201", "202"],
+        cast(
+            list[Any],
+            [
+                {
+                    "type": 18,
+                    "component": {
+                        "type": 5,
+                        "custom_id": modal.members_select.custom_id,
+                        "values": ["201", "202"],
+                    },
                 },
-            },
-            {
-                "type": 18,
-                "component": {
-                    "type": 21,
-                    "custom_id": modal.membership_radio.custom_id,
-                    "value": "temporary",
+                {
+                    "type": 18,
+                    "component": {
+                        "type": 21,
+                        "custom_id": modal.membership_radio.custom_id,
+                        "value": "temporary",
+                    },
                 },
-            },
-            {
-                "type": 18,
-                "component": {
-                    "type": 4,
-                    "custom_id": modal.duration_input.custom_id,
-                    "value": "1h 30m",
+                {
+                    "type": 18,
+                    "component": {
+                        "type": 4,
+                        "custom_id": modal.duration_input.custom_id,
+                        "value": "1h 30m",
+                    },
                 },
-            },
-        ],
+            ],
+        ),
         {
             ResolveKey(id="201", type=user_type_val): m1,
             ResolveKey(id="202", type=user_type_val): m2,
@@ -733,9 +730,9 @@ async def test_add_party_members_modal_layout_resolution_and_submission_paths(
     add_service_mock.assert_awaited_once_with(
         ctx=GuildContext(guild_id=1, guild=refresh_ix.guild),
         actor=refresh_ix.user,
-        party=PartyRef.by_id(party.id),
+        party=PartyById(party.id),
         targets=[m1, m2],
-        data=AddPartyMembersInput(membership_type="temporary", raw_duration="1h 30m"),
+        data=AddPartyMembersInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="1h 30m"),
     )
     on_added.assert_awaited_once_with(refresh_ix, temp_outcome)
 
@@ -773,9 +770,10 @@ async def test_add_party_members_modal_layout_resolution_and_submission_paths(
     add_perm_mock = AsyncMock(return_value=perm_outcome)
     monkeypatch.setattr(modals_module, "add_members_to_party", add_perm_mock)
     await fallback_modal.on_submit(fallback_ix)  # type: ignore[arg-type]
+    assert add_perm_mock.await_args is not None
     assert add_perm_mock.await_args.kwargs["targets"] == [m1, fetched_member]
     assert add_perm_mock.await_args.kwargs["data"] == AddPartyMembersInput(
-        membership_type="permanent",
+        membership_type=PartyMembershipType.PERMANENT,
         raw_duration="ignored",
     )
 
@@ -983,33 +981,33 @@ async def test_join_and_add_modals_support_party_ref_by_alias_and_self_modal_not
     with pytest.raises(ValueError, match="Either party or party_id is required"):
         JoinPartyModal(party_alias="zak")
     with pytest.raises(ValueError, match="Pass either party or party_id, not both"):
-        JoinPartyModal(party_id=party.id, party=PartyRef.by_alias("zak"), party_alias="zak")
+        JoinPartyModal(party_id=party.id, party=PartyByAlias("zak"), party_alias="zak")
     with pytest.raises(ValueError, match="Either party or party_id is required"):
         AddPartyMembersModal(party_alias="zak")
     with pytest.raises(ValueError, match="Pass either party or party_id, not both"):
-        AddPartyMembersModal(party_id=party.id, party=PartyRef.by_alias("zak"), party_alias="zak")
+        AddPartyMembersModal(party_id=party.id, party=PartyByAlias("zak"), party_alias="zak")
 
-    # 2. PartyRef.by_alias forwards alias-based PartyRef on submit (party_id stays None).
+    # 2. PartyByAlias forwards alias-based PartyRef on submit (party_id stays None).
     curr_time = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
     member = make_party_member(user_id=200, joined_at=curr_time)
     join_mock = AsyncMock(return_value=JoinPartyResult(party=party, member=member))
     monkeypatch.setattr(modals_module, "join_server_party", join_mock)
     on_joined = AsyncMock()
     alias_join_modal = JoinPartyModal(
-        party=PartyRef.by_alias("zak"),
+        party=PartyByAlias("zak"),
         party_alias="zak",
         on_success=on_joined,
         response_mode="public_message",
     )
-    assert alias_join_modal.party_ref == PartyRef.by_alias("zak")
+    assert alias_join_modal.party_ref == PartyByAlias("zak")
     assert alias_join_modal.party_id is None
     join_ix = _make_interaction(user_id=200)
     await alias_join_modal.on_submit(join_ix)  # type: ignore[arg-type]
     join_mock.assert_awaited_once_with(
         ctx=GuildContext(guild_id=1, guild=join_ix.guild),
         actor=join_ix.user,
-        party=PartyRef.by_alias("zak"),
-        data=JoinPartyInput(membership_type="permanent", raw_duration=None, bio=None),
+        party=PartyByAlias("zak"),
+        data=JoinPartyInput(membership_type=PartyMembershipType.PERMANENT, raw_duration=None, bio=None),
     )
     on_joined.assert_awaited_once()
 
@@ -1019,12 +1017,12 @@ async def test_join_and_add_modals_support_party_ref_by_alias_and_self_modal_not
     monkeypatch.setattr(modals_module, "add_members_to_party", add_mock)
     on_added = AsyncMock()
     alias_add_modal = AddPartyMembersModal(
-        party=PartyRef.by_alias("zak"),
+        party=PartyByAlias("zak"),
         party_alias="zak",
         on_success=on_added,
         response_mode="public_message",
     )
-    assert alias_add_modal.party_ref == PartyRef.by_alias("zak")
+    assert alias_add_modal.party_ref == PartyByAlias("zak")
     assert alias_add_modal.party_id is None
     alias_add_modal.members_select._values = [m1]
     add_ix = _make_interaction(user_id=100)
@@ -1032,9 +1030,9 @@ async def test_join_and_add_modals_support_party_ref_by_alias_and_self_modal_not
     add_mock.assert_awaited_once_with(
         ctx=GuildContext(guild_id=1, guild=add_ix.guild),
         actor=add_ix.user,
-        party=PartyRef.by_alias("zak"),
+        party=PartyByAlias("zak"),
         targets=[m1],
-        data=AddPartyMembersInput(membership_type="permanent", raw_duration=None),
+        data=AddPartyMembersInput(membership_type=PartyMembershipType.PERMANENT, raw_duration=None),
     )
     on_added.assert_awaited_once()
 
@@ -1109,7 +1107,7 @@ async def test_party_modal_maps_pydantic_validation_errors(monkeypatch: pytest.M
     # 1. JoinPartyModal validates inputs end-to-end and rejects before calling join_server_party.
     join_mock = AsyncMock()
     monkeypatch.setattr(modals_module, "join_server_party", join_mock)
-    modal = JoinPartyModal(party=PartyRef.by_alias("zak"), party_alias="zak")
+    modal = JoinPartyModal(party=PartyByAlias("zak"), party_alias="zak")
     modal.membership_radio._value = "temporary"
     modal.duration_input._value = "30s"
     modal.bio_input._value = "x" * 60
@@ -1159,7 +1157,7 @@ async def test_party_modal_maps_pydantic_validation_errors(monkeypatch: pytest.M
         raise AssertionError("Expected ValidationError")
 
     monkeypatch.setattr(modals_module, "join_server_party", AsyncMock(side_effect=bug_err))
-    bug_modal = JoinPartyModal(party=PartyRef.by_alias("zak"), party_alias="zak")
+    bug_modal = JoinPartyModal(party=PartyByAlias("zak"), party_alias="zak")
     bug_ix = _make_interaction(user_id=200)
     await bug_modal.on_submit(bug_ix)  # type: ignore[arg-type]
     bug_ix.followup.send.assert_not_awaited()

@@ -19,10 +19,10 @@ from services.party.types import (
     CreatePartyResult,
     JoinPartyResult,
     LeavePartyResult,
+    PartyById,
     PartyInfoCardData,
     PartyListViewData,
     PartyMembersViewData,
-    PartyRef,
     PartySelfInfoResult,
     UpdatePartySelfResult,
 )
@@ -346,6 +346,7 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
 
 def _assert_non_pinging_view_edit(mock_edit: AsyncMock, expected_view: object) -> None:
     mock_edit.assert_awaited_once()
+    assert mock_edit.await_args is not None
     kwargs = mock_edit.await_args.kwargs
     assert kwargs["view"] is expected_view
     assert kwargs["allowed_mentions"].to_dict() == {"parse": []}
@@ -634,13 +635,6 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     party = _make_party()
-    assert party.id is not None
-
-    with pytest.raises(ValueError, match=r"summary\.party_id is required"):
-        PartyInfoView(
-            view_ctx=ViewContext(author_id=100),
-            summary=replace(build_party_summary(party=party), party_id=None),  # type: ignore[arg-type]
-        )
 
     card_msg = SimpleNamespace(id=900, edit=AsyncMock())
     view = await PartyInfoView.from_party(
@@ -691,7 +685,7 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     join_ix.response.defer.assert_not_awaited()
     join_modal = join_ix.response.send_modal.call_args.args[0]
     assert isinstance(join_modal, JoinPartyModal)
-    assert join_modal.party_ref == PartyRef.by_id(party.id)
+    assert join_modal.party_ref == PartyById(party.id)
     assert join_modal.party_alias == "zak"
     assert join_modal.on_party_deleted == view.handle_party_missing
 
@@ -1067,7 +1061,7 @@ async def test_party_info_view_renders_non_pinging_role_pill_and_handles_deleted
         get_member=MagicMock(return_value=None),
         get_role=MagicMock(return_value=SimpleNamespace(id=555000)),
     )
-    fresh_view.view_ctx = replace(fresh_view.view_ctx, guild=cached_guild)  # type: ignore[arg-type]
+    fresh_view.view_ctx = replace(fresh_view.view_ctx, guild=cached_guild)
     members_page = PartyMembersPage(
         members=tuple(role_party.members),
         page=0,
@@ -1079,7 +1073,7 @@ async def test_party_info_view_renders_non_pinging_role_pill_and_handles_deleted
     assert "-# <@&555000> • 1 member" in _collect_text(fresh_view.container)
 
     # Once role is deleted from guild, refreshing hides the role pill cleanly.
-    fresh_view.view_ctx = replace(fresh_view.view_ctx, guild=uncached_guild)  # type: ignore[arg-type]
+    fresh_view.view_ctx = replace(fresh_view.view_ctx, guild=uncached_guild)
     fresh_view.set_summary_data(summary=build_party_summary(party=role_party))
     rendered = _collect_text(fresh_view.container)
     assert "<@&555000>" not in rendered

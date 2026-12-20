@@ -6,8 +6,9 @@ from unittest.mock import MagicMock
 import discord
 import pytest
 from pydantic import ValidationError
-from pydantic_core import InitErrorDetails, PydanticCustomError
+from pydantic_core import InitErrorDetails
 
+from data.common.validators import build_field_error
 from data.party.constants import (
     DEFAULT_TEMP_PARTY_DURATION,
     MAX_TEMP_PARTY_SECONDS,
@@ -44,6 +45,7 @@ from services.party.validation import (
     validate_party_membership_type,
     validate_party_name,
 )
+from tests.services.party.helpers import assert_party_error_context
 from utils.constants import MAX_BIGINT
 from utils.duration import DurationErrorCode, DurationErrorContext
 
@@ -86,7 +88,7 @@ def test_validate_party_alias():
         with pytest.raises(PartyError) as exc_info:
             validate_party_alias(alias=bad_format)
         assert exc_info.value.code is PartyErrorCode.ALIAS_INVALID_FORMAT
-        assert exc_info.value.context.limit == PARTY_ALIAS_MAX_LENGTH
+        assert assert_party_error_context(exc_info.value).limit == PARTY_ALIAS_MAX_LENGTH
 
     assert len(PARTY_RESERVED_ALIASES) == 17
     assert {"avail", "promote", "demote", "move", "mv"} <= PARTY_RESERVED_ALIASES
@@ -97,7 +99,7 @@ def test_validate_party_alias():
         with pytest.raises(PartyError) as exc_info:
             validate_party_alias(alias=f" {reserved.upper()} ")
         assert exc_info.value.code is PartyErrorCode.ALIAS_RESERVED
-        assert exc_info.value.context.alias == reserved
+        assert assert_party_error_context(exc_info.value).alias == reserved
         assert validate_party_alias(alias=f" {reserved.upper()} ", allow_reserved=True) == reserved
 
 
@@ -209,7 +211,7 @@ def test_validate_party_channel():
         with pytest.raises(PartyError) as id_exc:
             validate_party_channel(channel=bad_obj, guild_id=guild_id)
         assert id_exc.value.code is PartyErrorCode.CHANNEL_INVALID_TYPE
-        assert id_exc.value.context.channel_id is None
+        assert assert_party_error_context(id_exc.value).channel_id is None
 
     # Rejects channels missing guild ownership or belonging to another guild.
     for bad_guild_channel in (
@@ -231,7 +233,7 @@ def test_validate_party_channel():
         with pytest.raises(PartyError) as guild_exc:
             validate_party_channel(channel=bad_guild_channel, guild_id=guild_id)
         assert guild_exc.value.code is PartyErrorCode.CHANNEL_INVALID_TYPE
-        assert guild_exc.value.context.channel_id == str(bad_guild_channel.id)
+        assert assert_party_error_context(guild_exc.value).channel_id == str(bad_guild_channel.id)
 
     # Rejects disallowed channel types and non-ChannelType type values.
     for bad_type in (
@@ -252,19 +254,23 @@ def test_validate_party_channel():
         with pytest.raises(PartyError) as type_exc:
             validate_party_channel(channel=bad_type_channel, guild_id=guild_id)
         assert type_exc.value.code is PartyErrorCode.CHANNEL_INVALID_TYPE
-        assert type_exc.value.context.channel_id == "555020"
+        assert assert_party_error_context(type_exc.value).channel_id == "555020"
 
 
 def test_party_pydantic_input_models_and_error_mapping() -> None:
     # Permanent join ignores invalid raw_duration and normalizes bio.
-    perm_join = JoinPartyInput(membership_type="permanent", raw_duration="not a duration", bio="  NL 260  ")
+    perm_join = JoinPartyInput(
+        membership_type=PartyMembershipType.PERMANENT,
+        raw_duration="not a duration",
+        bio="  NL 260  ",
+    )
     assert perm_join.duration is None
     assert perm_join.bio == "NL 260"
 
     # Temporary join validates both raw_duration and bio and collects both errors together.
     with pytest.raises(ValidationError) as join_exc:
         JoinPartyInput(
-            membership_type="temporary",
+            membership_type=PartyMembershipType.TEMPORARY,
             raw_duration="30s",
             bio="b" * (PARTY_BIO_MAX_LENGTH + 1),
         )
@@ -277,7 +283,7 @@ def test_party_pydantic_input_models_and_error_mapping() -> None:
         CreatePartyInput(
             name="   ",
             alias="CREATE",
-            category="boss",
+            category=PartyCategory.BOSS,
             description="d" * (PARTY_DESCRIPTION_MAX_LENGTH + 1),
             creator_bio="b" * (PARTY_BIO_MAX_LENGTH + 1),
         )
@@ -302,7 +308,7 @@ def test_party_pydantic_input_models_and_error_mapping() -> None:
     assert [err.code for err in mapped_self] == [PartyErrorCode.BIO_TOO_LONG]
 
     with pytest.raises(ValidationError) as add_exc:
-        AddPartyMembersInput(membership_type="temporary", raw_duration="nonsense")
+        AddPartyMembersInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="nonsense")
     mapped_add = map_party_validation_error(error=add_exc.value)
     assert mapped_add is not None
     assert [err.code for err in mapped_add] == [DurationErrorCode.UNPARSEABLE]
@@ -327,7 +333,11 @@ def test_validate_party_enums_and_duration_ctx_edge_cases() -> None:
         validate_party_membership_type(membership_type="invalid")
 
     def _make_duration_error(ctx: dict[str, object]) -> ValidationError:
-        custom = PydanticCustomError(PartyFieldErrorType.DURATION_INVALID, "invalid duration", ctx)
+        custom = build_field_error(
+            error_type=PartyFieldErrorType.DURATION_INVALID,
+            message_template="invalid duration",
+            context=ctx,
+        )
         return ValidationError.from_exception_data(
             "duration_test",
             [InitErrorDetails(type=custom, loc=("raw_duration",), input="bad")],

@@ -13,7 +13,7 @@ from data.party.constants import (
     PARTY_MAX_MEMBERS,
     PARTY_NAME_MAX_LENGTH,
 )
-from services.errors import EMPTY_ERROR_CONTEXT, CommonErrorCode, EmptyErrorContext, ServiceError
+from services.errors import CommonErrorCode, ServiceError
 from utils.duration import DurationErrorCode, DurationErrorContext
 
 
@@ -105,7 +105,7 @@ class PartyErrorContext:
 
 
 PartyCode = PartyErrorCode | DurationErrorCode | Literal[CommonErrorCode.GUILD_ONLY]
-PartyContext = PartyErrorContext | DurationErrorContext | EmptyErrorContext
+PartyContext = PartyErrorContext | DurationErrorContext
 
 
 class PartyError(ServiceError[PartyCode, PartyContext]):
@@ -113,7 +113,7 @@ class PartyError(ServiceError[PartyCode, PartyContext]):
 
     @classmethod
     def guild_only(cls) -> Self:
-        return cls(code=CommonErrorCode.GUILD_ONLY, context=EMPTY_ERROR_CONTEXT)
+        return cls(code=CommonErrorCode.GUILD_ONLY, context=PartyErrorContext())
 
     @classmethod
     def duration(

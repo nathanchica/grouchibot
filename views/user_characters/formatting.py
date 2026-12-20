@@ -14,19 +14,20 @@ from services.classicrank.constants import (
     CLASSICRANK_DEFAULT_WORLD,
     CLASSICRANK_SITE_URL,
 )
-from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode, ClassicRankErrorContext
+from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 from services.classicrank.types import ClassicRankLookupResult
-from services.errors import CommonErrorCode, EmptyErrorContext
+from services.errors import CommonErrorCode
 from services.user_characters.errors import (
     UserCharactersError,
     UserCharactersErrorCode,
-    UserCharactersErrorContext,
 )
 from services.user_characters.types import (
-    CharacterAddLookupStatus,
+    FoundCharacterRegistration,
+    MissingCharacterRegistration,
     PrepareAddUserCharacterResult,
     RemoveUserCharacterResult,
     ServerCharactersSnapshot,
+    UnavailableCharacterRegistration,
     UserCharactersSnapshot,
 )
 from utils.constants import GUILD_ONLY_ERROR
@@ -88,7 +89,7 @@ def format_character_register_prompt(
     prepared: PrepareAddUserCharacterResult,
     target_user_id: int | None = None,
 ) -> str:
-    """Formats the registration confirmation prompt based on the ClassicRank lookup status."""
+    """Formats the registration confirmation prompt based on the ClassicRank lookup outcome."""
     escaped_name = escape_discord_text(text=prepared.character_name, escape_brackets=True)
     target = f"<@{target_user_id}>" if target_user_id is not None else None
     confirm_line = (
@@ -96,12 +97,12 @@ def format_character_register_prompt(
         if target is not None
         else f"Are you sure you typed your character name correctly and still want to register **{escaped_name}**?"
     )
-    match prepared.lookup_status:
-        case CharacterAddLookupStatus.FOUND:
+    match prepared:
+        case FoundCharacterRegistration():
             if target is not None:
                 return f"Please confirm that this is {target}'s character"
             return CHARACTER_REGISTER_CONFIRM_PROMPT
-        case CharacterAddLookupStatus.NOT_FOUND:
+        case MissingCharacterRegistration():
             owner_scope = "the character" if target is not None else "your character"
             return (
                 f"Character **{escaped_name}** was not found on ClassicRank. "
@@ -109,14 +110,14 @@ def format_character_register_prompt(
                 "(only Windia is currently supported).\n"
                 f"{confirm_line}"
             )
-        case CharacterAddLookupStatus.UNAVAILABLE:
+        case UnavailableCharacterRegistration():
             return f"Could not fetch character info for **{escaped_name}** from ClassicRank right now.\n{confirm_line}"
         case _:
-            assert_never(prepared.lookup_status)
+            assert_never(prepared)
 
 
 def _normalize_profile_url(*, profile_url: str | None) -> str | None:
-    if not isinstance(profile_url, str):
+    if profile_url is None:
         return None
     return normalize_http_url(url=profile_url, max_length=CLASSICRANK_URL_MAX_LENGTH)
 
@@ -135,9 +136,7 @@ def format_user_character_list_entry(
     profile_url = _normalize_profile_url(profile_url=classicrank_character.profile_url)
     name_display = f"[{escaped_name}]({profile_url})" if profile_url is not None else escaped_name
 
-    raw_job = (
-        normalize_single_line(text=classicrank_character.job) if isinstance(classicrank_character.job, str) else None
-    )
+    raw_job = normalize_single_line(text=classicrank_character.job) if classicrank_character.job is not None else None
     if raw_job is not None:
         job_display = escape_discord_text(text=raw_job, escape_brackets=True)
         details = f"{job_display} Lv. {classicrank_character.level}"
@@ -240,7 +239,7 @@ def format_character_view_header(*, character: ClassicRankCharacter) -> str:
 
 def format_character_view_details(*, character: ClassicRankCharacter) -> str:
     """Formats the stacked Job, Level, and In-Game Fame lines for `CharacterView`."""
-    raw_job = normalize_single_line(text=character.job) if isinstance(character.job, str) else None
+    raw_job = normalize_single_line(text=character.job) if character.job is not None else None
     job_display = escape_discord_text(text=raw_job, escape_brackets=True) if raw_job is not None else "Unknown"
     return "\n".join(
         (
@@ -260,13 +259,6 @@ def format_character_view_footer(*, result: ClassicRankLookupResult) -> str:
 
 def format_classicrank_error_message(*, error: ClassicRankError) -> str:
     """Formats a user-facing error message for ClassicRank lookup validation and API failures."""
-    if (
-        not isinstance(error, ClassicRankError)
-        or not isinstance(error.code, ClassicRankErrorCode)
-        or not isinstance(error.context, ClassicRankErrorContext)
-    ):
-        raise TypeError(f"Unsupported ClassicRank error: {type(error).__name__}")
-
     ctx = error.context
     match error.code:
         case ClassicRankErrorCode.INVALID_NAME:
@@ -305,20 +297,12 @@ def format_classicrank_error_message(*, error: ClassicRankError) -> str:
 
 def format_user_characters_error_message(*, error: UserCharactersError, target_user_id: int | None = None) -> str:
     """Formats a user-facing error message for expected user characters domain and validation rejections."""
-    if not isinstance(error, UserCharactersError):
-        raise TypeError(f"Unsupported user characters error: {type(error).__name__}")
-
     if error.code is CommonErrorCode.GUILD_ONLY:
-        if not isinstance(error.context, EmptyErrorContext):
-            raise TypeError(f"Unsupported user characters error: {type(error).__name__} ({error.code!r})")
         return GUILD_ONLY_ERROR
-
-    if not isinstance(error.code, UserCharactersErrorCode) or not isinstance(error.context, UserCharactersErrorContext):
-        raise TypeError(f"Unsupported user characters error: {type(error).__name__} ({error.code!r})")
 
     ctx = error.context
     target = f"<@{target_user_id}>" if target_user_id is not None else None
-    is_admin_action = isinstance(ctx.action, str) and ctx.action.startswith("admin")
+    is_admin_action = ctx.action is not None and ctx.action.startswith("admin")
     match error.code:
         case UserCharactersErrorCode.NAME_MISSING:
             if ctx.action == "admin_add":

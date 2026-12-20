@@ -251,6 +251,7 @@ async def test_execute_mention_fame_success_and_lock_serialization():
 
     assert res2 == MentionFameResult(status="already_executed")
     mock_inc.assert_awaited_once()
+    assert mock_inc.await_args is not None
     assert mock_inc.await_args.kwargs["server_id"] == 111
     assert mock_inc.await_args.kwargs["giver_id"] == ACTOR_ID
     assert mock_inc.await_args.kwargs["receiver_ids"] == [TARGET_1_ID]

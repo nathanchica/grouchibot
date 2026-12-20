@@ -153,10 +153,8 @@ async def parse_availability_mention_args(
         syntax = parse_availability_command_syntax(args=args)
     except AvailabilityError as err:
         resolved_action: AvailabilityMentionAction | None = None
-        if err.code is not AvailabilityErrorCode.PARSE_UNKNOWN_ACTION:
-            err_action = getattr(err.context, "action", None)
-            if isinstance(err_action, str):
-                resolved_action = _CANONICAL_AVAILABILITY_MENTION_ACTIONS.get(err_action)
+        if err.code is not AvailabilityErrorCode.PARSE_UNKNOWN_ACTION and err.context.action is not None:
+            resolved_action = _CANONICAL_AVAILABILITY_MENTION_ACTIONS.get(err.context.action)
         return AvailabilityMentionParseResult(error=err, action=resolved_action)
 
     if syntax.action == "view" and syntax.target_user_id is not None:

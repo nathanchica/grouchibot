@@ -42,8 +42,8 @@ from services.party.types import (
     DeletePartyResult,
     EditPartyResult,
     JoinPartyResult,
+    PartyByAlias,
     PartyCommandScope,
-    PartyRef,
 )
 from services.party.validation import validate_party_alias
 from utils.constants import GENERIC_ERROR
@@ -240,7 +240,7 @@ async def handle_slash_party_join(
         await send_modal_public_embed(interaction=submit_interaction, embed=embed)
 
     modal = JoinPartyModal(
-        party=PartyRef.by_alias(validated_alias),
+        party=PartyByAlias(validated_alias),
         party_alias=validated_alias,
         author_id=interaction.user.id,
         on_success=_on_joined,
@@ -264,7 +264,7 @@ async def handle_slash_party_edit(
         edit_ctx = await prepare_party_edit(
             ctx=ctx,
             actor=interaction.user,
-            party=PartyRef.by_alias(alias),
+            party=PartyByAlias(alias),
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
@@ -371,7 +371,7 @@ async def handle_slash_party_view(
     try:
         data = await load_party_info_card(
             ctx=ctx,
-            party=PartyRef.by_alias(alias),
+            party=PartyByAlias(alias),
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
@@ -421,7 +421,7 @@ async def handle_slash_party_availability(
         result = await load_party_availability(
             ctx=ctx,
             requester=interaction.user,
-            party=PartyRef.by_alias(alias),
+            party=PartyByAlias(alias),
             raw_when=when,
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
@@ -476,7 +476,7 @@ async def handle_slash_party_leave(
         result = await leave_server_party(
             ctx=ctx,
             actor=interaction.user,
-            party=PartyRef.by_alias(alias),
+            party=PartyByAlias(alias),
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
@@ -530,7 +530,7 @@ async def handle_slash_party_add(
             await send_modal_public_embed(interaction=submit_interaction, embed=embed)
 
         modal = AddPartyMembersModal(
-            party=PartyRef.by_alias(validated_alias),
+            party=PartyByAlias(validated_alias),
             party_alias=validated_alias,
             author_id=interaction.user.id,
             on_success=_on_added,
@@ -544,7 +544,7 @@ async def handle_slash_party_add(
         outcome = await add_members_to_party(
             ctx=ctx,
             actor=interaction.user,
-            party=PartyRef.by_alias(alias),
+            party=PartyByAlias(alias),
             targets=(user,),
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
@@ -584,7 +584,7 @@ async def handle_slash_party_remove(
         result = await remove_member_from_party(
             ctx=ctx,
             actor=interaction.user,
-            party=PartyRef.by_alias(alias),
+            party=PartyByAlias(alias),
             target=user,
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
@@ -625,8 +625,8 @@ async def handle_slash_party_move(
         outcome = await move_member_between_parties(
             ctx=ctx,
             actor=interaction.user,
-            from_party=PartyRef.by_alias(from_party),
-            to_party=PartyRef.by_alias(to_party),
+            from_party=PartyByAlias(from_party),
+            to_party=PartyByAlias(to_party),
             target=user,
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
@@ -671,7 +671,7 @@ async def handle_slash_party_promote(
         outcome = await promote_members_to_leaders(
             ctx=ctx,
             actor=interaction.user,
-            party=PartyRef.by_alias(alias),
+            party=PartyByAlias(alias),
             targets=(user,),
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
@@ -711,7 +711,7 @@ async def handle_slash_party_demote(
         outcome = await demote_leaders_from_party(
             ctx=ctx,
             actor=interaction.user,
-            party=PartyRef.by_alias(alias),
+            party=PartyByAlias(alias),
             targets=(user,),
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
@@ -750,7 +750,7 @@ async def handle_slash_party_self(
         self_info = await get_party_self_info(
             ctx=ctx,
             actor=interaction.user,
-            party=PartyRef.by_alias(alias),
+            party=PartyByAlias(alias),
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
@@ -795,7 +795,7 @@ async def handle_slash_party_delete(
         delete_ctx = await prepare_party_delete(
             ctx=ctx,
             actor=interaction.user,
-            party=PartyRef.by_alias(alias),
+            party=PartyByAlias(alias),
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
@@ -859,7 +859,7 @@ async def handle_slash_party_channel(
         channel_ctx = await prepare_party_channel_edit(
             ctx=ctx,
             actor=interaction.user,
-            party=PartyRef.by_alias(alias),
+            party=PartyByAlias(alias),
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:

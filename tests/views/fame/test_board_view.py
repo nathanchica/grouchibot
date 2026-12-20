@@ -1,13 +1,13 @@
 import asyncio
 import io
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
 
 from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
 from services.errors import DatabaseUnavailableError
+from tests.views.helpers import defer_auth_ok, make_mock_message, make_view_interaction
 from utils.constants import GENERIC_ERROR
 from utils.user import ResolvedUserProfile
 from views.common import ViewContext
@@ -30,23 +30,6 @@ def _make_board_page(*, page: int = 0, page_size: int = 2, total_count: int = 4)
         total_count=total_count,
         total_pages=total_pages,
     )
-
-
-def _make_interaction(*, guild_id: int = 1) -> SimpleNamespace:
-    guild = SimpleNamespace(id=guild_id, name="Test Guild", icon=None)
-    response = SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock())
-    return SimpleNamespace(
-        guild=guild,
-        client=SimpleNamespace(),
-        response=response,
-        followup=SimpleNamespace(send=AsyncMock()),
-        edit_original_response=AsyncMock(),
-    )
-
-
-async def _defer_auth_ok(*, interaction: object, **_kwargs: object) -> bool:
-    await interaction.response.defer()  # type: ignore[attr-defined]
-    return True
 
 
 async def test_fame_board_view_validates_page_size_and_builds_current_payload(
@@ -103,13 +86,13 @@ async def test_fame_board_pagination_requires_caller_and_loads_next_page_with_ca
     load_page_mock = AsyncMock(return_value=page1)
     monkeypatch.setattr(board_view_module, "load_server_fame_board_page", load_page_mock)
 
-    denied = _make_interaction()
-    await view.next_button.callback(denied)  # type: ignore[arg-type]
+    denied = make_view_interaction()
+    await view.next_button.callback(denied)
     denied.response.defer.assert_not_awaited()
     load_page_mock.assert_not_awaited()
 
     monkeypatch.setattr(
-        board_view_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok)
+        board_view_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=defer_auth_ok)
     )
     resolve_profiles_mock = AsyncMock(return_value={"102": carol, "103": dave})
     monkeypatch.setattr(board_view_module, "resolve_user_profiles", resolve_profiles_mock)
@@ -131,8 +114,8 @@ async def test_fame_board_pagination_requires_caller_and_loads_next_page_with_ca
     )
     monkeypatch.setattr(board_view_module, "build_fame_board_payload", payload_mock)
 
-    next_interaction = _make_interaction()
-    await view.next_button.callback(next_interaction)  # type: ignore[arg-type]
+    next_interaction = make_view_interaction()
+    await view.next_button.callback(next_interaction)
 
     assert view.page == 1
     assert view.guild is next_interaction.guild
@@ -149,16 +132,16 @@ async def test_fame_board_pagination_requires_caller_and_loads_next_page_with_ca
     )
 
     # Clicking next while already on the last page defers cleanly without fetching.
-    edge_interaction = _make_interaction()
-    await view.next_button.callback(edge_interaction)  # type: ignore[arg-type]
+    edge_interaction = make_view_interaction()
+    await view.next_button.callback(edge_interaction)
     edge_interaction.response.defer.assert_awaited_once_with()
     assert load_page_mock.await_count == 1
 
     # Clicking prev on fallback (file=None) passes attachments=[] to clear old image
     load_page_mock.return_value = page0
     resolve_profiles_mock.return_value = {"100": alice, "101": bob}
-    prev_interaction = _make_interaction()
-    await view.prev_button.callback(prev_interaction)  # type: ignore[arg-type]
+    prev_interaction = make_view_interaction()
+    await view.prev_button.callback(prev_interaction)
     assert payload_mock.await_args_list[1].kwargs["render_seq"] == 2
     prev_interaction.edit_original_response.assert_awaited_once_with(
         embed=fallback_embed,
@@ -177,7 +160,7 @@ async def test_fame_board_pagination_handles_db_error_and_timeout(
     )
 
     monkeypatch.setattr(
-        board_view_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok)
+        board_view_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=defer_auth_ok)
     )
     monkeypatch.setattr(
         board_view_module,
@@ -187,22 +170,22 @@ async def test_fame_board_pagination_handles_db_error_and_timeout(
     notice_mock = AsyncMock()
     monkeypatch.setattr(board_view_module, "send_ephemeral_notice", notice_mock)
 
-    interaction = _make_interaction()
-    await view.next_button.callback(interaction)  # type: ignore[arg-type]
+    interaction = make_view_interaction()
+    await view.next_button.callback(interaction)
 
     assert view.page == 0
     notice_mock.assert_awaited_once_with(interaction=interaction, message=GENERIC_ERROR)
     interaction.edit_original_response.assert_not_awaited()
 
-    message = SimpleNamespace(id=555, edit=AsyncMock())
-    view.message = message  # type: ignore[assignment]
+    message = make_mock_message(message_id=555)
+    view.message = message
     await view.on_timeout()
     assert view.prev_button.disabled is True
     assert view.next_button.disabled is True
     message.edit.assert_awaited_once_with(view=view)
 
     message.edit = AsyncMock(
-        side_effect=discord.NotFound(response=SimpleNamespace(status=404, reason="Not Found"), message="gone")  # type: ignore[arg-type]
+        side_effect=discord.NotFound(response=MagicMock(status=404, reason="Not Found"), message="gone")
     )
     await view.on_timeout()
 
@@ -232,13 +215,13 @@ async def test_fame_board_on_timeout_serializes_with_inflight_pagination_edit(
         del kwargs
         events.append("timeout_edit")
 
-    interaction = _make_interaction()
+    interaction = make_view_interaction()
     interaction.edit_original_response = AsyncMock(side_effect=slow_edit_original_response)
-    message = SimpleNamespace(id=555, edit=AsyncMock(side_effect=record_timeout_edit))
-    view.message = message  # type: ignore[assignment]
+    message = make_mock_message(message_id=555, edit=AsyncMock(side_effect=record_timeout_edit))
+    view.message = message
 
     monkeypatch.setattr(
-        board_view_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok)
+        board_view_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=defer_auth_ok)
     )
     monkeypatch.setattr(board_view_module, "load_server_fame_board_page", AsyncMock(return_value=page1))
     monkeypatch.setattr(
@@ -253,7 +236,7 @@ async def test_fame_board_on_timeout_serializes_with_inflight_pagination_edit(
         AsyncMock(return_value=FameBoardPayload(embed=None, file=next_file)),
     )
 
-    page_task = asyncio.create_task(view.next_button.callback(interaction))  # type: ignore[arg-type]
+    page_task = asyncio.create_task(view.next_button.callback(interaction))
     await edit_started.wait()
     timeout_task = asyncio.create_task(view.on_timeout())
     await asyncio.sleep(0)

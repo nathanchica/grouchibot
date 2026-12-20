@@ -188,9 +188,7 @@ def build_character_profile_items(*, result: ClassicRankLookupResult) -> Charact
         discord.ui.TextDisplay(format_character_view_header(character=character)),
         discord.ui.TextDisplay(format_character_view_details(character=character)),
     ]
-    photo_url = (
-        character.photo_url.strip() if isinstance(character.photo_url, str) and character.photo_url.strip() else None
-    )
+    photo_url = character.photo_url.strip() if character.photo_url is not None and character.photo_url.strip() else None
 
     container_items: list[discord.ui.Item] = []
     if photo_url is not None:

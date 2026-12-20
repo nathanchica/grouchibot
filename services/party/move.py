@@ -1,8 +1,11 @@
+from typing import NoReturn, assert_never
+
 import discord
 
 from data.common.errors import PartyCapacityError
 from data.metrics.constants import MetricName
 from data.party.constants import PartyAccess
+from data.party.models import Party
 from data.party.mutations import move_party_member
 from data.party.queries import get_party
 from services.context import GuildContext
@@ -23,10 +26,23 @@ from services.party.role_sync import (
 from services.party.scheduler import invalidate_party_member_expiration
 from services.party.types import (
     MovePartyMemberOutcome,
+    PartyByAlias,
+    PartyById,
     PartyRef,
     PartyRoleWarningCode,
 )
 from utils.metrics import increment_metric
+
+
+def _raise_missing_moved_party(*, party_ref: PartyRef, loaded_party: Party) -> NoReturn:
+    """Raises `PartyError.not_found` preserving whether the caller referenced the party by alias or ID."""
+    match party_ref:
+        case PartyByAlias():
+            raise PartyError.not_found(alias=loaded_party.alias)
+        case PartyById():
+            raise PartyError.not_found(party_id=str(loaded_party.id))
+        case _:
+            assert_never(party_ref)
 
 
 async def move_member_between_parties(
@@ -55,10 +71,6 @@ async def move_member_between_parties(
         action="move",
     ) as (loaded_from, loaded_to, locked_now):
         await ensure_leader_or_admin(ctx=party_ctx, party=loaded_to, actor=actor, action="move")
-        if loaded_from.id is None:
-            raise RuntimeError(f"Party '{loaded_from.alias}' is missing id")
-        if loaded_to.id is None:
-            raise RuntimeError(f"Party '{loaded_to.alias}' is missing id")
 
         source_member = next((m for m in loaded_from.members if m.user_id == target_id), None)
         cleared_expires_at = source_member.expires_at if source_member is not None else None
@@ -87,14 +99,8 @@ async def move_member_between_parties(
                 include_expired=True,
             )
             if existing_from is None:
-                raise PartyError.not_found(
-                    alias=loaded_from.alias if from_party.alias is not None else None,
-                    party_id=None if from_party.alias is not None else str(loaded_from.id),
-                )
-            raise PartyError.not_found(
-                alias=loaded_to.alias if to_party.alias is not None else None,
-                party_id=None if to_party.alias is not None else str(loaded_to.id),
-            )
+                _raise_missing_moved_party(party_ref=from_party, loaded_party=loaded_from)
+            _raise_missing_moved_party(party_ref=to_party, loaded_party=loaded_to)
 
         from_party_model = result.from_party
         to_party_model = result.to_party
@@ -112,12 +118,7 @@ async def move_member_between_parties(
     )
 
     unassign_warnings: tuple[PartyRoleWarningCode, ...] = ()
-    if (
-        party_ctx.guild is not None
-        and removed_from_source
-        and from_party_model.role_id is not None
-        and from_party_model.id is not None
-    ):
+    if party_ctx.guild is not None and removed_from_source and from_party_model.role_id is not None:
         unassign_warnings = await sync_party_role_for_users(
             ctx=party_ctx,
             spec=MemberRoleSyncSpec(
@@ -131,12 +132,7 @@ async def move_member_between_parties(
         )
 
     assign_warnings: tuple[PartyRoleWarningCode, ...] = ()
-    if (
-        party_ctx.guild is not None
-        and added_to_destination
-        and to_party_model.role_id is not None
-        and to_party_model.id is not None
-    ):
+    if party_ctx.guild is not None and added_to_destination and to_party_model.role_id is not None:
         assign_reason = (
             f"Moved from party '{from_party_model.alias}' to '{to_party_model.alias}'"
             if removed_from_source

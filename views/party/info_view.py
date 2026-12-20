@@ -2,6 +2,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Literal, Self
+from uuid import UUID
 
 import discord
 
@@ -14,7 +15,7 @@ from services.party.members import (
     leave_server_party,
 )
 from services.party.queries import build_party_summary, load_party_info_card, load_party_members_page
-from services.party.types import JoinPartyResult, PartyId, PartyRef, PartyRoleWarningCode, UpdatePartySelfResult
+from services.party.types import JoinPartyResult, PartyById, PartyRoleWarningCode, UpdatePartySelfResult
 from utils.constants import GENERIC_ERROR
 from utils.interactions import (
     DeferredNoticeMode,
@@ -99,7 +100,7 @@ class _PartyViewMembersButton(discord.ui.Button["PartyInfoView"]):
         try:
             data = await load_party_members_page(
                 ctx=ctx,
-                party=PartyRef.by_id(view.party_id),
+                party=PartyById(view.party_id),
                 page=0,
                 page_size=view.page_size,
                 existing_display_names=view.display_names,
@@ -150,7 +151,7 @@ class _PartyMyInfoButton(discord.ui.Button["PartyInfoView"]):
             self_info = await get_party_self_info(
                 ctx=ctx,
                 actor=interaction.user,
-                party=PartyRef.by_id(view.party_id),
+                party=PartyById(view.party_id),
             )
         except PartyError as err:
             if err.code is PartyErrorCode.PARTY_NOT_FOUND:
@@ -205,7 +206,7 @@ class _PartyLeaveButton(discord.ui.Button["PartyInfoView"]):
             result = await leave_server_party(
                 ctx=ctx,
                 actor=interaction.user,
-                party=PartyRef.by_id(view.party_id),
+                party=PartyById(view.party_id),
             )
         except PartyError as err:
             if err.code is PartyErrorCode.PARTY_NOT_FOUND:
@@ -292,7 +293,7 @@ class _PartyReturnToInfoButton(discord.ui.Button["PartyInfoView"]):
         try:
             data = await load_party_info_card(
                 ctx=ctx,
-                party=PartyRef.by_id(view.party_id),
+                party=PartyById(view.party_id),
                 existing_display_names=view.display_names,
             )
         except PartyError as err:
@@ -335,15 +336,13 @@ class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
         known_role_id: int | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> None:
-        if summary.party_id is None:
-            raise ValueError("summary.party_id is required for PartyInfoView")
         if page_size <= 0:
             raise ValueError("page_size must be positive")
         if mode == "members" and members_page is None:
             raise ValueError("members_page is required when mode='members'")
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx
-        self.party_id: PartyId = summary.party_id
+        self.party_id: UUID = summary.party_id
         self.summary = summary
         self.members_page = members_page
         self.display_names: dict[str, str] = dict(display_names) if display_names is not None else {}
@@ -550,7 +549,7 @@ class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
         if self.mode == "info" and target_page is None:
             info_data = await load_party_info_card(
                 ctx=ctx,
-                party=PartyRef.by_id(self.party_id),
+                party=PartyById(self.party_id),
                 existing_display_names=self.display_names,
             )
             self.display_names.update(info_data.display_names)
@@ -560,7 +559,7 @@ class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
         requested_page = self.page if target_page is None else target_page
         members_data = await load_party_members_page(
             ctx=ctx,
-            party=PartyRef.by_id(self.party_id),
+            party=PartyById(self.party_id),
             page=requested_page,
             page_size=self.page_size,
             existing_display_names=self.display_names,

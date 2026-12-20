@@ -126,7 +126,7 @@ async def test_build_server_characters_list_view_empty_single_and_paginated() ->
         )
 
     # Single-page non-empty view has select dropdown, no pagination buttons, and stays active until timeout.
-    single_msg = SimpleNamespace(id=777, edit=AsyncMock())
+    single_msg = MagicMock(spec=discord.Message, id=777, edit=AsyncMock())
     single_view = build_server_characters_list_view(
         view_ctx=view_ctx,
         snapshot=_make_snapshot(count=2),
@@ -280,6 +280,7 @@ async def test_build_server_characters_list_view_empty_single_and_paginated() ->
 
 def _assert_reset_edit(*, edit_mock: AsyncMock, view: ServerCharactersListView) -> None:
     edit_mock.assert_awaited_once()
+    assert edit_mock.await_args is not None
     kwargs = edit_mock.await_args.kwargs
     assert kwargs["view"] is view
     assert kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
@@ -290,7 +291,7 @@ async def test_server_characters_list_view_select_callback_and_guards(
 ) -> None:
     view_ctx = ViewContext(author_id=222, embed_color=0xABCDEF)
     snapshot = _make_snapshot(count=16)
-    list_msg = SimpleNamespace(id=888, edit=AsyncMock())
+    list_msg = MagicMock(spec=discord.Message, id=888, edit=AsyncMock())
     view = build_server_characters_list_view(view_ctx=view_ctx, snapshot=snapshot, page_size=15)
     view.message = list_msg
 

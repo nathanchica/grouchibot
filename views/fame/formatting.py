@@ -7,8 +7,8 @@ import discord
 from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
 from data.fame.types import UserFameTotalEntry
 from data.server_config.constants import DEFAULT_EMBED_COLOR
-from services.errors import CommonErrorCode, EmptyErrorContext
-from services.fame.errors import FameError, FameErrorCode, FameErrorContext
+from services.errors import CommonErrorCode
+from services.fame.errors import FameError, FameErrorCode
 from utils.constants import GUILD_ONLY_ERROR
 from utils.text import (
     escape_discord_text,
@@ -74,19 +74,10 @@ def format_fame_reply_message(
 
 def format_fame_error_message(*, error: FameError) -> str:
     """Formats a user-facing error message for expected fame domain rule rejections."""
-    if not isinstance(error, FameError):
-        raise TypeError(f"Unsupported fame error: {type(error).__name__}")
-
-    if error.code is CommonErrorCode.GUILD_ONLY:
-        if not isinstance(error.context, EmptyErrorContext):
-            raise TypeError(f"Unsupported fame error: {type(error).__name__} ({error.code!r})")
-        return GUILD_ONLY_ERROR
-
-    if not isinstance(error.code, FameErrorCode) or not isinstance(error.context, FameErrorContext):
-        raise TypeError(f"Unsupported fame error: {type(error).__name__} ({error.code!r})")
-
     ctx = error.context
     match error.code:
+        case CommonErrorCode.GUILD_ONLY:
+            return GUILD_ONLY_ERROR
         case FameErrorCode.PARSE_MISSING_TARGETS:
             return "Please mention at least one user (e.g. `@user`)."
         case FameErrorCode.PARSE_TOO_MANY_TARGETS:

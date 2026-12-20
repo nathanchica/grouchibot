@@ -22,7 +22,7 @@ from data.classicrank.validators import (
     normalize_classicrank_text,
     normalize_classicrank_world,
 )
-from data.common.validators import normalize_http_url
+from data.common.validators import normalize_http_url, validate_positive_float
 from services.classicrank.constants import (
     CLASSICRANK_API_KEY_ENV_VAR,
     CLASSICRANK_BASE_URL,
@@ -39,6 +39,7 @@ from services.classicrank.constants import (
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 from services.classicrank.types import ClassicRankApiBatch, ClassicRankCharacter
 from utils.constants import MAX_BIGINT, MIN_BIGINT
+from utils.validation import is_strict_int
 
 _UNSAFE_UNICODE_CATEGORIES: Final[frozenset[str]] = frozenset({"Cc", "Cf", "Cs"})
 _FORBIDDEN_NAME_CHARS: Final[frozenset[str]] = frozenset({"/", "\\", "?", "#", ",", "%"})
@@ -266,18 +267,16 @@ class ClassicRankClient:
             raise ValueError("base_url must be non-empty")
 
         normalized_world = normalize_classicrank_world(world=world)
+        validated_timeout = validate_positive_float(value=timeout_seconds, name="timeout_seconds")
 
-        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int | float) or timeout_seconds <= 0:
-            raise ValueError("timeout_seconds must be positive")
-
-        if isinstance(batch_limit, bool) or not isinstance(batch_limit, int) or batch_limit <= 0:
+        if not is_strict_int(batch_limit) or batch_limit <= 0:
             raise ValueError("batch_limit must be a positive integer")
 
         self._base_url = normalized_base_url
         self._world = normalized_world
         self._api_key = get_classicrank_api_key(api_key)
         self._user_agent = get_classicrank_user_agent(user_agent)
-        self._timeout_seconds = float(timeout_seconds)
+        self._timeout_seconds = validated_timeout
         self._batch_limit = batch_limit
         self._session: aiohttp.ClientSession | None = session
         self._owns_session: bool = session is None

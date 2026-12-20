@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Final, NoReturn, assert_never
+from typing import Final, NoReturn, assert_never, cast
 from zoneinfo import ZoneInfo
 
 from lark import Lark, Token, Transformer, UnexpectedInput
@@ -371,8 +371,6 @@ def parse_availability_find_time(
     max_length: int = MAX_FIND_WHEN_INPUT_LENGTH,
 ) -> ParsedFindTime:
     """Parses `/availability find <when>` text into a validated future/current UTC timestamp."""
-    if not isinstance(now_utc, datetime):
-        raise ValueError("now_utc must be a datetime")
     resolved_now_utc = ensure_utc_datetime(now_utc)
     tz = coerce_zoneinfo(timezone=timezone)
     max_horizon_int = require_positive_int(value=max_horizon_days, name="max_horizon_days")
@@ -380,8 +378,6 @@ def parse_availability_find_time(
 
     if raw_when is None:
         return ParsedFindTime(target_utc=resolved_now_utc, is_now=True)
-    if not isinstance(raw_when, str):
-        raise ValueError("raw_when must be a string or None")
     if len(raw_when) > max_len:
         raise AvailabilityError.invalid_find_time(
             reason=AvailabilityFindTimeReason.TOO_LONG,
@@ -403,7 +399,8 @@ def parse_availability_find_time(
         )
 
     try:
-        parsed_node: _FindQueryNode = _FIND_TIME_LARK_PARSER.parse(normalized)  # type: ignore[assignment]
+        # Lark's type stub returns ParseTree even when the inline transformer yields _FindQueryNode.
+        parsed_node = cast(_FindQueryNode, _FIND_TIME_LARK_PARSER.parse(normalized))
     except UnexpectedInput as err:
         raise AvailabilityError.invalid_find_time(
             reason=AvailabilityFindTimeReason.SYNTAX_ERROR,
@@ -432,9 +429,9 @@ def parse_availability_find_time(
             return _resolve_bare_time(time_atom=atom, ctx=find_ctx)
         case _FindTargetOnly(target=target):
             _resolve_target_only(target=target, ctx=find_ctx)
-        case _FindTargetAndTime(target=_WeekdayTarget() as wd_target, time_atom=atom):
-            return _resolve_weekday_target(target=wd_target, time_atom=atom, ctx=find_ctx)
-        case _FindTargetAndTime(target=endpoint, time_atom=atom):
-            return _resolve_date_target(endpoint=endpoint, time_atom=atom, ctx=find_ctx)
+        case _FindTargetAndTime(target=target, time_atom=atom):
+            if isinstance(target, _WeekdayTarget):
+                return _resolve_weekday_target(target=target, time_atom=atom, ctx=find_ctx)
+            return _resolve_date_target(endpoint=target, time_atom=atom, ctx=find_ctx)
         case _:
             assert_never(parsed_node)

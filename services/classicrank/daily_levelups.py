@@ -61,6 +61,7 @@ from utils.discord import (
 from utils.lock import KeyedAsyncLock
 from utils.perms import get_missing_channel_permissions, has_any_role
 from utils.user import ResolvedUserProfile, resolve_member_profile
+from utils.validation import is_plain_date
 from views.classicrank.levelup_image import (
     DAILY_LEVELUP_EMBED_TITLE,
     DAILY_LEVELUP_PAGE_SIZE,
@@ -148,7 +149,7 @@ def _resolve_target_day(*, curr_time: datetime, utc_day: date | None) -> date:
     """Returns `utc_day` after strict plain-date validation, defaulting to `curr_time`'s UTC date."""
     if utc_day is None:
         return curr_time.date()
-    if isinstance(utc_day, datetime) or not isinstance(utc_day, date):
+    if not is_plain_date(utc_day):
         raise ValueError("utc_day must be a date (not a datetime)")
     return utc_day
 
@@ -206,7 +207,7 @@ def collect_registered_character_keys(*, rows: Sequence[UserCharacter]) -> list[
 
 def _deduplicate_character_names(*, names: Sequence[str]) -> list[str]:
     """Normalizes and deduplicates raw character names case-insensitively while preserving order."""
-    if isinstance(names, str | bytes) or not isinstance(names, Sequence):
+    if isinstance(names, str | bytes):
         raise ValueError("character_names must be a sequence of character names")
     return [entry.name for entry in _deduplicate_character_entries(raw_names=names)]
 
@@ -491,7 +492,7 @@ async def compute_guild_daily_levelups(
 
 def _resolve_daily_levelup_description(*, message: str | None) -> str:
     """Returns trimmed configured announcement copy or the default daily level-up message."""
-    if isinstance(message, str) and message.strip():
+    if message is not None and message.strip():
         return message.strip()
     return DEFAULT_DAILY_LEVELUP_MESSAGE
 

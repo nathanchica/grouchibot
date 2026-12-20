@@ -46,6 +46,7 @@ from services.classicrank.types import (
 from services.common import resolve_now
 from services.errors import is_database_error
 from utils.metrics import increment_metric
+from utils.validation import is_strict_int
 
 logger = logging.getLogger(__name__)
 
@@ -96,14 +97,14 @@ def clear_classicrank_caches() -> None:
 
 def _resolve_ttl(*, max_age: timedelta | None) -> timedelta:
     ttl = max_age if max_age is not None else timedelta(seconds=CLASSICRANK_SNAPSHOT_TTL_SECONDS)
-    if not isinstance(ttl, timedelta) or ttl <= timedelta(0):
+    if ttl <= timedelta(0):
         raise ValueError("max_age must be a positive timedelta")
     return ttl
 
 
 def _resolve_batch_chunk_size(*, client: ClassicRankClient) -> int:
     raw_limit = getattr(client, "batch_limit", None)
-    if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) and raw_limit > 0:
+    if is_strict_int(raw_limit) and raw_limit > 0:
         return raw_limit
     return CLASSICRANK_FREE_BATCH_LIMIT
 
@@ -433,12 +434,10 @@ def _partition_batch_names(
     seen_invalid_keys: set[str] = set()
 
     for raw_name in names:
-        if not isinstance(raw_name, str):
-            raise ClassicRankError.invalid_name(reason="not_a_string")
         try:
             normalized_name = normalize_classicrank_lookup_name(raw_name=raw_name)
         except ClassicRankError as err:
-            if err.code is not ClassicRankErrorCode.INVALID_NAME:
+            if err.code is not ClassicRankErrorCode.INVALID_NAME or err.context.reason == "not_a_string":
                 raise
             stripped = raw_name.strip()
             invalid_key = normalize_classicrank_character_name_key(name=stripped) if stripped else ""
@@ -510,7 +509,7 @@ async def lookup_classicrank_characters(
     client: ClassicRankClient | None = None,
 ) -> ClassicRankBatchLookupResult:
     """Looks up multiple ClassicRank characters using L1/DB freshness and chunked batch API refreshes."""
-    if isinstance(names, str | bytes) or not isinstance(names, Sequence):
+    if isinstance(names, str | bytes):
         raise ValueError("names must be a sequence of character names")
 
     normalized_world = normalize_classicrank_world(world=world)

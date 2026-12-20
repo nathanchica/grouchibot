@@ -324,7 +324,7 @@ async def test_lookup_classicrank_character_degrades_gracefully_on_db_errors(mon
     assert res.fetched_at == t0
 
     # ValidationError during persistence also degrades gracefully
-    try:
+    with pytest.raises(ValidationError) as validation_exc:
         from data.classicrank.validators import ValidatedClassicRankCharacterUpsert
 
         ValidatedClassicRankCharacterUpsert(
@@ -334,13 +334,11 @@ async def test_lookup_classicrank_character_degrades_gracefully_on_db_errors(mon
             level=-1,
             fame=0,
         )
-    except ValidationError as validation_err:
-        captured_validation_err = validation_err
 
     monkeypatch.setattr("services.classicrank.actions.get_classicrank_character", AsyncMock(return_value=None))
     monkeypatch.setattr(
         "services.classicrank.actions.upsert_classicrank_character",
-        AsyncMock(side_effect=captured_validation_err),
+        AsyncMock(side_effect=validation_exc.value),
     )
     single_api = MagicMock(spec=ClassicRankClient)
     single_api.fetch_character = AsyncMock(return_value=_make_dto(name="Resilient", level=77))
@@ -397,9 +395,16 @@ async def test_lookup_classicrank_characters_mixed_fallback_and_o1_get(monkeypat
         client=client,
     )
     assert client.fetch_characters.await_args.kwargs["names"] == ["beta", "Caf\u00e9", "Gamma", "Ghost"]
-    assert res.get(name="  alpha ") is not None and res.get(name="alpha").source is ClassicRankLookupSource.CACHE
-    assert res.get(name="BETA") is not None and res.get(name="BETA").character.level == 72
-    assert res.get(name="gamma") is not None and res.get(name="gamma").character.fame == -2
+    alpha_res = res.get(name="  alpha ")
+    assert alpha_res is not None
+    assert alpha_res.source is ClassicRankLookupSource.CACHE
+    assert res.get(name="alpha") is alpha_res
+    beta_res = res.get(name="BETA")
+    assert beta_res is not None
+    assert beta_res.character.level == 72
+    gamma_res = res.get(name="gamma")
+    assert gamma_res is not None
+    assert gamma_res.character.fame == -2
     assert res.get(name="Ghost") is None
     assert res.get(name="invalid name") is None
     assert res.missing_names == ("Caf\u00e9", "Ghost")
@@ -421,9 +426,12 @@ async def test_lookup_classicrank_characters_mixed_fallback_and_o1_get(monkeypat
         curr_time=t0 + timedelta(minutes=20),
         client=outage_client,
     )
-    assert outage_res.get(name="Alpha").source is ClassicRankLookupSource.CACHE
-    assert outage_res.get(name="Beta").source is ClassicRankLookupSource.STALE_FALLBACK
-    assert outage_res.get(name="Beta").is_stale is True
+    outage_alpha = outage_res.get(name="Alpha")
+    outage_beta = outage_res.get(name="Beta")
+    assert outage_alpha is not None and outage_alpha.source is ClassicRankLookupSource.CACHE
+    assert outage_beta is not None
+    assert outage_beta.source is ClassicRankLookupSource.STALE_FALLBACK
+    assert outage_beta.is_stale is True
     assert outage_res.failed_names == ("Delta",)
     assert outage_res.error is not None and outage_res.error.code is ClassicRankErrorCode.UPSTREAM_UNAVAILABLE
 
@@ -431,7 +439,7 @@ async def test_lookup_classicrank_characters_mixed_fallback_and_o1_get(monkeypat
     assert empty_res.results == ()
 
     with pytest.raises(ValueError):
-        await lookup_classicrank_characters(names="Asianeu")  # type: ignore[arg-type]
+        await lookup_classicrank_characters(names="Asianeu")
 
 
 async def test_lookup_classicrank_character_records_service_metrics(monkeypatch: pytest.MonkeyPatch):
@@ -477,6 +485,7 @@ async def test_lookup_classicrank_character_records_service_metrics(monkeypatch:
         await lookup_classicrank_character(name="ErrNoCache", curr_time=t0, client=api_client)
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters, _, _ = flush_mock.await_args.args
     counter_map = {(c.server_id, c.metric_key): c.delta for c in counters}
     assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CLASSICRANK_LOOKUP_CACHE_HIT)] == 1
@@ -646,7 +655,9 @@ async def test_force_refresh_skips_pre_api_db_lookup_and_lazily_loads_on_outage(
         curr_time=t0,
         client=force_client,
     )
-    assert force_ok.get(name="Alpha").character.level == 43
+    force_ok_alpha = force_ok.get(name="Alpha")
+    assert force_ok_alpha is not None
+    assert force_ok_alpha.character.level == 43
     assert get_batch_spy.await_count == 0
 
     force_fallback = await lookup_classicrank_characters(
@@ -655,8 +666,10 @@ async def test_force_refresh_skips_pre_api_db_lookup_and_lazily_loads_on_outage(
         curr_time=t0 + timedelta(minutes=1),
         client=force_client,
     )
-    assert force_fallback.get(name="Alpha").source is ClassicRankLookupSource.STALE_FALLBACK
-    assert force_fallback.get(name="Alpha").is_stale is True
+    force_fallback_alpha = force_fallback.get(name="Alpha")
+    assert force_fallback_alpha is not None
+    assert force_fallback_alpha.source is ClassicRankLookupSource.STALE_FALLBACK
+    assert force_fallback_alpha.is_stale is True
     assert get_batch_spy.await_count == 1
 
 
@@ -724,15 +737,20 @@ async def test_lookup_classicrank_characters_invalid_names_and_multi_chunk_parti
     assert partial_client.fetch_characters.await_count == 2
     assert partial_client.fetch_characters.await_args_list[0].kwargs["names"] == ["Alpha", "Beta"]
     assert partial_client.fetch_characters.await_args_list[1].kwargs["names"] == ["Gamma", "Delta"]
-    assert partial_res.get(name="Alpha").source is ClassicRankLookupSource.API
-    assert partial_res.get(name="Beta").source is ClassicRankLookupSource.API
-    assert partial_res.get(name="Gamma").source is ClassicRankLookupSource.STALE_FALLBACK
-    assert partial_res.get(name="Gamma").character.level == 33
+    partial_alpha = partial_res.get(name="Alpha")
+    partial_beta = partial_res.get(name="Beta")
+    partial_gamma = partial_res.get(name="Gamma")
+    assert partial_alpha is not None and partial_alpha.source is ClassicRankLookupSource.API
+    assert partial_beta is not None and partial_beta.source is ClassicRankLookupSource.API
+    assert partial_gamma is not None
+    assert partial_gamma.source is ClassicRankLookupSource.STALE_FALLBACK
+    assert partial_gamma.character.level == 33
     assert partial_res.invalid_names == ("bad name",)
     assert partial_res.failed_names == ("Delta", "Epsilon")
     assert partial_res.error is not None and partial_res.error.code is ClassicRankErrorCode.UPSTREAM_UNAVAILABLE
     assert ("windia", "bad name") not in cr_actions._cache_state.negative_cache
     assert upsert_batch_spy.await_count == 1
+    assert upsert_batch_spy.await_args is not None
     assert [c.name for c in upsert_batch_spy.await_args.kwargs["characters"]] == ["Alpha", "Beta"]
 
     # 3. Multi-chunk where chunk 1 succeeds and chunk 2 returns 404 -> chunk 1 preserved, chunk 2 marked missing
@@ -747,7 +765,8 @@ async def test_lookup_classicrank_characters_invalid_names_and_multi_chunk_parti
         ]
     )
     res_404 = await lookup_classicrank_characters(names=["Alpha", "Ghost"], curr_time=t0, client=chunk_404_client)
-    assert res_404.get(name="Alpha").source is ClassicRankLookupSource.API
+    res_404_alpha = res_404.get(name="Alpha")
+    assert res_404_alpha is not None and res_404_alpha.source is ClassicRankLookupSource.API
     assert res_404.missing_names == ("Ghost",)
     assert res_404.failed_names == ()
     assert res_404.error is None
@@ -883,7 +902,8 @@ async def test_auth_failed_logs_error_and_serves_stale_fallback(
     caplog.clear()
     with caplog.at_level(logging.ERROR, logger="services.classicrank.actions"):
         batch_res = await lookup_classicrank_characters(names=["Asianeu", "NoCache"], curr_time=t0, client=client)
-    assert batch_res.get(name="Asianeu").source is ClassicRankLookupSource.STALE_FALLBACK
+    batch_asianeu = batch_res.get(name="Asianeu")
+    assert batch_asianeu is not None and batch_asianeu.source is ClassicRankLookupSource.STALE_FALLBACK
     assert batch_res.failed_names == ("NoCache",)
     assert batch_res.error is not None and batch_res.error.code is ClassicRankErrorCode.AUTH_FAILED
     assert any(rec.levelno == logging.ERROR and "authentication failed" in rec.message for rec in caplog.records)
@@ -984,7 +1004,8 @@ async def test_clear_caches_prevents_inflight_tasks_from_mutating_negative_persi
     clear_classicrank_caches()
     batch_release.set()
     batch_res = await t_batch
-    assert batch_res.get(name="BatchKeep").character.level == 75
+    batch_keep = batch_res.get(name="BatchKeep")
+    assert batch_keep is not None and batch_keep.character.level == 75
     assert batch_res.missing_names == ("BatchMissing",)
     assert ("windia", "batchmissing") not in cr_actions._cache_state.negative_cache
     batch_upsert_spy.assert_not_awaited()

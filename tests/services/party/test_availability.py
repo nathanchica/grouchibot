@@ -13,6 +13,7 @@ from data.user_settings.models import UserSettings
 from services.availability.errors import (
     AvailabilityError,
     AvailabilityErrorCode,
+    AvailabilityErrorContext,
     AvailabilityFindTimeReason,
 )
 from services.availability.types import AvailableUserWindow
@@ -32,7 +33,8 @@ from services.party.types import (
     CreatePartyInput,
     JoinPartyInput,
     PartyAvailabilityResult,
-    PartyRef,
+    PartyByAlias,
+    PartyById,
 )
 from tests.factories import make_party, make_party_member
 from tests.services.party.helpers import (
@@ -41,6 +43,7 @@ from tests.services.party.helpers import (
     USER_2_ID,
     USER_3_ID,
     USER_4_ID,
+    assert_party_error_context,
     make_member,
     make_party_ctx,
     make_role_obj,
@@ -145,7 +148,7 @@ async def test_load_party_availability_validation_prereqs_and_missing_party(
         await party_availability.load_party_availability(
             ctx=ctx,
             requester=USER_2_ID,
-            party=PartyRef.by_alias("invalid alias!"),
+            party=PartyByAlias("invalid alias!"),
         )
     assert bad_alias_exc.value.code is PartyErrorCode.ALIAS_INVALID_FORMAT
     get_settings_mock.assert_not_awaited()
@@ -156,11 +159,11 @@ async def test_load_party_availability_validation_prereqs_and_missing_party(
         await party_availability.load_party_availability(
             ctx=ctx,
             requester=USER_2_ID,
-            party=PartyRef.by_alias("boss"),
+            party=PartyByAlias("boss"),
             raw_when=None,
         )
     assert tz_exc.value.code is AvailabilityErrorCode.TIMEZONE_REQUIRED
-    assert tz_exc.value.context.action == "find"
+    assert tz_exc.value.context == AvailabilityErrorContext(user_id=str(USER_2_ID), action="find")
     get_party_spy.assert_not_awaited()
     prune_spy.assert_not_awaited()
 
@@ -170,11 +173,14 @@ async def test_load_party_availability_validation_prereqs_and_missing_party(
         await party_availability.load_party_availability(
             ctx=ctx,
             requester=USER_2_ID,
-            party=PartyRef.by_alias("boss"),
+            party=PartyByAlias("boss"),
             raw_when="tomorrow",
         )
     assert bad_when_exc.value.code is AvailabilityErrorCode.INVALID_FIND_TIME
-    assert bad_when_exc.value.context.find_reason is AvailabilityFindTimeReason.MISSING_TIME
+    assert bad_when_exc.value.context == AvailabilityErrorContext(
+        find_reason=AvailabilityFindTimeReason.MISSING_TIME,
+        token="tomorrow",
+    )
     get_party_spy.assert_not_awaited()
 
     # 4. Missing party by alias and by ID raise PARTY_NOT_FOUND
@@ -182,7 +188,7 @@ async def test_load_party_availability_validation_prereqs_and_missing_party(
         await party_availability.load_party_availability(
             ctx=ctx,
             requester=USER_2_ID,
-            party=PartyRef.by_alias("missing"),
+            party=PartyByAlias("missing"),
         )
     assert missing_alias_exc.value.code is PartyErrorCode.PARTY_NOT_FOUND
 
@@ -191,7 +197,7 @@ async def test_load_party_availability_validation_prereqs_and_missing_party(
         await party_availability.load_party_availability(
             ctx=ctx,
             requester=USER_2_ID,
-            party=PartyRef.by_id(missing_party_id),
+            party=PartyById(missing_party_id),
         )
     assert missing_id_exc.value.code is PartyErrorCode.PARTY_NOT_FOUND
     resolve_avail_mock.assert_not_awaited()
@@ -213,26 +219,26 @@ async def test_load_party_availability_membership_filtering_expiration_and_short
     created = await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         creator=LEADER_ID,
-        data=CreatePartyInput(name="Zakum Squad", alias="zak", category="boss"),
+        data=CreatePartyInput(name="Zakum Squad", alias="zak", category=PartyCategory.BOSS),
     )
     party_id = created.party.id
     # Make LEADER_ID a non-member leader so we verify leaders outside `Party.members` are NOT included.
     await add_members_to_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=1)),
         actor=leader,
-        party=PartyRef.by_id(party_id),
+        party=PartyById(party_id),
         targets=[u4],
     )
     await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=2)),
         actor=u2,
-        party=PartyRef.by_id(party_id),
+        party=PartyById(party_id),
         data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="30m"),
     )
     await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=3)),
         actor=u3,
-        party=PartyRef.by_id(party_id),
+        party=PartyById(party_id),
         data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="2h"),
     )
     # Replace LEADER_ID's membership row manually so LEADER_ID remains a leader only.
@@ -278,7 +284,7 @@ async def test_load_party_availability_membership_filtering_expiration_and_short
     future_res = await party_availability.load_party_availability(
         ctx=make_party_ctx(guild=guild, curr_time=query_now),
         requester=USER_4_ID,
-        party=PartyRef.by_alias("ZAK"),
+        party=PartyByAlias("ZAK"),
         raw_when="in 80m",
     )
     assert future_res.is_empty is True
@@ -286,6 +292,7 @@ async def test_load_party_availability_membership_filtering_expiration_and_short
     assert future_res.target_utc == curr_time + timedelta(hours=2, seconds=3)
     assert future_res.role_warnings == ("expired_role_unassign_missing_permissions",)
     assert future_res.summary.alias == "zak"
+    assert resolve_avail_mock.await_args is not None
     assert resolve_avail_mock.await_args.kwargs["user_ids"] == [USER_4_ID]
     assert resolve_avail_mock.await_args.kwargs["lookahead_days"] == 7
     resolve_names_mock.assert_not_awaited()
@@ -299,8 +306,9 @@ async def test_load_party_availability_membership_filtering_expiration_and_short
     await party_availability.load_party_availability(
         ctx=make_party_ctx(guild=guild, curr_time=query_now),
         requester=USER_4_ID,
-        party=PartyRef.by_id(party_id),
+        party=PartyById(party_id),
     )
+    assert resolve_avail_mock.await_args is not None
     assert resolve_avail_mock.await_args.kwargs["user_ids"] == [USER_4_ID, USER_3_ID]
 
     # Empty eligible member list short-circuits resolve_available_users_at_utc entirely:
@@ -308,12 +316,12 @@ async def test_load_party_availability_membership_filtering_expiration_and_short
     empty_created = await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         creator=LEADER_ID,
-        data=CreatePartyInput(name="Empty Party", alias="empty", category="other"),
+        data=CreatePartyInput(name="Empty Party", alias="empty", category=PartyCategory.OTHER),
     )
     await demote_leaders_from_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=1)),
         actor=leader,
-        party=PartyRef.by_id(empty_created.party.id),
+        party=PartyById(empty_created.party.id),
         targets=[leader],
     )
     store.parties[empty_created.party.id] = make_party(
@@ -329,7 +337,7 @@ async def test_load_party_availability_membership_filtering_expiration_and_short
     temp_only = await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         creator=USER_4_ID,
-        data=CreatePartyInput(name="Temp Only", alias="temponly", category="other"),
+        data=CreatePartyInput(name="Temp Only", alias="temponly", category=PartyCategory.OTHER),
     )
     stored_temp = store.parties[temp_only.party.id]
     store.parties[temp_only.party.id] = make_party(
@@ -354,13 +362,13 @@ async def test_load_party_availability_membership_filtering_expiration_and_short
     empty_res = await party_availability.load_party_availability(
         ctx=make_party_ctx(curr_time=curr_time),
         requester=USER_4_ID,
-        party=PartyRef.by_alias("empty"),
+        party=PartyByAlias("empty"),
     )
     assert empty_res.is_empty is True
     temp_only_future_res = await party_availability.load_party_availability(
         ctx=make_party_ctx(curr_time=curr_time),
         requester=USER_4_ID,
-        party=PartyRef.by_alias("temponly"),
+        party=PartyByAlias("temponly"),
         raw_when="in 2h",
     )
     assert temp_only_future_res.is_empty is True
@@ -376,7 +384,7 @@ async def test_load_party_availability_enrichment_sorting_and_classicrank_fallba
     created = await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         creator=10,
-        data=CreatePartyInput(name="Main Raid", alias="raid", category="boss"),
+        data=CreatePartyInput(name="Main Raid", alias="raid", category=PartyCategory.BOSS),
     )
     stored = store.parties[created.party.id]
     store.parties[created.party.id] = make_party(
@@ -486,15 +494,17 @@ async def test_load_party_availability_enrichment_sorting_and_classicrank_fallba
     result = await party_availability.load_party_availability(
         ctx=make_party_ctx(bot=bot, curr_time=curr_time),
         requester=requester_member,
-        party=PartyRef.by_alias("raid"),
+        party=PartyByAlias("raid"),
         existing_display_names={"20": "CachedCarol"},
     )
 
     bot.get_guild.assert_called_once_with(GUILD_ID)
+    assert resolve_names_mock.await_args is not None
     assert resolve_names_mock.await_args.kwargs["guild"] is guild
     assert resolve_names_mock.await_args.kwargs["bot"] is bot
     assert resolve_names_mock.await_args.kwargs["user_ids"] == member_ids
     assert resolve_names_mock.await_args.kwargs["existing"] == {"20": "CachedCarol", "10": "BobMember"}
+    assert get_chars_mock.await_args is not None
     assert get_chars_mock.await_args.kwargs["user_ids"] == member_ids
 
     assert result.total_count == 7
@@ -511,9 +521,10 @@ async def test_load_party_availability_enrichment_sorting_and_classicrank_fallba
     await party_availability.load_party_availability(
         ctx=make_party_ctx(guild=guild, curr_time=curr_time),
         requester=requester_member,
-        party=PartyRef.by_alias("raid"),
+        party=PartyByAlias("raid"),
         existing_display_names={"10": "ExistingBob"},
     )
+    assert resolve_names_mock.await_args is not None
     assert resolve_names_mock.await_args.kwargs["existing"] == {"10": "ExistingBob"}
 
     # ClassicRank failures degrade gracefully while keeping registered character names
@@ -526,7 +537,7 @@ async def test_load_party_availability_enrichment_sorting_and_classicrank_fallba
         degraded = await party_availability.load_party_availability(
             ctx=make_party_ctx(guild=guild, curr_time=curr_time),
             requester=10,
-            party=PartyRef.by_alias("raid"),
+            party=PartyByAlias("raid"),
         )
         assert degraded.total_count == 7
         assert all(e.classicrank_character is None for e in degraded.entries)
@@ -559,11 +570,8 @@ async def test_load_party_availability_party_kind_guards(monkeypatch: pytest.Mon
     store.parties[std_party.id] = std_party
     store.parties[rot_party.id] = rot_party
 
-    monkeypatch.setattr(
-        party_availability,
-        "get_user_settings",
-        AsyncMock(return_value=UserSettings(user_id=10, timezone="UTC")),
-    )
+    get_settings_mock = AsyncMock(return_value=UserSettings(user_id=10, timezone="UTC"))
+    monkeypatch.setattr(party_availability, "get_user_settings", get_settings_mock)
     monkeypatch.setattr(
         party_availability,
         "resolve_available_users_at_utc",
@@ -575,11 +583,12 @@ async def test_load_party_availability_party_kind_guards(monkeypatch: pytest.Mon
         await party_availability.load_party_availability(
             ctx=make_party_ctx(curr_time=curr_time),
             requester=10,
-            party=PartyRef.by_alias("grind"),
+            party=PartyByAlias("grind"),
         )
     assert rot_exc.value.code is PartyErrorCode.ROTATION_PARTY
-    assert rot_exc.value.context.action == "availability"
-    assert rot_exc.value.context.channel_id == "777002"
+    rot_ctx = assert_party_error_context(rot_exc.value)
+    assert rot_ctx.action == "availability"
+    assert rot_ctx.channel_id == "777002"
 
     # expected_party_kind=ROTATION succeeds for rotation (no temp pruning) and rejects standard as not_found
     prune_mock = AsyncMock()
@@ -588,7 +597,7 @@ async def test_load_party_availability_party_kind_guards(monkeypatch: pytest.Mon
     rot_res = await party_availability.load_party_availability(
         ctx=make_party_ctx(curr_time=curr_time),
         requester=10,
-        party=PartyRef.by_id(rot_party.id),
+        party=PartyById(rot_party.id),
         expected_party_kind=PartyKind.ROTATION,
     )
     assert rot_res.summary.party_id == rot_party.id
@@ -599,15 +608,21 @@ async def test_load_party_availability_party_kind_guards(monkeypatch: pytest.Mon
         await party_availability.load_party_availability(
             ctx=make_party_ctx(curr_time=curr_time),
             requester=10,
-            party=PartyRef.by_alias("std"),
+            party=PartyByAlias("std"),
             expected_party_kind=PartyKind.ROTATION,
         )
     assert std_exc.value.code is PartyErrorCode.PARTY_NOT_FOUND
 
-    with pytest.raises(ValueError, match="Unsupported expected_party_kind"):
-        await party_availability.load_party_availability(
-            ctx=make_party_ctx(curr_time=curr_time),
-            requester=10,
-            party=PartyRef.by_alias("grind"),
-            expected_party_kind="rotation",  # type: ignore[arg-type]
-        )
+    # Raw strings and invalid party kinds are rejected before querying settings or parties.
+    get_settings_mock.reset_mock()
+    store.get_party_calls.clear()
+    for bad_kind in ("rotation", "rotatoin"):
+        with pytest.raises(ValueError, match="Unsupported expected_party_kind"):
+            await party_availability.load_party_availability(
+                ctx=make_party_ctx(curr_time=curr_time),
+                requester=10,
+                party=PartyByAlias("grind"),
+                expected_party_kind=bad_kind,  # type: ignore[arg-type]
+            )
+    get_settings_mock.assert_not_awaited()
+    assert store.get_party_calls == []

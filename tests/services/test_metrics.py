@@ -217,8 +217,10 @@ async def test_build_usage_report_computes_retention_efficiency_and_user_type_fi
             curr_time=curr_time,
         )
 
+    assert mock_counters.await_args is not None
     assert mock_counters.await_args.kwargs["exclude_user_type"] is None
     # Actor lookback extends back at least 29 days from end_day
+    assert mock_actors.await_args is not None
     assert mock_actors.await_args.kwargs["start_day"] == date(2026, 11, 15)
 
     assert all_report.engagement.unique_active_users == 2
@@ -251,11 +253,13 @@ async def test_build_usage_report_computes_retention_efficiency_and_user_type_fi
     assert "Grouchibot Usage Report" in text_out
     assert "Debouncer edits:" in text_out
     json_out = usage_report_to_dict(report=all_report)
-    assert json_out["engagement"]["unique_active_users"] == 2  # type: ignore[index]
+    assert isinstance(json_out["engagement"], dict)
+    assert json_out["engagement"]["unique_active_users"] == 2
     embed_out = build_usage_report_embed(report=all_report, curr_time=curr_time)
     assert (embed_out.title or "").startswith("Grouchibot Usage Digest")
     webhook_out = build_usage_report_webhook_payload(report=all_report, curr_time=curr_time)
-    assert webhook_out["embeds"][0]["title"].startswith("Grouchibot Usage Digest")  # type: ignore[index]
+    assert isinstance(webhook_out["embeds"], list)
+    assert webhook_out["embeds"][0]["title"].startswith("Grouchibot Usage Digest")
 
     # Regular-only filter excludes admin/system metrics and marks reaction fast-path % as None
     reg_totals = {
@@ -297,6 +301,7 @@ async def test_build_usage_report_computes_retention_efficiency_and_user_type_fi
             user_type_filter=ReportUserTypeFilter.NON_SYSTEM,
             curr_time=curr_time,
         )
+    assert non_sys_mock.await_args is not None
     assert non_sys_mock.await_args.kwargs["exclude_user_type"] is MetricUserType.SYSTEM
 
     assert parse_report_user_type_filter(raw="non-system") is ReportUserTypeFilter.NON_SYSTEM
@@ -383,6 +388,7 @@ async def test_stickiness_uses_trailing_30_day_window_and_webhook_includes_unkno
 
     custom_time = datetime(2026, 12, 1, 8, 30, 0, tzinfo=UTC)
     payload = build_usage_report_webhook_payload(report=report, curr_time=custom_time)
-    embed = payload["embeds"][0]  # type: ignore[index]
-    assert embed["timestamp"] == custom_time.isoformat()  # type: ignore[index]
-    assert "Unknown: 1" in embed["fields"][0]["value"]  # type: ignore[index]
+    assert isinstance(payload["embeds"], list)
+    embed = payload["embeds"][0]
+    assert embed["timestamp"] == custom_time.isoformat()
+    assert "Unknown: 1" in embed["fields"][0]["value"]

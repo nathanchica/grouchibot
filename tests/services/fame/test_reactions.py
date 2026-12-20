@@ -349,6 +349,7 @@ async def test_resolve_reaction_fame_delta_handles_errors_restrictions_and_match
             )
             == -1
         )
+    assert mock_check.await_args is not None
     assert mock_check.await_args.kwargs["user"] is reactor
     assert mock_check.await_args.kwargs["guild"] is guild
 
@@ -467,6 +468,7 @@ async def test_record_reaction_fame_persists_with_expected_source(
         )
 
     mock_mutate.assert_awaited_once()
+    assert mock_mutate.await_args is not None
     kwargs = mock_mutate.await_args.kwargs
     assert kwargs["server_id"] == 111
     assert kwargs["giver_id"] == 222

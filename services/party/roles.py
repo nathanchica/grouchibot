@@ -74,31 +74,25 @@ def _can_manage_role(*, guild: discord.Guild, role: discord.Role) -> bool:
 
 
 def _resolve_guild_role(*, guild: discord.Guild, role_id: int | None) -> discord.Role | None:
-    if role_id is None:
+    if role_id is None or not callable(getattr(guild, "get_role", None)):
         return None
-    get_role = getattr(guild, "get_role", None)
-    if not callable(get_role):
-        return None
-    return get_role(role_id)
+    return guild.get_role(role_id)
 
 
 async def _resolve_or_fetch_guild_role(*, guild: discord.Guild, role_id: int | None) -> discord.Role | None:
     """Resolves a role from guild cache, falling back to REST `guild.fetch_role` on cache miss."""
     if role_id is None:
         return None
-    get_role = getattr(guild, "get_role", None)
-    if callable(get_role):
-        cached = get_role(role_id)
+    if callable(getattr(guild, "get_role", None)):
+        cached = guild.get_role(role_id)
         if cached is not None:
             return cached
-    fetch_role = getattr(guild, "fetch_role", None)
-    if not callable(fetch_role):
+    if not callable(getattr(guild, "fetch_role", None)):
         return None
     try:
-        fetched = await fetch_role(role_id)
+        return await guild.fetch_role(role_id)
     except discord.NotFound:
         return None
-    return fetched if isinstance(fetched, discord.Role) else None
 
 
 async def _resolve_member(
@@ -110,16 +104,14 @@ async def _resolve_member(
     """Resolves a current guild member from `members_by_id`, cache, or REST (returning None if departed)."""
     if members_by_id is not None and user_id in members_by_id:
         return members_by_id[user_id]
-    get_member = getattr(guild, "get_member", None)
-    if callable(get_member):
-        cached = get_member(user_id)
+    if callable(getattr(guild, "get_member", None)):
+        cached = guild.get_member(user_id)
         if cached is not None:
             return cached
-    fetch_member = getattr(guild, "fetch_member", None)
-    if not callable(fetch_member):
+    if not callable(getattr(guild, "fetch_member", None)):
         return None
     try:
-        return await fetch_member(user_id)
+        return await guild.fetch_member(user_id)
     except discord.NotFound:
         return None
 
@@ -487,16 +479,13 @@ async def unassign_expired_party_roles_for_bot(
     force: bool = False,
 ) -> tuple[PartyRoleWarningCode, ...]:
     """Best-effort unassigns party roles across servers for expired members pruned by the background sweep."""
-    if bot is None or not expired_entries:
-        return ()
-    get_guild = getattr(bot, "get_guild", None)
-    if not callable(get_guild):
+    if bot is None or not expired_entries or not callable(getattr(bot, "get_guild", None)):
         return ()
     warnings: list[PartyRoleWarningCode] = []
     for entry in expired_entries:
         if entry.role_id is None or not entry.user_ids:
             continue
-        guild = get_guild(entry.server_id)
+        guild = bot.get_guild(entry.server_id)
         if guild is None:
             continue
         entry_warnings = await unassign_expired_party_roles(

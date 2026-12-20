@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 from lark import Lark, Token, Transformer, UnexpectedInput
 
@@ -79,6 +79,7 @@ from services.availability.types import (
     validate_override_window_bounds,
 )
 from utils.duration import DurationErrorCode, InvalidDurationError, parse_duration
+from utils.validation import is_datetime
 
 _DURATION_PAYLOAD_TAIL: Final[str] = (
     r"[ \t]+[^ \t,&;\n][^,&;\n]*?(?=[ \t]*(?:[,&]|(?<![A-Za-z0-9])and(?![A-Za-z0-9])|$))"
@@ -898,7 +899,7 @@ def parse_special_availability_schedule(
     max_date_range_days: int = MAX_SPECIAL_DATE_RANGE_DAYS,
 ) -> tuple[AvailabilityOverride, ...]:
     """Parses special-hours / one-time schedule text into sorted canonical `AvailabilityOverride` entries."""
-    if not isinstance(local_now, datetime):
+    if not is_datetime(local_now):
         raise ValueError("local_now must be a datetime")
     max_rules_int = require_positive_int(value=max_rules, name="max_rules")
     max_dates_int = require_positive_int(value=max_dates, name="max_dates")
@@ -923,7 +924,8 @@ def parse_special_availability_schedule(
 
     for segment in segments:
         try:
-            parsed_rules: tuple[_ParsedSpecialRule, ...] = _SPECIAL_AVAILABILITY_LARK_PARSER.parse(segment.text)  # type: ignore[assignment]
+            # Lark's type stub returns ParseTree even when the inline transformer yields tuple[_ParsedSpecialRule, ...].
+            parsed_rules = cast(tuple[_ParsedSpecialRule, ...], _SPECIAL_AVAILABILITY_LARK_PARSER.parse(segment.text))
         except UnexpectedInput as err:
             total_rule_count += 1
             issues.append(

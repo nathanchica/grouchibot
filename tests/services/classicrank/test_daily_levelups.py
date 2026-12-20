@@ -79,7 +79,12 @@ async def test_capture_daily_character_history_empty_and_validation(monkeypatch:
     t0 = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
 
     with pytest.raises(ValueError, match="utc_day must be a date"):
-        await capture_daily_character_history(curr_time=t0, utc_day=t0)  # type: ignore[arg-type]
+        await capture_daily_character_history(curr_time=t0, utc_day=t0)
+    with pytest.raises(ValueError, match="utc_day must be a date"):
+        await capture_daily_character_history(
+            curr_time=t0,
+            utc_day="2026-12-15",  # type: ignore[arg-type]
+        )
 
     with pytest.raises(ValueError, match="world"):
         await capture_daily_character_history(curr_time=t0, world="bad world!")
@@ -301,7 +306,7 @@ async def test_capture_daily_character_history_targets_character_names_and_marks
     monkeypatch.setattr(daily_levelups, "get_all_user_characters", get_all_mock)
 
     with pytest.raises(ValueError, match="character_names"):
-        await capture_daily_character_history(curr_time=t0, character_names="Hero")  # type: ignore[arg-type]
+        await capture_daily_character_history(curr_time=t0, character_names="Hero")
 
     empty_res = await capture_daily_character_history(curr_time=t0, character_names=["   ", "x" * 80])
     assert empty_res.total_characters == 0
@@ -518,7 +523,14 @@ async def test_compute_guild_daily_levelups_validation_and_empty_allowed_roles(
     config = _make_daily_levelup_config(server_id=111, allowed_role_ids=())
 
     with pytest.raises(ValueError, match="utc_day must be a date"):
-        await compute_guild_daily_levelups(guild=guild, config=config, curr_time=t0, utc_day=t0)  # type: ignore[arg-type]
+        await compute_guild_daily_levelups(guild=guild, config=config, curr_time=t0, utc_day=t0)
+    with pytest.raises(ValueError, match="utc_day must be a date"):
+        await compute_guild_daily_levelups(
+            guild=guild,
+            config=config,
+            curr_time=t0,
+            utc_day="2026-12-15",  # type: ignore[arg-type]
+        )
 
     with pytest.raises(ValueError, match="world"):
         await compute_guild_daily_levelups(guild=guild, config=config, curr_time=t0, world="bad world!")
@@ -1427,7 +1439,7 @@ async def test_build_daily_levelup_preview_validation(monkeypatch: pytest.Monkey
         await build_daily_levelup_preview(
             guild=guild,
             member=admin,
-            utc_day=curr_time,  # type: ignore[arg-type]
+            utc_day=curr_time,
             curr_time=curr_time,
         )
 

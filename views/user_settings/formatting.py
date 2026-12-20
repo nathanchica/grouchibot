@@ -7,7 +7,6 @@ from utils.text import format_code_preview, format_english_list
 from utils.timezone import (
     MAX_TIMEZONE_INPUT_LENGTH,
     TimezoneErrorCode,
-    TimezoneErrorContext,
     TimezoneInfo,
 )
 
@@ -88,51 +87,42 @@ def _format_timezone_suggestions(*, suggestions: tuple[str, ...]) -> str:
     return ", ".join(f"`{suggestion}`" for suggestion in suggestions)
 
 
-def _format_timezone_error_message(*, code: TimezoneErrorCode, context: TimezoneErrorContext) -> str:
-    match code:
+def format_user_settings_error_message(*, error: UserSettingsError) -> str:
+    """Formats a user-facing error message for expected user settings rejections."""
+    ctx = error.context
+    match error.code:
         case TimezoneErrorCode.MISSING:
             return "Please enter a timezone (e.g. `America/Los_Angeles`, `PST`, or `Tokyo`)."
         case TimezoneErrorCode.TOO_LONG:
-            max_len = context.max_length or MAX_TIMEZONE_INPUT_LENGTH
+            max_len = ctx.max_length or MAX_TIMEZONE_INPUT_LENGTH
             return f"Timezone input is too long (max {max_len} characters)."
         case TimezoneErrorCode.NOT_FOUND:
-            preview = format_code_preview(text=context.raw_value or "")
-            if context.suggestions:
-                formatted = _format_timezone_suggestions(suggestions=context.suggestions)
+            preview = format_code_preview(text=ctx.raw_value or "")
+            if ctx.suggestions:
+                formatted = _format_timezone_suggestions(suggestions=ctx.suggestions)
                 return f"Could not recognize timezone `{preview}`. Did you mean: {formatted}?"
             return (
                 f"Could not recognize timezone `{preview}`. "
                 "Try an IANA zone (e.g. `America/Los_Angeles`), city (`Tokyo`), or abbreviation (`PST`)."
             )
         case TimezoneErrorCode.AMBIGUOUS:
-            preview = format_code_preview(text=context.raw_value or "")
-            if context.suggestions:
-                formatted = _format_timezone_suggestions(suggestions=context.suggestions)
+            preview = format_code_preview(text=ctx.raw_value or "")
+            if ctx.suggestions:
+                formatted = _format_timezone_suggestions(suggestions=ctx.suggestions)
                 return (
                     f"Timezone `{preview}` is ambiguous. Please specify a city or IANA zone instead, "
                     f"such as: {formatted}."
                 )
             return f"Timezone `{preview}` is ambiguous. Please specify a city or IANA zone instead."
         case TimezoneErrorCode.OFFSET_NOT_SUPPORTED:
-            preview = format_code_preview(text=context.raw_value or "")
+            preview = format_code_preview(text=ctx.raw_value or "")
             base = (
                 f"Fixed UTC offsets like `{preview}` aren't supported because they don't adjust for "
                 "daylight saving time."
             )
-            if context.suggestions:
-                formatted = _format_timezone_suggestions(suggestions=context.suggestions)
+            if ctx.suggestions:
+                formatted = _format_timezone_suggestions(suggestions=ctx.suggestions)
                 return f"{base} Try a matching IANA zone instead, such as: {formatted}."
             return f"{base} Please enter a city or IANA zone (e.g. `America/Los_Angeles` or `Europe/London`)."
         case _:
-            assert_never(code)
-
-
-def format_user_settings_error_message(*, error: UserSettingsError) -> str:
-    """Formats a user-facing error message for expected user settings rejections."""
-    if not isinstance(error, UserSettingsError):
-        raise TypeError(f"Unsupported user settings error: {type(error).__name__}")
-
-    if not isinstance(error.code, TimezoneErrorCode) or not isinstance(error.context, TimezoneErrorContext):
-        raise TypeError(f"Unsupported user settings error: {type(error).__name__} ({error.code!r})")
-
-    return _format_timezone_error_message(code=error.code, context=error.context)
+            assert_never(error.code)

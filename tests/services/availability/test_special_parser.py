@@ -454,7 +454,15 @@ def test_parse_special_enforces_limits_and_parameter_bounds():
     assert dates_exc.value.context.actual_count == 6
 
     with pytest.raises(ValueError, match="local_now"):
-        parse_special_availability_schedule(raw_text="today 6-7pm", local_now=date(2026, 12, 10))  # type: ignore[arg-type]
+        parse_special_availability_schedule(
+            raw_text="today 6-7pm",
+            local_now=date(2026, 12, 10),  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError, match="local_now"):
+        parse_special_availability_schedule(
+            raw_text="",
+            local_now=date(2026, 12, 10),  # type: ignore[arg-type]
+        )
     with pytest.raises(ValueError, match="max_length"):
         parse_special_availability_schedule(raw_text="today 6-7pm", local_now=BASE_NOW, max_length=0)
     with pytest.raises(ValueError, match="max_rules"):
@@ -791,4 +799,4 @@ def test_parse_special_multiword_day_group_comma_year_and_bool_limits():
     # Booleans must be rejected for integer limits
     for kwarg in ("max_length", "max_rules", "max_dates", "max_horizon_days", "max_date_range_days"):
         with pytest.raises(ValueError, match="integer"):
-            parse_special_availability_schedule(raw_text="today 6-7pm", local_now=BASE_NOW, **{kwarg: True})  # type: ignore[arg-type]
+            parse_special_availability_schedule(raw_text="today 6-7pm", local_now=BASE_NOW, **{kwarg: True})

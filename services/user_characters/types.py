@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from enum import StrEnum
 
 from data.classicrank.types import ClassicRankCharacter
 from data.user_characters.constants import USER_MAX_CHARACTERS
@@ -7,27 +6,31 @@ from data.user_characters.models import UserCharacter
 from services.classicrank.types import ClassicRankBatchLookupResult, ClassicRankLookupResult
 
 
-class CharacterAddLookupStatus(StrEnum):
-    """Outcome of the ClassicRank lookup performed before confirming character registration."""
+@dataclass(frozen=True, slots=True)
+class FoundCharacterRegistration:
+    """Pre-validated character registration with a matching ClassicRank profile."""
 
-    FOUND = "found"
-    NOT_FOUND = "not_found"
-    UNAVAILABLE = "unavailable"
+    character_name: str
+    lookup_result: ClassicRankLookupResult
 
 
 @dataclass(frozen=True, slots=True)
-class PrepareAddUserCharacterResult:
-    """Pre-validated character registration payload used to render the confirmation prompt."""
+class MissingCharacterRegistration:
+    """Pre-validated character registration where ClassicRank did not find the character."""
 
     character_name: str
-    lookup_status: CharacterAddLookupStatus
-    lookup_result: ClassicRankLookupResult | None = None
 
-    def __post_init__(self) -> None:
-        if self.lookup_status is CharacterAddLookupStatus.FOUND and self.lookup_result is None:
-            raise ValueError("lookup_result is required when lookup_status is FOUND")
-        if self.lookup_status is not CharacterAddLookupStatus.FOUND and self.lookup_result is not None:
-            raise ValueError("lookup_result must be None unless lookup_status is FOUND")
+
+@dataclass(frozen=True, slots=True)
+class UnavailableCharacterRegistration:
+    """Pre-validated character registration where ClassicRank could not be reached."""
+
+    character_name: str
+
+
+type PrepareAddUserCharacterResult = (
+    FoundCharacterRegistration | MissingCharacterRegistration | UnavailableCharacterRegistration
+)
 
 
 @dataclass(frozen=True, slots=True)

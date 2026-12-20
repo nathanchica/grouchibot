@@ -1,6 +1,7 @@
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Final, Literal, Self
+from uuid import UUID
 
 import discord
 
@@ -13,8 +14,7 @@ from services.party.types import (
     DeletePartyResult,
     EditPartyResult,
     JoinPartyResult,
-    PartyId,
-    PartyRef,
+    PartyById,
 )
 from utils.constants import GENERIC_ERROR
 from utils.interactions import (
@@ -154,7 +154,7 @@ class _DeleteLauncherButton(discord.ui.Button["PartyLauncherView"]):
             delete_ctx = await prepare_party_delete(
                 ctx=ctx,
                 actor=interaction.user,
-                party=PartyRef.by_id(view.party_id),
+                party=PartyById(view.party_id),
             )
         except PartyError as err:
             if err.code is PartyErrorCode.PARTY_NOT_FOUND:
@@ -232,14 +232,14 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
     ) -> None:
         if mode not in _PRIMARY_LABELS:
             raise ValueError(f"Unsupported party launcher mode: {mode!r}")
-        if mode in {"edit", "join", "add"} and (party is None or party.id is None):
-            raise ValueError(f"party with id is required for {mode!r} launcher mode")
+        if mode in {"edit", "join", "add"} and party is None:
+            raise ValueError(f"party is required for {mode!r} launcher mode")
 
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx
         self.mode: LauncherMode = mode
         self.party = party
-        self.party_id: PartyId | None = party.id if party is not None else None
+        self.party_id: UUID | None = party.id if party is not None else None
         self.is_ephemeral = is_ephemeral
         self.interaction: discord.Interaction | None = interaction
         self.on_edit_submitted = on_edit_submitted

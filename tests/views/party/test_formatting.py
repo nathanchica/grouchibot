@@ -11,12 +11,7 @@ from data.classicrank.types import ClassicRankCharacter
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party, PartyMember
 from data.party.types import PartyListEntry, PartyListPage, PartyMembersPage, PartySummary
-from services.errors import (
-    EMPTY_ERROR_CONTEXT,
-    AdminPermissionError,
-    CommonErrorCode,
-    ServiceError,
-)
+from services.errors import CommonErrorCode
 from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
 from services.party.types import (
     AddPartyMembersOutcome,
@@ -35,7 +30,7 @@ from services.party.types import (
 )
 from tests.factories import make_party, make_party_member
 from utils.constants import GUILD_ONLY_ERROR
-from utils.duration import DurationErrorCode
+from utils.duration import DurationErrorCode, DurationErrorContext
 from views.party.formatting import (
     LEADERLESS_PARTY_NOTICE,
     MAX_PARTY_MEMBER_NAME_LENGTH,
@@ -860,6 +855,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     embed = build_party_notice_embed(description="Done", embed_color=0x123456, title="Success")
     assert embed.title == "Success"
     assert embed.description == "Done"
+    assert embed.color is not None
     assert embed.color.value == 0x123456
 
 
@@ -1100,18 +1096,12 @@ def test_format_party_error_message_covers_every_enum_code() -> None:
     assert covered == set(PartyErrorCode) | set(DurationErrorCode) | {CommonErrorCode.GUILD_ONLY}
 
 
-def test_format_party_error_message_rejects_unsupported_errors() -> None:
+def test_format_party_error_message_rejects_mismatched_error_contexts() -> None:
     with pytest.raises(TypeError, match="Unsupported party error"):
-        format_party_error_message(error=ServiceError(code=CommonErrorCode.GUILD_ONLY, context=EMPTY_ERROR_CONTEXT))  # type: ignore[arg-type]
+        format_party_error_message(error=PartyError(code=DurationErrorCode.MISSING, context=PartyErrorContext()))
 
     with pytest.raises(TypeError, match="Unsupported party error"):
-        format_party_error_message(error=AdminPermissionError())  # type: ignore[arg-type]
-
-    with pytest.raises(TypeError, match="Unsupported party error"):
-        format_party_error_message(error=PartyError(code=CommonErrorCode.GUILD_ONLY, context=PartyErrorContext()))
-
-    with pytest.raises(TypeError, match="Unsupported party error"):
-        format_party_error_message(error=PartyError(code=DurationErrorCode.MISSING, context=EMPTY_ERROR_CONTEXT))
+        format_party_error_message(error=PartyError(code=PartyErrorCode.NAME_MISSING, context=DurationErrorContext()))
 
 
 def test_party_error_factories_enforce_invariants_and_deduplicate() -> None:
@@ -1125,6 +1115,7 @@ def test_party_error_factories_enforce_invariants_and_deduplicate() -> None:
         PartyError.parse(code=PartyErrorCode.NOT_MEMBER, action="join")
 
     dedup_target = PartyError.target_not_member(alias="zak", action="remove", user_ids=["2", "1", "2"])
+    assert isinstance(dedup_target.context, PartyErrorContext)
     assert dedup_target.context.user_ids == ("2", "1")
 
 

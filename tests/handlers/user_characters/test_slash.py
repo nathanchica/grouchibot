@@ -31,8 +31,8 @@ from services.context import GuildContext
 from services.errors import DatabaseUnavailableError
 from services.user_characters.errors import UserCharactersError
 from services.user_characters.types import (
-    CharacterAddLookupStatus,
-    PrepareAddUserCharacterResult,
+    FoundCharacterRegistration,
+    MissingCharacterRegistration,
     RemoveUserCharacterResult,
     ServerCharacterEntry,
     ServerCharactersSnapshot,
@@ -164,9 +164,8 @@ async def test_handle_slash_characters_add_cases():
 
     # FOUND ClassicRank profile edits original ephemeral response with CharacterRegisterConfirmView
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
-    prepared_found = PrepareAddUserCharacterResult(
+    prepared_found = FoundCharacterRegistration(
         character_name="Asianeu",
-        lookup_status=CharacterAddLookupStatus.FOUND,
         lookup_result=ClassicRankLookupResult(
             character=ClassicRankCharacter(
                 world="windia",
@@ -217,10 +216,7 @@ async def test_handle_slash_characters_add_cases():
     found_view.stop()
 
     # NOT_FOUND ClassicRank lookup still sends ephemeral CharacterRegisterConfirmView without thumbnail
-    prepared_missing = PrepareAddUserCharacterResult(
-        character_name="Dark Knight",
-        lookup_status=CharacterAddLookupStatus.NOT_FOUND,
-    )
+    prepared_missing = MissingCharacterRegistration(character_name="Dark Knight")
     missing_lookup_interaction = _make_interaction(guild_id=111, actor_id=222)
     with (
         patch(
@@ -241,7 +237,7 @@ async def test_handle_slash_characters_add_cases():
     missing_kwargs = _assert_allowed_mentions_none(missing_lookup_interaction.edit_original_response)
     missing_view = missing_kwargs["view"]
     assert isinstance(missing_view, CharacterRegisterConfirmView)
-    assert missing_view.prepared.lookup_status is CharacterAddLookupStatus.NOT_FOUND
+    assert isinstance(missing_view.prepared, MissingCharacterRegistration)
     assert missing_view.character_name == "Dark Knight"
     assert missing_view.is_ephemeral is True
     assert missing_view.interaction is missing_lookup_interaction
@@ -778,10 +774,7 @@ async def test_handle_slash_characters_admin_target_add_and_remove():
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
 
     # admin add targets the member and passes target_user to the ephemeral confirm view
-    prepared = PrepareAddUserCharacterResult(
-        character_name="Unscanned",
-        lookup_status=CharacterAddLookupStatus.NOT_FOUND,
-    )
+    prepared = MissingCharacterRegistration(character_name="Unscanned")
     interaction = _make_interaction(guild_id=111, actor_id=222)
     with (
         patch(

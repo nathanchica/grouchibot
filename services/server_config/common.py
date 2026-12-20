@@ -22,13 +22,11 @@ def normalize_role_ids(*, role_ids: Iterable[int | str]) -> list[int]:
             raise ValueError(f"Invalid role ID {raw_id!r}")
         if isinstance(raw_id, int):
             numeric_id = raw_id
-        elif isinstance(raw_id, str):
+        else:
             stripped = raw_id.strip()
             if not (stripped and stripped.isascii() and stripped.isdigit()):
                 raise ValueError(f"Invalid role ID {raw_id!r}")
             numeric_id = int(stripped)
-        else:
-            raise ValueError(f"Invalid role ID {raw_id!r}")
         if numeric_id <= 0 or numeric_id > MAX_BIGINT:
             raise ValueError(f"Invalid role ID {raw_id!r}")
         if numeric_id not in seen:

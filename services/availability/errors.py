@@ -9,7 +9,7 @@ from services.availability.types import (
     MAX_SCHEDULE_RULES,
     USER_MAX_AVAILABILITY_OVERRIDES,
 )
-from services.errors import EMPTY_ERROR_CONTEXT, CommonErrorCode, EmptyErrorContext, ServiceError
+from services.errors import CommonErrorCode, ServiceError
 
 
 class AvailabilityParseIssueCode(StrEnum):
@@ -131,15 +131,14 @@ class AvailabilityErrorContext:
 
 
 AvailabilityCode = AvailabilityErrorCode | Literal[CommonErrorCode.GUILD_ONLY]
-AvailabilityContext = AvailabilityErrorContext | EmptyErrorContext
 
 
-class AvailabilityError(ServiceError[AvailabilityCode, AvailabilityContext]):
+class AvailabilityError(ServiceError[AvailabilityCode, AvailabilityErrorContext]):
     """Domain and validation exception for availability commands and parsers."""
 
     @classmethod
     def guild_only(cls) -> Self:
-        return cls(code=CommonErrorCode.GUILD_ONLY, context=EMPTY_ERROR_CONTEXT)
+        return cls(code=CommonErrorCode.GUILD_ONLY, context=AvailabilityErrorContext())
 
     @classmethod
     def input_too_long(

@@ -236,21 +236,21 @@ class BlockedRolesSelect(discord.ui.RoleSelect["ServerConfigEditView"]):
 class PartyDividerRoleSelect(discord.ui.RoleSelect["ServerConfigEditView"]):
     """Single-role picker for configuring the divider role under which party roles are placed."""
 
-    def __init__(self, *, role_id: int | str | None, guild: discord.Guild | None) -> None:
+    def __init__(self, *, role_id: int | None, guild: discord.Guild | None) -> None:
         super().__init__(
             placeholder="Select party divider role (clear to unset)...",
             min_values=0,
             max_values=1,
             default_values=build_default_role_values(
-                role_ids=[role_id] if role_id else [],
+                role_ids=[role_id] if role_id is not None else [],
                 guild=guild,
                 limit=MAX_ROLE_SELECT_VALUES,
             ),
         )
 
-    def sync_selected(self, *, role_id: int | str | None, guild: discord.Guild | None) -> None:
+    def sync_selected(self, *, role_id: int | None, guild: discord.Guild | None) -> None:
         self.default_values = build_default_role_values(
-            role_ids=[role_id] if role_id else [],
+            role_ids=[role_id] if role_id is not None else [],
             guild=guild,
             limit=MAX_ROLE_SELECT_VALUES,
         )
@@ -436,7 +436,10 @@ class ResetAllButton(discord.ui.Button["ServerConfigEditView"]):
         try:
             confirm_view.message = await interaction.original_response()
         except (discord.NotFound, discord.HTTPException):
-            logger.debug("Could not fetch ephemeral reset confirmation response in server %s", interaction.guild.id)
+            logger.debug(
+                "Could not fetch ephemeral reset confirmation response in server %s",
+                latest_config.server_id,
+            )
 
 
 class DoneEditingButton(discord.ui.Button["ServerConfigEditView"]):

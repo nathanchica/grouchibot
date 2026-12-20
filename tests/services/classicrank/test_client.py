@@ -1,6 +1,7 @@
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
@@ -171,16 +172,22 @@ def test_env_config_and_client_constructor_validation(monkeypatch: pytest.Monkey
     keyed_client = ClassicRankClient(api_key="  secret-key  ")
     assert keyed_client.has_api_key is True
 
-    for kwargs in (
+    invalid_kwargs_cases: tuple[dict[str, Any], ...] = (
         {"base_url": "  "},
         {"world": "  "},
         {"timeout_seconds": 0},
         {"timeout_seconds": -1.5},
         {"timeout_seconds": True},
+        {"timeout_seconds": float("nan")},
+        {"timeout_seconds": float("inf")},
+        {"timeout_seconds": "10"},
         {"batch_limit": 0},
         {"batch_limit": -5},
         {"batch_limit": False},
-    ):
+        {"batch_limit": 1.5},
+        {"batch_limit": "20"},
+    )
+    for kwargs in invalid_kwargs_cases:
         with pytest.raises(ValueError):
             ClassicRankClient(**kwargs)
 
@@ -459,7 +466,7 @@ async def test_client_world_batch_type_and_payload_bounds_validation():
 
     client = ClassicRankClient(session=_make_mock_session())
     with pytest.raises(ValueError):
-        await client.fetch_characters(names="Asianeu")  # type: ignore[arg-type]
+        await client.fetch_characters(names="Asianeu")
 
     # Invalid optional fields (non-positive ranks, negative job_tier, overlong text/URLs, invalid world)
     # fall back safely to None / default_world; overlong display_name falls back to name.

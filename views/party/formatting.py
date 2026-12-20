@@ -33,7 +33,7 @@ from services.availability.types import (
     MINUTES_PER_DAY,
     require_positive_int,
 )
-from services.errors import CommonErrorCode, EmptyErrorContext
+from services.errors import CommonErrorCode
 from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
 from services.party.types import (
     PARTY_AVAILABILITY_PAGE_SIZE,
@@ -386,7 +386,7 @@ def format_availability_remaining_duration(
     lookahead_days: int = AVAILABILITY_FIND_LOOKAHEAD_DAYS,
 ) -> str:
     """Formats remaining continuous availability concisely (e.g. `2 hrs`, `1 hr 30 mins`, `7+ days`)."""
-    if not isinstance(remaining, timedelta) or remaining <= timedelta(0):
+    if remaining <= timedelta(0):
         raise ValueError("remaining must be a positive timedelta")
     lookahead = require_positive_int(value=lookahead_days, name="lookahead_days")
 
@@ -811,12 +811,7 @@ def build_party_notice_embed(
 
 def format_party_error_message(*, error: PartyError) -> str:
     """Formats a user-facing error message for expected party domain, validation, and permission rejections."""
-    if not isinstance(error, PartyError):
-        raise TypeError(f"Unsupported party error: {type(error).__name__}")
-
     if error.code is CommonErrorCode.GUILD_ONLY:
-        if not isinstance(error.context, EmptyErrorContext):
-            raise TypeError(f"Unsupported party error: {type(error).__name__} ({error.code!r})")
         return GUILD_ONLY_ERROR
 
     if isinstance(error.code, DurationErrorCode):
@@ -829,7 +824,7 @@ def format_party_error_message(*, error: PartyError) -> str:
             examples="`30m`, `1h 30m`, or `2d`",
         )
 
-    if not isinstance(error.code, PartyErrorCode) or not isinstance(error.context, PartyErrorContext):
+    if not isinstance(error.context, PartyErrorContext):
         raise TypeError(f"Unsupported party error: {type(error).__name__} ({error.code!r})")
 
     ctx = error.context

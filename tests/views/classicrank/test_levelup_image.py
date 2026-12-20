@@ -5,6 +5,7 @@ import discord
 import pytest
 from PIL import Image
 
+from tests.views.helpers import rgba_pixel
 from views.card_image import (
     COLOR_CARD_ROW_EVEN,
     COLOR_CARD_ROW_ODD,
@@ -79,12 +80,13 @@ def test_render_daily_levelup_png_dimensions_and_layout_for_1_and_15_rows() -> N
         assert rendered_single.mode == "RGBA"
         assert rendered_single.size == (DAILY_LEVELUP_IMAGE_WIDTH, expected_single_height)
         # Outer corners are transparent due to the rounded card mask.
-        assert rendered_single.getpixel((0, 0))[3] == 0
-        assert rendered_single.getpixel((DAILY_LEVELUP_IMAGE_WIDTH - 1, expected_single_height - 1))[3] == 0
+        assert rgba_pixel(rendered_single, x=0, y=0)[3] == 0
+        assert rgba_pixel(rendered_single, x=DAILY_LEVELUP_IMAGE_WIDTH - 1, y=expected_single_height - 1)[3] == 0
         # Top accent bar uses the server's embed color.
         assert rendered_single.getpixel((DAILY_LEVELUP_IMAGE_WIDTH // 2, 2)) == (0x11, 0x22, 0x33, 255)
         # Provided RGB avatar was resized and composited inside the 36px circle.
-        assert rendered_single.getpixel((24 + DAILY_LEVELUP_AVATAR_SIZE // 2, rows_top + 26))[:3] == (220, 60, 60)
+        avatar_x = 24 + DAILY_LEVELUP_AVATAR_SIZE // 2
+        assert rgba_pixel(rendered_single, x=avatar_x, y=rows_top + 26)[:3] == (220, 60, 60)
         # Right column renders muted `50 ->` to the left of bright bold `53`.
         row_mid_y = rows_top + 26
         assert any(
@@ -123,13 +125,13 @@ def test_render_daily_levelup_png_dimensions_and_layout_for_1_and_15_rows() -> N
         assert rendered_fifteen.getpixel((12, rows_top + 10)) == COLOR_CARD_ROW_EVEN
         assert rendered_fifteen.getpixel((12, rows_top + DAILY_LEVELUP_ROW_HEIGHT + 10)) == COLOR_CARD_ROW_ODD
         # Multi-character user shares fetched avatar across rows 0 and 1.
-        assert rendered_fifteen.getpixel((24 + DAILY_LEVELUP_AVATAR_SIZE // 2, rows_top + 26))[:3] == (40, 210, 110)
-        assert rendered_fifteen.getpixel(
-            (24 + DAILY_LEVELUP_AVATAR_SIZE // 2, rows_top + DAILY_LEVELUP_ROW_HEIGHT + 26)
-        )[:3] == (40, 210, 110)
+        avatar_x = 24 + DAILY_LEVELUP_AVATAR_SIZE // 2
+        row1_y = rows_top + DAILY_LEVELUP_ROW_HEIGHT + 26
+        assert rgba_pixel(rendered_fifteen, x=avatar_x, y=rows_top + 26)[:3] == (40, 210, 110)
+        assert rgba_pixel(rendered_fifteen, x=avatar_x, y=row1_y)[:3] == (40, 210, 110)
         # Row 2 without an avatar gets an opaque fallback silhouette badge.
-        row2_avatar_center = (24 + DAILY_LEVELUP_AVATAR_SIZE // 2, rows_top + 2 * DAILY_LEVELUP_ROW_HEIGHT + 26)
-        assert rendered_fifteen.getpixel(row2_avatar_center)[3] == 255
+        row2_avatar_center = (avatar_x, rows_top + 2 * DAILY_LEVELUP_ROW_HEIGHT + 26)
+        assert rgba_pixel(rendered_fifteen, x=row2_avatar_center[0], y=row2_avatar_center[1])[3] == 255
 
 
 def test_fit_levelup_name_parts_truncation_and_identical_names() -> None:
@@ -264,6 +266,7 @@ async def test_build_daily_levelup_image_file_fetches_deduped_avatars_and_handle
     }
     assert isinstance(file_obj, discord.File)
     assert file_obj.filename == "daily_levelups_p2.png"
+    assert isinstance(file_obj.fp, io.BytesIO)
     with Image.open(file_obj.fp) as img:
         assert img.size == (
             DAILY_LEVELUP_IMAGE_WIDTH,
@@ -286,6 +289,7 @@ async def test_build_daily_levelup_image_file_fetches_deduped_avatars_and_handle
     ):
         fallback_file = await build_daily_levelup_image_file(rows=rows)
     assert isinstance(fallback_file, discord.File)
+    assert isinstance(fallback_file.fp, io.BytesIO)
     with Image.open(fallback_file.fp) as fallback_img:
         assert fallback_img.size[0] == DAILY_LEVELUP_IMAGE_WIDTH
 

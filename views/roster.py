@@ -217,7 +217,7 @@ def format_character_roster_details(
     escape_markdown: bool = True,
 ) -> str | None:
     """Formats optional job and level text for a character roster row or select option."""
-    normalized_job = normalize_single_line(text=character_job) if isinstance(character_job, str) else None
+    normalized_job = normalize_single_line(text=character_job) if character_job is not None else None
     parts: list[str] = []
     if normalized_job is not None:
         if escape_markdown:
@@ -258,7 +258,7 @@ def format_character_roster_row(
     width = max(base_width, len(str(row_index)))
 
     # Line 1: Right-aligned inline code number (non-breaking space padding) + character name, job, and level.
-    normalized_char = normalize_single_line(text=character_name) if isinstance(character_name, str) else None
+    normalized_char = normalize_single_line(text=character_name) if character_name is not None else None
     if normalized_char is None:
         top_text = empty_character_label
     else:
@@ -320,7 +320,7 @@ def format_character_roster_select_option(
 ) -> discord.SelectOption:
     """Formats one 2-line SelectOption matching a character roster row."""
     resolved_row_index = require_positive_int(value=row_index, name="row_index")
-    raw_char = normalize_single_line(text=entry.character_name) if isinstance(entry.character_name, str) else None
+    raw_char = normalize_single_line(text=entry.character_name) if entry.character_name is not None else None
     char_label = raw_char or f"Character {resolved_row_index}"
     details = format_character_roster_details(
         character_job=entry.character_job,
@@ -365,9 +365,7 @@ def build_character_roster_select_options(
     character_names_by_value: dict[str, str] = {}
 
     for offset, entry in enumerate(entries):
-        normalized_name = (
-            normalize_single_line(text=entry.character_name) if isinstance(entry.character_name, str) else None
-        )
+        normalized_name = normalize_single_line(text=entry.character_name) if entry.character_name is not None else None
         if normalized_name is None:
             continue
         row_index = resolved_start + offset

@@ -287,7 +287,9 @@ async def preview_daily_levelup_config(
     """Renders an admin-only ephemeral daily level-up preview without recording a daily post."""
     if ctx.guild is None:
         raise ValueError("GuildContext.guild is required to preview daily level-up announcements")
-    resolved_config = await get_daily_levelup_config(server_id=ctx.guild_id) if config is UNSET else config
+    resolved_config = (
+        await get_daily_levelup_config(server_id=ctx.guild_id) if isinstance(config, UnsetType) else config
+    )
     return await build_daily_levelup_preview(
         guild=ctx.guild,
         member=member,

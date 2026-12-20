@@ -1,4 +1,5 @@
-from datetime import datetime
+from datetime import date, datetime
+from enum import Enum
 from typing import TypeGuard
 
 
@@ -20,3 +21,13 @@ def is_strict_int_or_str(value: object) -> TypeGuard[int | str]:
 def is_datetime(value: object) -> TypeGuard[datetime]:
     """Returns True when `value` is a `datetime` instance."""
     return isinstance(value, datetime)
+
+
+def is_plain_date(value: object) -> TypeGuard[date]:
+    """Returns True when `value` is a `date` (and not a `datetime`)."""
+    return isinstance(value, date) and not isinstance(value, datetime)
+
+
+def is_enum_member[E: Enum](value: object, enum_type: type[E]) -> TypeGuard[E]:
+    """Returns True when `value` is an instance of `enum_type`."""
+    return isinstance(value, enum_type)

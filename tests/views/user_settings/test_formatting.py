@@ -1,8 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-import pytest
-
 from data.user_settings.models import UserSettings
 from services.user_settings.errors import UserSettingsError
 from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResult
@@ -177,7 +175,7 @@ def test_format_mention_settings_redirect_message() -> None:
     assert format_mention_settings_redirect_message() == "Please use `/settings` to view or edit your user settings."
 
 
-def test_format_user_settings_error_message_exhaustive_and_type_checks() -> None:
+def test_format_user_settings_error_message_exhaustive() -> None:
     missing_msg = format_user_settings_error_message(error=UserSettingsError.timezone(code=TimezoneErrorCode.MISSING))
     assert "America/Los_Angeles" in missing_msg
 
@@ -231,10 +229,3 @@ def test_format_user_settings_error_message_exhaustive_and_type_checks() -> None
     )
     assert "daylight saving time" in offset_no_suggestions
     assert "America/Los_Angeles" in offset_no_suggestions
-
-    with pytest.raises(TypeError, match="Unsupported user settings error"):
-        format_user_settings_error_message(error=ValueError("nope"))  # type: ignore[arg-type]
-
-    bad_ctx_err = UserSettingsError(code=TimezoneErrorCode.MISSING, context="bad")  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="Unsupported user settings error"):
-        format_user_settings_error_message(error=bad_ctx_err)

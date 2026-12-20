@@ -1,6 +1,6 @@
 from typing import assert_never
 
-from services.profile.errors import ProfileError, ProfileErrorCode, ProfileErrorContext
+from services.profile.errors import ProfileError, ProfileErrorCode
 from services.profile.validation import MAX_BIO_LENGTH, MAX_IMAGE_BYTES, MAX_NICKNAME_LENGTH
 
 
@@ -23,13 +23,6 @@ def _format_byte_limit(*, max_bytes: int) -> str:
 
 def format_profile_error_message(*, error: ProfileError) -> str:
     """Formats a user-facing error message for profile command validation and download failures."""
-    if (
-        not isinstance(error, ProfileError)
-        or not isinstance(error.code, ProfileErrorCode)
-        or not isinstance(error.context, ProfileErrorContext)
-    ):
-        raise TypeError(f"Unsupported profile error: {type(error).__name__} ({getattr(error, 'code', None)!r})")
-
     ctx = error.context
     match error.code:
         case ProfileErrorCode.IMAGE_USE_RESET:
