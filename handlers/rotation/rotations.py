@@ -13,7 +13,6 @@ from handlers.rotation.common import (
     resolve_channel_rotation_ref,
     resolve_interaction_channel_id,
     resolve_optional_alias_rotation_ref,
-    send_deferred_error,
     send_ephemeral_embed,
 )
 from services.availability.errors import AvailabilityError
@@ -37,6 +36,7 @@ from utils.interactions import (
     edit_ephemeral_deferred_error,
     edit_original_view,
     ensure_interaction_deferred,
+    send_deferred_error,
     send_ephemeral_notice,
     send_followup_view,
 )

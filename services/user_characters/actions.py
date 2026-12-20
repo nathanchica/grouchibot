@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from data.user_characters.constants import (
 from data.user_characters.models import UserCharacter
 from data.user_characters.mutations import create_user_character, delete_user_character
 from data.user_characters.queries import (
+    get_all_registered_character_user_ids,
     get_all_user_characters,
     get_user_character_by_name,
     get_user_characters,
@@ -59,13 +61,17 @@ from services.user_characters.types import (
     ServerCharacterEntry,
     ServerCharactersSnapshot,
     UnavailableCharacterRegistration,
+    UnregisteredServerMemberEntry,
+    UnregisteredServerMembersSnapshot,
     UserCharactersSnapshot,
 )
+from utils.perms import has_any_role
 from utils.user import is_bot_or_system_user, resolve_member_display_name
 from utils.validation import is_strict_int
 
 logger = logging.getLogger(__name__)
 MAX_CHARACTER_AUTOCOMPLETE_RESULTS: Final[int] = 25
+GUILD_MEMBER_CHUNK_TIMEOUT_SECONDS: Final[float] = 5.0
 _CHARACTER_NAME_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(CharacterName)
 
 
@@ -335,6 +341,115 @@ async def load_server_characters(
     return ServerCharactersSnapshot(
         server_id=ctx.guild_id,
         entries=tuple(entries),
+    )
+
+
+def _normalize_role_filter(*, role: discord.Role | None, guild_id: int) -> discord.Role | None:
+    """Validates that `role` belongs to `guild_id` and treats `@everyone` as unfiltered (`None`)."""
+    if role is None:
+        return None
+    role_guild_id = getattr(getattr(role, "guild", None), "id", None)
+    if is_strict_int(role_guild_id) and role_guild_id != guild_id:
+        raise ValueError(f"role.guild.id ({role_guild_id}) does not match guild_id ({guild_id})")
+    is_default_fn = getattr(role, "is_default", None)
+    # Use strict `is True` so mock roles do not accidentally collapse to the default role.
+    if (callable(is_default_fn) and is_default_fn() is True) or role.id == guild_id:
+        return None
+    return role
+
+
+async def _ensure_guild_members_chunked(*, guild: discord.Guild) -> bool:
+    """Populates the guild member cache when unchunked, returning False if chunking failed."""
+    # Use strict `is not False` so mocks without a boolean `chunked` flag skip gateway chunking.
+    if getattr(guild, "chunked", True) is not False:
+        return True
+    try:
+        await asyncio.wait_for(guild.chunk(cache=True), timeout=GUILD_MEMBER_CHUNK_TIMEOUT_SECONDS)
+    except Exception:
+        logger.warning(
+            "Failed to chunk members for guild %s; falling back to cached members",
+            guild.id,
+            exc_info=True,
+        )
+        return False
+    return True
+
+
+def _member_has_role(*, member: discord.Member, role_id: int) -> bool:
+    """Checks role membership without allocating a sorted `member.roles` list on real Discord members."""
+    raw_roles = getattr(member, "_roles", None)
+    if isinstance(raw_roles, discord.utils.SnowflakeList):
+        return raw_roles.has(role_id)
+    return has_any_role(user=member, role_ids=(role_id,))
+
+
+def _unregistered_server_member_sort_key(entry: UnregisteredServerMemberEntry) -> tuple[str, int]:
+    """Sorts unregistered members alphabetically (case-insensitive) with user ID tie-breaker."""
+    return (entry.display_name.casefold(), entry.user_id)
+
+
+async def load_unregistered_server_members(
+    *,
+    ctx: GuildContext,
+    actor: discord.User | discord.Member,
+    role: discord.Role | None = None,
+) -> UnregisteredServerMembersSnapshot:
+    """Loads current non-bot server members (optionally filtered by `role`) with no registered characters."""
+    # Phase 1: Enforce server admin authorization before inspecting members or querying the database.
+    await authorize_server_admin(guild_id=ctx.guild_id, user=actor)
+
+    # Phase 2: Normalize the optional role filter and resolve the guild object without REST calls.
+    effective_role = _normalize_role_filter(role=role, guild_id=ctx.guild_id)
+    role_id = effective_role.id if effective_role is not None else None
+    guild = ctx.resolve_guild()
+    if guild is None:
+        logger.warning(
+            "Cannot load unregistered server members for guild %s without a resolved guild object",
+            ctx.guild_id,
+        )
+        return UnregisteredServerMembersSnapshot(
+            server_id=ctx.guild_id,
+            role_id=role_id,
+            member_cache_incomplete=True,
+        )
+
+    # Phase 3: Ensure the member cache is populated, then filter out bots, system accounts, and non-matching roles.
+    chunked_ok = await _ensure_guild_members_chunked(guild=guild)
+    member_cache_incomplete = not chunked_ok
+    eligible_members: dict[int, str] = {}
+    for member in guild.members:
+        if member.id in eligible_members:
+            continue
+        if is_bot_or_system_user(member):
+            continue
+        if effective_role is not None and not _member_has_role(member=member, role_id=effective_role.id):
+            continue
+        eligible_members[member.id] = resolve_member_display_name(member=member, user_id=member.id)
+
+    # Short-circuit with zero DB queries when no eligible members match (lets scale-to-zero DB stay suspended).
+    if not eligible_members:
+        return UnregisteredServerMembersSnapshot(
+            server_id=ctx.guild_id,
+            entries=(),
+            role_id=role_id,
+            eligible_member_count=0,
+            member_cache_incomplete=member_cache_incomplete,
+        )
+
+    # Phase 4: Query distinct registered user IDs and return remaining members sorted by display name.
+    registered_user_ids = await get_all_registered_character_user_ids()
+    unregistered_entries = [
+        UnregisteredServerMemberEntry(user_id=user_id, display_name=display_name)
+        for user_id, display_name in eligible_members.items()
+        if user_id not in registered_user_ids
+    ]
+    unregistered_entries.sort(key=_unregistered_server_member_sort_key)
+    return UnregisteredServerMembersSnapshot(
+        server_id=ctx.guild_id,
+        entries=tuple(unregistered_entries),
+        role_id=role_id,
+        eligible_member_count=len(eligible_members),
+        member_cache_incomplete=member_cache_incomplete,
     )
 
 

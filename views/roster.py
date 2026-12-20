@@ -7,6 +7,7 @@ import discord
 
 from data.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
 from utils.text import escape_discord_text, format_bounded_discord_text, normalize_single_line
+from utils.validation import is_strict_int
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
     DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH,
@@ -237,6 +238,27 @@ def format_character_roster_details(
     return " ".join(parts) if parts else None
 
 
+def compute_roster_index_width(*, start_index: int, count: int) -> int:
+    """Computes the minimum inline-code digit width covering `count` rows starting at `start_index`."""
+    resolved_start = require_positive_int(value=start_index, name="start_index")
+    if not is_strict_int(count) or count <= 0:
+        return max(ROSTER_MIN_INDEX_WIDTH, len(str(resolved_start)))
+    return max(ROSTER_MIN_INDEX_WIDTH, len(str(resolved_start + count - 1)))
+
+
+def format_roster_index_code(*, index: int, index_width: int | None = None) -> str:
+    """Formats a right-aligned row index inside inline code padded with non-breaking spaces."""
+    row_index = require_positive_int(value=index, name="index")
+    base_width = (
+        require_positive_int(value=index_width, name="index_width")
+        if index_width is not None
+        else ROSTER_MIN_INDEX_WIDTH
+    )
+    width = max(base_width, len(str(row_index)))
+    padded_index = str(row_index).rjust(width, ROSTER_INDEX_PAD_CHAR)
+    return f"`{padded_index}`"
+
+
 def format_character_roster_row(
     *,
     user_id: int,
@@ -249,13 +271,9 @@ def format_character_roster_row(
     empty_character_label: str = DEFAULT_EMPTY_CHARACTER_LABEL,
 ) -> str:
     """Formats one code-numbered two-line roster row with character first and owner mention indented below."""
-    row_index = require_positive_int(value=index, name="index")
-    base_width = (
-        require_positive_int(value=index_width, name="index_width")
-        if index_width is not None
-        else ROSTER_MIN_INDEX_WIDTH
-    )
-    width = max(base_width, len(str(row_index)))
+    index_code = format_roster_index_code(index=index, index_width=index_width)
+    # Subtract the two surrounding backticks to keep line 2's spacer aligned with line 1's index width.
+    width = len(index_code) - 2
 
     # Line 1: Right-aligned inline code number (non-breaking space padding) + character name, job, and level.
     normalized_char = normalize_single_line(text=character_name) if character_name is not None else None
@@ -268,8 +286,7 @@ def format_character_roster_row(
             character_level=character_level,
         )
         top_text = f"**{escaped_char}** • {details}" if details is not None else f"**{escaped_char}**"
-    padded_index = str(row_index).rjust(width, ROSTER_INDEX_PAD_CHAR)
-    header_line = f"`{padded_index}` {top_text}"
+    header_line = f"{index_code} {top_text}"
 
     # Line 2: Code-block indent matching line 1's index width + non-pinging Discord user mention + optional role badge.
     detail_indent = f"`{ROSTER_INDEX_PAD_CHAR * width}` "
@@ -295,7 +312,7 @@ def format_character_roster_entries(
         return f"{heading}\n{empty_text}" if heading is not None else empty_text
 
     # Pad all index numbers on the current page to at least ROSTER_MIN_INDEX_WIDTH or the widest index.
-    index_width = max(ROSTER_MIN_INDEX_WIDTH, len(str(resolved_start + len(entries) - 1)))
+    index_width = compute_roster_index_width(start_index=resolved_start, count=len(entries))
     rows = [
         format_character_roster_row(
             user_id=entry.user_id,

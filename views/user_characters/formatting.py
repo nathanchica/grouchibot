@@ -1,4 +1,5 @@
 import math
+from collections.abc import Sequence
 from typing import Final, assert_never
 
 import discord
@@ -28,6 +29,7 @@ from services.user_characters.types import (
     RemoveUserCharacterResult,
     ServerCharactersSnapshot,
     UnavailableCharacterRegistration,
+    UnregisteredServerMemberEntry,
     UserCharactersSnapshot,
 )
 from utils.constants import GUILD_ONLY_ERROR
@@ -37,7 +39,14 @@ from utils.text import (
     format_code_preview,
     normalize_single_line,
 )
-from views.roster import DEFAULT_ROSTER_PAGE_SIZE, CharacterRosterEntry
+from views.common import require_positive_int
+from views.roster import (
+    DEFAULT_ROSTER_PAGE_SIZE,
+    ROSTER_VIEW_TIMEOUT_SECONDS,
+    CharacterRosterEntry,
+    compute_roster_index_width,
+    format_roster_index_code,
+)
 
 USER_CHARACTERS_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
 SERVER_CHARACTERS_LIST_TITLE: Final[str] = "## Server Characters"
@@ -46,6 +55,10 @@ SERVER_CHARACTERS_EMPTY_MESSAGE: Final[str] = (
     "No characters have been registered in this server yet.\nUse `/characters add <name>` to add one."
 )
 SERVER_CHARACTERS_PAGE_SIZE: Final[int] = DEFAULT_ROSTER_PAGE_SIZE
+UNREGISTERED_MEMBERS_LIST_TITLE: Final[str] = "## Unregistered Members"
+UNREGISTERED_MEMBERS_INCOMPLETE_NOTICE: Final[str] = "Member list may be incomplete (showing cached members only)."
+UNREGISTERED_MEMBERS_PAGE_SIZE: Final[int] = 25
+UNREGISTERED_MEMBERS_TIMEOUT_SECONDS: Final[float] = ROSTER_VIEW_TIMEOUT_SECONDS
 MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH: Final[int] = 100
 CHARACTER_REGISTER_CONFIRM_TIMEOUT_SECONDS: Final[float] = 60.0
 CHARACTER_REGISTER_CONFIRM_PROMPT: Final[str] = "Please confirm that this is your character"
@@ -214,6 +227,77 @@ def build_server_characters_roster_entries(
         )
         for entry in snapshot.entries
     ]
+
+
+def format_unregistered_members_header(
+    *,
+    role_id: int | None = None,
+    member_cache_incomplete: bool = False,
+) -> str:
+    """Formats the unregistered members heading with optional role filter and partial-cache subtext lines."""
+    lines = [UNREGISTERED_MEMBERS_LIST_TITLE]
+    if role_id is not None:
+        lines.append(f"-# Role: <@&{role_id}>")
+    if member_cache_incomplete:
+        lines.append(f"-# Note: {UNREGISTERED_MEMBERS_INCOMPLETE_NOTICE}")
+    return "\n".join(lines)
+
+
+def format_unregistered_members_empty_text(
+    *,
+    role_id: int | None = None,
+    eligible_member_count: int = 0,
+    member_cache_incomplete: bool = False,
+) -> str:
+    """Formats the empty-state message distinguishing no matching members from everyone registered."""
+    if member_cache_incomplete:
+        if eligible_member_count <= 0:
+            if role_id is not None:
+                return f"No cached members with <@&{role_id}> were found."
+            return "Could not load the server member list right now. Please try again shortly."
+        if role_id is not None:
+            return f"All cached members with <@&{role_id}> have registered a character."
+        return "All cached server members have registered a character."
+
+    if eligible_member_count <= 0:
+        if role_id is not None:
+            return f"No members with <@&{role_id}> were found."
+        return "No members were found in this server."
+    if role_id is not None:
+        return f"All members with <@&{role_id}> have registered a character."
+    return "All server members have registered a character."
+
+
+def format_unregistered_member_row(
+    *,
+    user_id: int,
+    index: int = 1,
+    index_width: int | None = None,
+) -> str:
+    """Formats one code-numbered unregistered member line with a non-pinging user mention."""
+    index_code = format_roster_index_code(index=index, index_width=index_width)
+    return f"{index_code} <@{user_id}>"
+
+
+def format_unregistered_members_body(
+    *,
+    entries: Sequence[UnregisteredServerMemberEntry],
+    empty_text: str,
+    start_index: int = 1,
+) -> str:
+    """Formats a page of unregistered server members with uniform code-block number alignment."""
+    resolved_start = require_positive_int(value=start_index, name="start_index")
+    if not entries:
+        return empty_text
+    index_width = compute_roster_index_width(start_index=resolved_start, count=len(entries))
+    return "\n".join(
+        format_unregistered_member_row(
+            user_id=entry.user_id,
+            index=row_index,
+            index_width=index_width,
+        )
+        for row_index, entry in enumerate(entries, start=resolved_start)
+    )
 
 
 def _format_classicrank_world_label(*, world: str) -> str:

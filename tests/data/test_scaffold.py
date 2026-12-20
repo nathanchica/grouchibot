@@ -198,6 +198,7 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "get_user_character_by_name",
         "get_first_user_characters",
         "get_all_user_characters",
+        "get_all_registered_character_user_ids",
     },
     "data.user_characters.mutations": {
         "create_user_character",
@@ -374,6 +375,7 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "select_user_characters",
         "select_first_user_characters",
         "select_all_user_characters",
+        "select_all_registered_character_user_ids",
         "select_user_character_by_normalized_name",
         "lock_user_characters_for_update",
         "insert_user_character_row",

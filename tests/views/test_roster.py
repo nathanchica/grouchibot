@@ -18,10 +18,12 @@ from views.roster import (
     CharacterRosterEntry,
     CharacterRosterView,
     build_character_roster_select_options,
+    compute_roster_index_width,
     format_character_roster_details,
     format_character_roster_entries,
     format_character_roster_row,
     format_character_roster_select_option,
+    format_roster_index_code,
 )
 
 INDENT_1 = f"`{ROSTER_INDEX_PAD_CHAR}` "
@@ -280,6 +282,31 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
     )
     assert empty_with_heading == "### Roster\n*Empty*"
     assert "\u2014" not in empty_with_heading
+
+
+def test_compute_and_format_roster_index_helpers() -> None:
+    assert compute_roster_index_width(start_index=1, count=0) == 2
+    assert compute_roster_index_width(start_index=1, count=-5) == 2
+    assert compute_roster_index_width(start_index=1, count=True) == 2
+    assert compute_roster_index_width(start_index=100, count=0) == 3
+    assert compute_roster_index_width(start_index=1, count=9) == 2
+    assert compute_roster_index_width(start_index=1, count=25) == 2
+    assert compute_roster_index_width(start_index=76, count=25) == 3
+    assert compute_roster_index_width(start_index=101, count=25) == 3
+
+    assert format_roster_index_code(index=1) == f"`{ROSTER_INDEX_PAD_CHAR}1`"
+    assert format_roster_index_code(index=1, index_width=1) == "`1`"
+    assert format_roster_index_code(index=10, index_width=2) == "`10`"
+    assert format_roster_index_code(index=100, index_width=2) == "`100`"
+    assert format_roster_index_code(index=99, index_width=3) == f"`{ROSTER_INDEX_PAD_CHAR}99`"
+
+    for bad_value in (0, -1, True):
+        with pytest.raises(ValueError, match="start_index must be positive"):
+            compute_roster_index_width(start_index=bad_value, count=10)
+        with pytest.raises(ValueError, match="index must be positive"):
+            format_roster_index_code(index=bad_value)
+        with pytest.raises(ValueError, match="index_width must be positive"):
+            format_roster_index_code(index=1, index_width=bad_value)
 
 
 def test_roster_select_option_and_builder() -> None:

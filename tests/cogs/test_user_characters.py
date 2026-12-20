@@ -25,7 +25,7 @@ async def test_setup_registers_user_characters_cog_slash_group_autocomplete_and_
     slash_group = bot.tree.get_command("characters")
     assert isinstance(slash_group, app_commands.Group)
     assert slash_group.guild_only is True
-    assert {cmd.name for cmd in slash_group.commands} == {"add", "remove", "list", "view"}
+    assert {cmd.name for cmd in slash_group.commands} == {"add", "remove", "list", "noreg", "view"}
 
     add_cmd = slash_group.get_command("add")
     assert isinstance(add_cmd, app_commands.Command)
@@ -49,6 +49,14 @@ async def test_setup_registers_user_characters_cog_slash_group_autocomplete_and_
     assert list_cmd.extras[SLASH_DEFER_POLICY_EXTRA_KEY] is SlashDeferPolicy.PUBLIC
     assert [(p.name, p.required, p.type) for p in list_cmd.parameters] == [
         ("user", False, discord.AppCommandOptionType.user),
+    ]
+
+    noreg_cmd = slash_group.get_command("noreg")
+    assert isinstance(noreg_cmd, app_commands.Command)
+    assert noreg_cmd.extras[SLASH_DEFER_POLICY_EXTRA_KEY] is SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC
+    assert [(p.name, p.required, p.type) for p in noreg_cmd.parameters] == [
+        ("role", False, discord.AppCommandOptionType.role),
+        ("public", False, discord.AppCommandOptionType.boolean),
     ]
 
     view_cmd = slash_group.get_command("view")
@@ -101,6 +109,14 @@ async def test_user_characters_cog_delegates_to_handlers():
     assert mock_list.await_count == 2
     assert mock_list.await_args_list[0].kwargs == {"interaction": interaction, "user": None}
     assert mock_list.await_args_list[1].kwargs == {"interaction": interaction, "user": member}
+
+    role = MagicMock(spec=discord.Role)
+    with patch("cogs.user_characters.handle_slash_characters_noreg", new=AsyncMock()) as mock_noreg:
+        await invoke_cog_command(cog.noreg_characters_slash, cog, interaction)
+        await invoke_cog_command(cog.noreg_characters_slash, cog, interaction, role=role, public=True)
+    assert mock_noreg.await_count == 2
+    assert mock_noreg.await_args_list[0].kwargs == {"interaction": interaction, "role": None, "public": False}
+    assert mock_noreg.await_args_list[1].kwargs == {"interaction": interaction, "role": role, "public": True}
 
     with patch("cogs.user_characters.handle_slash_characters_view", new=AsyncMock()) as mock_view:
         await invoke_cog_command(cog.view_character_slash, cog, interaction, character_name="Asianeu")

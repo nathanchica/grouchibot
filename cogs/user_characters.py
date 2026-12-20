@@ -6,6 +6,7 @@ from handlers.user_characters.mention import handle_mention_characters
 from handlers.user_characters.slash import (
     handle_slash_characters_add,
     handle_slash_characters_list,
+    handle_slash_characters_noreg,
     handle_slash_characters_remove,
     handle_slash_characters_remove_autocomplete,
     handle_slash_characters_view,
@@ -98,6 +99,25 @@ class UserCharactersCog(
     ) -> None:
         """Lists registered characters in this server, or a specific member's characters."""
         await handle_slash_characters_list(interaction=interaction, user=user)
+
+    @app_commands.command(
+        name="noreg",
+        description="(Admin only) List server members without a registered character",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC),
+    )
+    @app_commands.describe(
+        role="Optional role to filter server members by",
+        public="Post the list publicly in this channel instead of privately",
+    )
+    async def noreg_characters_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        role: discord.Role | None = None,
+        public: bool = False,
+    ) -> None:
+        """Lists server members without a registered character, optionally filtered by role."""
+        await handle_slash_characters_noreg(interaction=interaction, role=role, public=public)
 
     @app_commands.command(
         name="view",

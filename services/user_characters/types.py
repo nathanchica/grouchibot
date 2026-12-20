@@ -84,6 +84,25 @@ class ServerCharactersSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class UnregisteredServerMemberEntry:
+    """Single server member who currently has no registered characters."""
+
+    user_id: int
+    display_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class UnregisteredServerMembersSnapshot:
+    """Server members (optionally filtered by a role) who do not have a registered character."""
+
+    server_id: int
+    entries: tuple[UnregisteredServerMemberEntry, ...] = ()
+    role_id: int | None = None
+    eligible_member_count: int = 0
+    member_cache_incomplete: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class AddUserCharacterResult:
     """Outcome of registering a new character for a user."""
 

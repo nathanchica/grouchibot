@@ -41,10 +41,9 @@ from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import (
     DeferredNoticeMode,
     delete_deferred_public_placeholder,
-    edit_ephemeral_deferred_error,
     edit_original_view,
     ensure_interaction_deferred,
-    send_ephemeral_followup_error,
+    send_deferred_error,
 )
 from views.availability.formatting import format_availability_error_message
 from views.common import sanitize_db_error_message
@@ -88,19 +87,6 @@ def resolve_optional_alias_rotation_ref(
     if alias is not None:
         return RotationRef.by_alias(alias)
     return resolve_channel_rotation_ref(interaction=interaction, action=action)
-
-
-async def send_deferred_error(
-    *,
-    interaction: discord.Interaction,
-    message: str,
-    is_ephemeral: bool,
-) -> None:
-    """Routes a deferred error reply to edit the ephemeral placeholder or delete-and-followup publicly."""
-    if is_ephemeral:
-        await edit_ephemeral_deferred_error(interaction=interaction, message=message)
-    else:
-        await send_ephemeral_followup_error(interaction=interaction, message=message)
 
 
 async def send_ephemeral_embed(

@@ -2,6 +2,7 @@ from collections.abc import Sequence
 
 from data.user_characters.models import UserCharacter
 from data.user_characters.query_handlers import (
+    handle_get_all_registered_character_user_ids,
     handle_get_all_user_characters,
     handle_get_first_user_characters,
     handle_get_user_character_by_name,
@@ -60,3 +61,12 @@ async def get_all_user_characters() -> list[UserCharacter]:
         List of all `UserCharacter` rows ordered by `user_id`, `created_at`, and `id` ascending.
     """
     return await handle_get_all_user_characters()
+
+
+async def get_all_registered_character_user_ids() -> set[int]:
+    """Returns all distinct user IDs that have at least one registered character.
+
+    Returns:
+        Set of Discord user snowflake IDs with one or more rows in `user_characters`.
+    """
+    return await handle_get_all_registered_character_user_ids()

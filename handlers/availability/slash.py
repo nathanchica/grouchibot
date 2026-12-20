@@ -28,7 +28,7 @@ from utils.interactions import (
     ensure_interaction_deferred,
     get_interaction_deferred_mode,
     send_deferred_ephemeral_notice,
-    send_ephemeral_followup_error,
+    send_deferred_error,
     send_ephemeral_notice,
     send_followup_view,
 )
@@ -46,18 +46,6 @@ from views.availability.modals import AvailabilityModalKind
 from views.common import ViewContext
 
 logger = logging.getLogger(__name__)
-
-
-async def _send_deferred_error(
-    *,
-    interaction: discord.Interaction,
-    message: str,
-    is_ephemeral: bool,
-) -> None:
-    if is_ephemeral:
-        await edit_ephemeral_deferred_error(interaction=interaction, message=message)
-    else:
-        await send_ephemeral_followup_error(interaction=interaction, message=message)
 
 
 async def handle_slash_availability_view(
@@ -91,7 +79,7 @@ async def handle_slash_availability_view(
             embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except AvailabilityError as err:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await _send_deferred_error(
+        await send_deferred_error(
             interaction=interaction,
             message=format_availability_error_message(error=err),
             is_ephemeral=is_ephemeral,
@@ -104,7 +92,7 @@ async def handle_slash_availability_view(
             target.id,
             ctx.guild_id,
         )
-        await _send_deferred_error(
+        await send_deferred_error(
             interaction=interaction,
             message=GENERIC_ERROR,
             is_ephemeral=is_ephemeral,

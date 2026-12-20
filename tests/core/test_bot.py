@@ -693,5 +693,6 @@ async def test_all_registered_slash_commands_define_explicit_defer_policy():
         }
         assert policies_by_name["rotation view"] is SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC
         assert policies_by_name["rotation availability"] is SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC
+        assert policies_by_name["characters noreg"] is SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC
     finally:
         await bot.close()
