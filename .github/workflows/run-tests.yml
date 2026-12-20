@@ -1,0 +1,90 @@
+name: Run Tests
+
+on:
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Validate Run Tests Trigger
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.comment.user.type != 'Bot' && contains(github.event.comment.body, '!run-tests')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    outputs:
+      should_run: ${{ steps.eval_dispatch.outputs.should_run || steps.eval_comment.outputs.should_run }}
+      pr_number: ${{ steps.eval_dispatch.outputs.pr_number || steps.eval_comment.outputs.pr_number }}
+      comment_id: ${{ steps.eval_dispatch.outputs.comment_id || steps.eval_comment.outputs.comment_id }}
+      target_ref: ${{ steps.eval_dispatch.outputs.target_ref || steps.eval_comment.outputs.target_ref }}
+      target_sha: ${{ steps.eval_dispatch.outputs.target_sha || steps.eval_comment.outputs.target_sha }}
+
+    steps:
+      - name: Approve manual workflow_dispatch trigger
+        id: eval_dispatch
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          {
+            echo "should_run=true"
+            echo "pr_number="
+            echo "comment_id="
+            echo "target_ref="
+            echo "target_sha="
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        if: github.event_name == 'issue_comment'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate PR comment command
+        id: eval_comment
+        if: github.event_name == 'issue_comment'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
+          COMMENT_AUTHOR_TYPE: ${{ github.event.comment.user.type }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+        run: python3 scripts/pr_command_gate.py gate --command run-tests
+
+  ci:
+    needs: gate
+    if: ${{ needs.gate.outputs.should_run == 'true' }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.gate.outputs.target_ref }}
+      expected_sha: ${{ needs.gate.outputs.target_sha }}
+
+  notify-pr:
+    name: Comment Test Result on PR
+    needs: [gate, ci]
+    if: ${{ !cancelled() && needs.gate.outputs.should_run == 'true' && github.event_name == 'issue_comment' && (needs.ci.result == 'success' || needs.ci.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Post CI test status comment on PR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ needs.gate.outputs.pr_number || '' }}
+          COMMENT_ID: ${{ needs.gate.outputs.comment_id || '' }}
+          CI_RESULT: ${{ needs.ci.result }}
+          TARGET_SHA: ${{ needs.gate.outputs.target_sha || '' }}
+        run: python3 scripts/pr_command_gate.py notify-tests

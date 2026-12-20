@@ -1,4 +1,4 @@
-"""Validate PR comment commands (!deploy, !publish-docs) and post status updates."""
+"""Validate PR comment commands (!deploy, !publish-docs, !run-tests) and post status updates."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ TRANSIENT_HTTP_STATUSES: Final[frozenset[int]] = frozenset({429, 500, 502, 503, 
 IDEMPOTENT_READ_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD"})
 ALLOWED_PERMISSIONS: Final[frozenset[str]] = frozenset({"admin", "maintain", "write"})
 
-SUPPORTED_COMMANDS: Final[frozenset[str]] = frozenset({"deploy", "publish-docs"})
+SUPPORTED_COMMANDS: Final[frozenset[str]] = frozenset({"deploy", "publish-docs", "run-tests"})
 DEPLOY_COMMAND_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"^!deploy(?:\s+(?:--sync\s+)?(?P<sync>none|guild|global))?$",
     re.IGNORECASE,
@@ -36,11 +36,19 @@ DEPLOY_COMMAND_PATTERN: Final[re.Pattern[str]] = re.compile(
 DEPLOY_PREFIX_PATTERN: Final[re.Pattern[str]] = re.compile(r"^!deploy(?:\s|$)", re.IGNORECASE)
 PUBLISH_DOCS_COMMAND_PATTERN: Final[re.Pattern[str]] = re.compile(r"^!publish-docs$", re.IGNORECASE)
 PUBLISH_DOCS_PREFIX_PATTERN: Final[re.Pattern[str]] = re.compile(r"^!publish-docs(?:\s|$)", re.IGNORECASE)
+RUN_TESTS_COMMAND_PATTERN: Final[re.Pattern[str]] = re.compile(r"^!run-tests$", re.IGNORECASE)
+RUN_TESTS_PREFIX_PATTERN: Final[re.Pattern[str]] = re.compile(r"^!run-tests(?:\s|$)", re.IGNORECASE)
 
 DEPLOY_USAGE_MESSAGE: Final[str] = (
     "Usage: `!deploy`, `!deploy guild`, or `!deploy global` (optional `--sync` flag also supported)."
 )
 PUBLISH_DOCS_USAGE_MESSAGE: Final[str] = "Usage: `!publish-docs` (no arguments)."
+RUN_TESTS_USAGE_MESSAGE: Final[str] = "Usage: `!run-tests` (no arguments)."
+NO_ARG_COMMAND_SPECS: Final[dict[str, tuple[re.Pattern[str], re.Pattern[str], str]]] = {
+    "publish-docs": (PUBLISH_DOCS_COMMAND_PATTERN, PUBLISH_DOCS_PREFIX_PATTERN, PUBLISH_DOCS_USAGE_MESSAGE),
+    "run-tests": (RUN_TESTS_COMMAND_PATTERN, RUN_TESTS_PREFIX_PATTERN, RUN_TESTS_USAGE_MESSAGE),
+}
+COMMIT_SHA_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
 
 CommandStatus = Literal["valid", "invalid_args", "ignore"]
 
@@ -85,6 +93,8 @@ class GateResult:
     sync_commands: str = "none"
     pr_number: int | None = None
     comment_id: int | None = None
+    target_ref: str = ""
+    target_sha: str = ""
     reason: str = ""
 
 
@@ -108,11 +118,12 @@ def _build_run_link(*, ctx: GitHubContext) -> str | None:
     return f"[{run_label}]({run_url})"
 
 
-def _build_commit_link(*, ctx: GitHubContext) -> str | None:
-    if not ctx.sha:
+def _build_commit_link(*, ctx: GitHubContext, sha: str | None = None) -> str | None:
+    resolved_sha = (sha if sha is not None else ctx.sha).strip()
+    if not resolved_sha:
         return None
-    short_sha = ctx.sha[:7]
-    commit_url = f"{ctx.server_url}/{ctx.repo}/commit/{ctx.sha}"
+    short_sha = resolved_sha[:7]
+    commit_url = f"{ctx.server_url}/{ctx.repo}/commit/{resolved_sha}"
     return f"[`{short_sha}`]({commit_url})"
 
 
@@ -128,7 +139,7 @@ def _write_github_outputs(outputs: dict[str, str]) -> None:
 
 
 def parse_pr_command(body: str, expected_command: str) -> ParsedCommand:
-    """Parse a single-line PR comment body for `!deploy` or `!publish-docs`."""
+    """Parse a single-line PR comment body for `!deploy`, `!publish-docs`, or `!run-tests`."""
     if expected_command not in SUPPORTED_COMMANDS:
         raise ValueError(f"Unsupported command: {expected_command!r}")
 
@@ -146,11 +157,12 @@ def parse_pr_command(body: str, expected_command: str) -> ParsedCommand:
             return ParsedCommand(status="invalid_args", command="deploy", message=DEPLOY_USAGE_MESSAGE)
         return ParsedCommand(status="ignore", command="deploy")
 
-    if PUBLISH_DOCS_COMMAND_PATTERN.fullmatch(normalized):
-        return ParsedCommand(status="valid", command="publish-docs")
-    if PUBLISH_DOCS_PREFIX_PATTERN.match(normalized):
-        return ParsedCommand(status="invalid_args", command="publish-docs", message=PUBLISH_DOCS_USAGE_MESSAGE)
-    return ParsedCommand(status="ignore", command="publish-docs")
+    command_pattern, prefix_pattern, usage_message = NO_ARG_COMMAND_SPECS[expected_command]
+    if command_pattern.fullmatch(normalized):
+        return ParsedCommand(status="valid", command=expected_command)
+    if prefix_pattern.match(normalized):
+        return ParsedCommand(status="invalid_args", command=expected_command, message=usage_message)
+    return ParsedCommand(status="ignore", command=expected_command)
 
 
 def github_api_json(
@@ -309,9 +321,49 @@ def evaluate_gate(
         )
         return GateResult(should_run=False, pr_number=pr_number, comment_id=comment_id, reason="invalid_args")
 
-    # Step 5: Ensure the PR has already been merged into the target branch.
+    # Step 5: Verify PR state matches the command requirements.
     pr_data = fetch_pull_request(ctx=ctx, pr_number=pr_number, request_fn=request_fn)
     is_merged = bool(pr_data.get("merged")) and bool(pr_data.get("merged_at"))
+
+    if expected_command == "run-tests":
+        pr_state = str(pr_data.get("state") or "").strip().lower()
+        if pr_state != "open":
+            add_comment_reaction(ctx=ctx, comment_id=comment_id, content="confused", request_fn=request_fn)
+            if is_merged:
+                reason_line = (
+                    "This PR has already been merged. `!run-tests` only runs on open pull requests "
+                    "(run the Run Tests workflow manually from Actions for `main`, or comment `!deploy` "
+                    "to test and deploy `main`)."
+                )
+            else:
+                reason_line = "This PR is closed. Reopen the PR before running `!run-tests`."
+            post_issue_comment(
+                ctx=ctx,
+                pr_number=pr_number,
+                body=f"### Cannot run `!run-tests`\n\n{reason_line}",
+                request_fn=request_fn,
+            )
+            return GateResult(should_run=False, pr_number=pr_number, comment_id=comment_id, reason="pr_not_open")
+
+        head_sha = str((pr_data.get("head") or {}).get("sha") or "").strip()
+        if not COMMIT_SHA_PATTERN.fullmatch(head_sha):
+            raise GitHubApiError(message=f"Pull request #{pr_number} metadata missing valid head commit SHA.")
+
+        # Pin CI to the exact PR head SHA observed here so a later push cannot swap tested code.
+        normalized_sha = head_sha.lower()
+        target_ref = f"refs/pull/{pr_number}/head"
+
+        # Step 6: Acknowledge accepted command with an eyes reaction.
+        add_comment_reaction(ctx=ctx, comment_id=comment_id, content="eyes", request_fn=request_fn)
+        return GateResult(
+            should_run=True,
+            pr_number=pr_number,
+            comment_id=comment_id,
+            target_ref=target_ref,
+            target_sha=normalized_sha,
+            reason="accepted",
+        )
+
     base_ref = (pr_data.get("base") or {}).get("ref")
     if not is_merged or base_ref != target_branch:
         add_comment_reaction(ctx=ctx, comment_id=comment_id, content="confused", request_fn=request_fn)
@@ -449,6 +501,63 @@ def notify_docs_result(
         add_comment_reaction(ctx=ctx, comment_id=comment_id, content=reaction, request_fn=request_fn)
 
 
+def build_tests_notification_body(
+    *,
+    ctx: GitHubContext,
+    ci_result: str,
+    target_sha: str = "",
+) -> tuple[str, str]:
+    """Return `(comment_body, reaction)` for a PR CI test run result."""
+    normalized_result = ci_result.strip().lower()
+    commit_link = _build_commit_link(ctx=ctx, sha=target_sha or ctx.sha)
+    run_link = _build_run_link(ctx=ctx)
+
+    if normalized_result == "success":
+        lines = [
+            "### ✅ CI Checks Passed",
+            "",
+            "Ruff lint/format checks, Pyright type checks, and `pytest` passed.",
+            "",
+        ]
+        if commit_link:
+            lines.append(f"- **Commit:** {commit_link}")
+        if run_link:
+            lines.append(f"- **Workflow Run:** {run_link}")
+        return "\n".join(lines), "+1"
+
+    lines = [
+        "### ❌ CI Checks Failed",
+        "",
+        "The requested CI run did not complete successfully.",
+        "",
+    ]
+    if commit_link:
+        lines.append(f"- **Commit:** {commit_link}")
+    lines.append(f"- **CI Job:** `{normalized_result or 'unknown'}`")
+    if run_link:
+        lines.append(f"- **Workflow Run:** {run_link}")
+    return "\n".join(lines), "-1"
+
+
+def notify_tests_result(
+    *,
+    ctx: GitHubContext,
+    pr_number: int,
+    comment_id: int | None,
+    ci_result: str,
+    target_sha: str = "",
+    request_fn: Callable[..., Any] = github_api_json,
+) -> None:
+    """Post a CI test run outcome comment and reaction on `pr_number`."""
+    body, reaction = build_tests_notification_body(
+        ctx=ctx,
+        ci_result=ci_result,
+        target_sha=target_sha,
+    )
+    post_issue_comment(ctx=ctx, pr_number=pr_number, body=body, request_fn=request_fn)
+    add_comment_reaction(ctx=ctx, comment_id=comment_id, content=reaction, request_fn=request_fn)
+
+
 def load_github_context_from_env() -> GitHubContext:
     """Load `GitHubContext` from standard GitHub Actions environment variables."""
     repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
@@ -479,6 +588,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
     subparsers.add_parser("notify-deploy-failure", help="Comment on a PR when a requested deploy fails.")
     subparsers.add_parser("notify-docs", help="Comment on a PR with the public docs publish outcome.")
+    subparsers.add_parser("notify-tests", help="Comment on a PR with the CI test run outcome.")
     return parser.parse_args(argv)
 
 
@@ -510,6 +620,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "sync_commands": result.sync_commands,
                     "pr_number": str(result.pr_number) if result.pr_number is not None else "",
                     "comment_id": str(result.comment_id) if result.comment_id is not None else "",
+                    "target_ref": result.target_ref,
+                    "target_sha": result.target_sha,
                 }
             )
             print(f"Gate result for '!{args.command}' on PR #{pr_number}: {result.reason}")
@@ -537,6 +649,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 docs_base_url=os.environ.get("DOCS_BASE_URL", "").strip(),
             )
             print(f"Posted docs publish status comment on PR #{pr_number}.")
+            return 0
+
+        if args.mode == "notify-tests":
+            notify_tests_result(
+                ctx=ctx,
+                pr_number=pr_number,
+                comment_id=comment_id,
+                ci_result=os.environ.get("CI_RESULT", "").strip(),
+                target_sha=os.environ.get("TARGET_SHA", "").strip(),
+                request_fn=github_api_json,
+            )
+            print(f"Posted CI test status comment on PR #{pr_number}.")
             return 0
     except (ValueError, GitHubApiError) as exc:
         print(f"::error::{exc}", file=sys.stderr)

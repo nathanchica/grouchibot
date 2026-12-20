@@ -2,6 +2,17 @@ name: CI
 
 on:
   workflow_call:
+    inputs:
+      ref:
+        description: "Git ref or commit SHA to check out (defaults to the triggering commit)"
+        required: false
+        type: string
+        default: ""
+      expected_sha:
+        description: "Optional 40-char commit SHA that the checked-out HEAD must match"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -15,6 +26,21 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Verify checked-out commit SHA
+        if: inputs.expected_sha != ''
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git rev-parse HEAD)"
+          if [ "$HEAD_SHA" != "$EXPECTED_SHA" ]; then
+            echo "::error::Checked-out commit $HEAD_SHA does not match expected commit $EXPECTED_SHA. Re-run !run-tests on the updated PR head."
+            exit 1
+          fi
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5

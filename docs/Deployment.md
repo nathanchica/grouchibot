@@ -5,7 +5,8 @@ Grouchibot uses **GitHub Actions** to run CI checks and deploy to the GCP Ubuntu
 
 ## Workflow Overview
 
-- **Reusable CI Checks** (`.github/workflows/ci.yml`): Runs `ruff check .`, `ruff format --check .`, `pyright`, and `pytest` on GitHub-hosted `ubuntu-latest` when invoked by `.github/workflows/deploy.yml`.
+- **Reusable CI Checks** (`.github/workflows/ci.yml`): Runs `ruff check .`, `ruff format --check .`, `pyright`, and `pytest` on GitHub-hosted `ubuntu-latest` when invoked by `.github/workflows/run-tests.yml` or `.github/workflows/deploy.yml`.
+- **On-Demand PR Test Run** (`.github/workflows/run-tests.yml`): Triggered by commenting `!run-tests` on an open pull request (requires write/maintain/admin permission), or manually via `workflow_dispatch`. Checks out the PR head commit, runs Ruff lint/format checks, Pyright type checks, and `pytest`, and posts the result back to the PR.
 - **On-Demand Production Deploy** (`.github/workflows/deploy.yml`): Triggered by commenting `!deploy` (or `!deploy guild` / `!deploy global`, optional `--sync` flag supported) on a pull request that has already been merged into `main`, or manually via `workflow_dispatch`.
   1. Validates the commenter has repository write/maintain/admin permission, the command syntax is valid, and the PR has been merged into `main` (`scripts/pr_command_gate.py`). Always tests and deploys the latest `main` head so commenting on an older merged PR cannot roll back production.
   2. Runs the `CI` workflow first; deploys only if all checks pass.
@@ -17,7 +18,7 @@ Grouchibot uses **GitHub Actions** to run CI checks and deploy to the GCP Ubuntu
   8. On PR comment triggers, posts or updates a confirmation comment on the PR (`scripts/notify_pr_deploy.py`) showing the deployed commit, whether production is on the latest `main` head, slash command sync status (when `guild` or `global` was requested), and database migration status (or posts a failure comment if `ci` or `deploy` failed).
   9. If `ci` or `deploy` fails on `main` (and `ALERT_WEBHOOK_URL` is configured), sends a failure alert embed to Discord.
 - **On-Demand Public Docs Publish** (`.github/workflows/docs.yml`): Triggered by commenting `!publish-docs` on a PR merged into `main` (requires write/maintain/admin permission), or manually via `workflow_dispatch`. Posts the result back to the triggering PR when run from a comment.
-- **Manual Fallback** (`workflow_dispatch` on `.github/workflows/deploy.yml` and `.github/workflows/docs.yml`): Lets you manually run deploys (including `sync_commands`: `none`, `guild`, or `global`) or publish public docs directly from the GitHub Actions tab.
+- **Manual Fallback** (`workflow_dispatch` on `.github/workflows/run-tests.yml`, `.github/workflows/deploy.yml`, and `.github/workflows/docs.yml`): Lets you manually run CI checks, deploys (including `sync_commands`: `none`, `guild`, or `global`), or public docs publishing directly from the GitHub Actions tab.
 
 ---
 
