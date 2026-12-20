@@ -38,6 +38,7 @@ from services.user_characters.types import (
     ServerCharactersSnapshot,
     UserCharactersSnapshot,
 )
+from tests.handlers.helpers import assert_allowed_mentions_none
 from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
 from views.roster import CharacterRosterView
 from views.user_characters.character_view import CharacterView
@@ -82,16 +83,6 @@ def _make_interaction(
     interaction.followup = MagicMock()
     interaction.followup.send = AsyncMock()
     return interaction
-
-
-def _assert_allowed_mentions_none(mock_call: AsyncMock) -> dict[str, object]:
-    kwargs = mock_call.await_args.kwargs
-    allowed = kwargs["allowed_mentions"]
-    assert isinstance(allowed, discord.AllowedMentions)
-    assert not allowed.everyone
-    assert not allowed.users
-    assert not allowed.roles
-    return kwargs
 
 
 async def test_handle_slash_characters_remove_autocomplete_cases():
@@ -147,7 +138,7 @@ async def test_handle_slash_characters_add_cases():
     bad_interaction.response.defer.assert_not_awaited()
     bad_interaction.response.send_message.assert_awaited_once()
     assert bad_interaction.response.send_message.await_args.kwargs["ephemeral"] is True
-    _assert_allowed_mentions_none(bad_interaction.response.send_message)
+    assert_allowed_mentions_none(bad_interaction.response.send_message)
     assert get_command_metric_outcome(target=bad_interaction) is MetricOutcome.REJECTED
 
     # When already deferred ephemerally (e.g. by GrouchiCommandTree), validation edits original response
@@ -158,7 +149,7 @@ async def test_handle_slash_characters_add_cases():
     await handle_slash_characters_add(interaction=deferred_bad, character_name="   ")
     deferred_bad.response.defer.assert_not_awaited()
     deferred_bad.response.send_message.assert_not_awaited()
-    bad_kwargs = _assert_allowed_mentions_none(deferred_bad.edit_original_response)
+    bad_kwargs = assert_allowed_mentions_none(deferred_bad.edit_original_response)
     assert "content" in bad_kwargs
     assert get_command_metric_outcome(target=deferred_bad) is MetricOutcome.REJECTED
 
@@ -196,13 +187,14 @@ async def test_handle_slash_characters_add_cases():
 
     ok_interaction.response.defer.assert_awaited_once_with(ephemeral=True)
     mock_prepare.assert_awaited_once()
+    assert mock_prepare.await_args is not None
     assert mock_prepare.await_args.kwargs["user"] is ok_interaction.user
     assert mock_prepare.await_args.kwargs["raw_name"] == "asianeu"
     assert isinstance(mock_prepare.await_args.kwargs["ctx"], GuildContext)
     assert mock_prepare.await_args.kwargs["ctx"].guild_id == 111
     mock_color.assert_awaited_once_with(guild_id=111)
     ok_interaction.followup.send.assert_not_awaited()
-    kwargs = _assert_allowed_mentions_none(ok_interaction.edit_original_response)
+    kwargs = assert_allowed_mentions_none(ok_interaction.edit_original_response)
     assert ok_interaction.edit_original_response.await_args.args == ()
     found_view = kwargs["view"]
     assert isinstance(found_view, CharacterRegisterConfirmView)
@@ -234,7 +226,7 @@ async def test_handle_slash_characters_add_cases():
         )
 
     missing_lookup_interaction.response.defer.assert_awaited_once_with(ephemeral=True)
-    missing_kwargs = _assert_allowed_mentions_none(missing_lookup_interaction.edit_original_response)
+    missing_kwargs = assert_allowed_mentions_none(missing_lookup_interaction.edit_original_response)
     missing_view = missing_kwargs["view"]
     assert isinstance(missing_view, CharacterRegisterConfirmView)
     assert isinstance(missing_view.prepared, MissingCharacterRegistration)
@@ -327,9 +319,10 @@ async def test_handle_slash_characters_remove_cases():
         await handle_slash_characters_remove(interaction=ok_interaction, character_name="  Hero ")
 
     ok_interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+    assert mock_remove.await_args is not None
     assert mock_remove.await_args.kwargs["raw_name"] == "Hero"
     ok_interaction.followup.send.assert_not_awaited()
-    kwargs = _assert_allowed_mentions_none(ok_interaction.edit_original_response)
+    kwargs = assert_allowed_mentions_none(ok_interaction.edit_original_response)
     assert kwargs["content"] == format_character_removed_message(result=result)
 
     missing_err = UserCharactersError.character_not_found(name="Ghost")
@@ -406,10 +399,11 @@ async def test_handle_slash_characters_list_cases():
 
     server_interaction.response.defer.assert_awaited_once_with()
     mock_server_load.assert_awaited_once()
+    assert mock_server_load.await_args is not None
     assert isinstance(mock_server_load.await_args.kwargs["ctx"], GuildContext)
     assert mock_server_load.await_args.kwargs["ctx"].guild_id == 111
     mock_color.assert_awaited_once_with(guild_id=111)
-    server_kwargs = _assert_allowed_mentions_none(server_interaction.followup.send)
+    server_kwargs = assert_allowed_mentions_none(server_interaction.followup.send)
     assert server_kwargs["wait"] is True
     assert "embed" not in server_kwargs
     roster_view = server_kwargs["view"]
@@ -437,6 +431,7 @@ async def test_handle_slash_characters_list_cases():
             assert str(exc) == "discord send failed"
         else:
             raise AssertionError("Expected RuntimeError from followup.send")
+    assert send_fail_interaction.followup.send.await_args is not None
     failed_roster_view = send_fail_interaction.followup.send.await_args.kwargs["view"]
     assert isinstance(failed_roster_view, CharacterRosterView)
     assert failed_roster_view.is_finished() is True
@@ -498,13 +493,14 @@ async def test_handle_slash_characters_list_cases():
 
     self_interaction.response.defer.assert_awaited_once_with()
     mock_load.assert_awaited_once()
+    assert mock_load.await_args is not None
     assert mock_load.await_args.kwargs["user"] is self_interaction.user
     assert mock_load.await_args.kwargs["use_cache"] is True
     assert mock_load.await_args.kwargs["include_classicrank"] is True
     assert isinstance(mock_load.await_args.kwargs["ctx"], GuildContext)
     assert mock_load.await_args.kwargs["ctx"].guild_id == 111
     mock_color.assert_awaited_once_with(guild_id=111)
-    kwargs = _assert_allowed_mentions_none(self_interaction.followup.send)
+    kwargs = assert_allowed_mentions_none(self_interaction.followup.send)
     embed = kwargs["embed"]
     assert isinstance(embed, discord.Embed)
     assert embed.color is not None and embed.color.value == EmbedColor.BLURPLE.hex_value
@@ -531,6 +527,7 @@ async def test_handle_slash_characters_list_cases():
         await handle_slash_characters_list(interaction=other_interaction, user=other_member)
 
     mock_other_load.assert_awaited_once()
+    assert mock_other_load.await_args is not None
     assert mock_other_load.await_args.kwargs["user"] is other_member
     assert mock_other_load.await_args.kwargs["use_cache"] is True
     assert mock_other_load.await_args.kwargs["include_classicrank"] is True
@@ -640,7 +637,7 @@ async def test_handle_slash_characters_view_cases(caplog):
     bad_interaction.response.defer.assert_not_awaited()
     bad_interaction.response.send_message.assert_awaited_once()
     assert bad_interaction.response.send_message.await_args.kwargs["ephemeral"] is True
-    _assert_allowed_mentions_none(bad_interaction.response.send_message)
+    assert_allowed_mentions_none(bad_interaction.response.send_message)
     assert get_command_metric_outcome(target=bad_interaction) is MetricOutcome.REJECTED
 
     # Success for fresh and stale fallback results
@@ -682,7 +679,7 @@ async def test_handle_slash_characters_view_cases(caplog):
         ok_interaction.response.defer.assert_awaited_once_with()
         mock_lookup.assert_awaited_once_with(name="Asianeu")
         mock_color.assert_awaited_once_with(guild_id=111)
-        kwargs = _assert_allowed_mentions_none(ok_interaction.followup.send)
+        kwargs = assert_allowed_mentions_none(ok_interaction.followup.send)
         assert "embed" not in kwargs
         view = kwargs["view"]
         assert isinstance(view, CharacterView)
@@ -788,6 +785,7 @@ async def test_handle_slash_characters_admin_target_add_and_remove():
     ):
         await handle_slash_characters_add(interaction=interaction, character_name="Unscanned", user=target)
     interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+    assert mock_prepare.await_args is not None
     assert mock_prepare.await_args.kwargs["user"] is target
     assert mock_prepare.await_args.kwargs["actor"] is interaction.user
     assert mock_prepare.await_args.kwargs["raw_name"] == "Unscanned"
@@ -810,9 +808,10 @@ async def test_handle_slash_characters_admin_target_add_and_remove():
     ) as mock_remove:
         await handle_slash_characters_remove(interaction=interaction, character_name="Hero", user=target)
     interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+    assert mock_remove.await_args is not None
     assert mock_remove.await_args.kwargs["user"] is target
     assert mock_remove.await_args.kwargs["actor"] is interaction.user
-    kwargs = _assert_allowed_mentions_none(interaction.edit_original_response)
+    kwargs = assert_allowed_mentions_none(interaction.edit_original_response)
     assert kwargs["content"] == format_character_removed_message(result=removed, target_user_id=555)
 
     # domain rejection on admin remove names the target ephemerally via edit_ephemeral_deferred_error
@@ -826,6 +825,7 @@ async def test_handle_slash_characters_admin_target_add_and_remove():
     ):
         await handle_slash_characters_remove(interaction=interaction, character_name="Ghost", user=target)
     assert get_command_metric_outcome(target=interaction) is MetricOutcome.REJECTED
+    assert mock_err.await_args is not None
     assert "<@555>" in mock_err.await_args.kwargs["message"]
 
 
@@ -857,7 +857,7 @@ async def test_handle_slash_characters_admin_target_rejections_and_self():
                 ) as mock_service,
                 patch("handlers.user_characters.slash.edit_ephemeral_deferred_error", new=AsyncMock()) as mock_err,
             ):
-                await handler(interaction=interaction, character_name=raw_name, user=passed_target)  # type: ignore[arg-type]
+                await handler(interaction=interaction, character_name=raw_name, user=passed_target)
             interaction.response.defer.assert_awaited_once_with(ephemeral=True)
             mock_service.assert_awaited_once()
             mock_err.assert_awaited_once_with(interaction=interaction, message=ADMIN_PERMISSION_ERROR)
@@ -914,6 +914,7 @@ async def test_handle_slash_characters_admin_target_rejections_and_self():
         new=AsyncMock(return_value=removed),
     ) as mock_remove:
         await handle_slash_characters_remove(interaction=interaction, character_name="Hero", user=interaction.user)
+    assert mock_remove.await_args is not None
     assert mock_remove.await_args.kwargs["user"] is interaction.user
     assert mock_remove.await_args.kwargs["actor"] is interaction.user
     assert interaction.edit_original_response.await_args.kwargs["content"] == format_character_removed_message(
@@ -938,6 +939,7 @@ async def test_handle_slash_characters_remove_autocomplete_uses_namespace_user()
             new=AsyncMock(return_value=[hero]),
         ) as mock_search:
             choices = await handle_slash_characters_remove_autocomplete(interaction=interaction, current="he")
+        assert mock_search.await_args is not None
         assert mock_search.await_args.kwargs["user"] == expected
         assert mock_search.await_args.kwargs["actor"] is interaction.user
         assert isinstance(mock_search.await_args.kwargs["ctx"], GuildContext)
@@ -955,6 +957,7 @@ async def test_handle_slash_characters_remove_autocomplete_uses_namespace_user()
         new=AsyncMock(return_value=[]),
     ) as mock_search:
         await handle_slash_characters_remove_autocomplete(interaction=interaction, current="")
+    assert mock_search.await_args is not None
     assert mock_search.await_args.kwargs["user"] is interaction.user
     assert mock_search.await_args.kwargs["actor"] is interaction.user
 

@@ -6,6 +6,7 @@ from discord.ext import commands
 from data.metrics.constants import MetricOutcome
 from handlers.common import get_command_metric_outcome, is_mention_command_succeeded
 from handlers.user_settings.mention import handle_mention_settings
+from tests.handlers.helpers import assert_non_pinging_reply
 from utils.constants import GUILD_ONLY_ERROR
 from views.user_settings.formatting import format_mention_settings_redirect_message
 
@@ -30,24 +31,12 @@ def _make_context(*, in_guild: bool = True, reply_fails: bool = False) -> MagicM
     return context
 
 
-def _assert_non_pinging_reply(context: MagicMock) -> tuple[tuple[object, ...], dict[str, object]]:
-    context.reply.assert_awaited_once()
-    args, kwargs = context.reply.await_args
-    assert kwargs["mention_author"] is False
-    allowed = kwargs["allowed_mentions"]
-    assert isinstance(allowed, discord.AllowedMentions)
-    assert not allowed.everyone
-    assert not allowed.users
-    assert not allowed.roles
-    return args, kwargs
-
-
 async def test_handle_mention_settings_rejects_dm():
     dm_context = _make_context(in_guild=False)
 
     await handle_mention_settings(context=dm_context)
 
-    args, _ = _assert_non_pinging_reply(dm_context)
+    args, _ = assert_non_pinging_reply(dm_context)
     assert args == (GUILD_ONLY_ERROR,)
     assert get_command_metric_outcome(target=dm_context) is MetricOutcome.REJECTED
     assert is_mention_command_succeeded(context=dm_context) is False
@@ -58,7 +47,7 @@ async def test_handle_mention_settings_redirects_to_slash_commands_and_tracks_de
 
     await handle_mention_settings(context=guild_context)
 
-    args, _ = _assert_non_pinging_reply(guild_context)
+    args, _ = assert_non_pinging_reply(guild_context)
     assert args == (format_mention_settings_redirect_message(),)
     assert get_command_metric_outcome(target=guild_context) is None
     assert is_mention_command_succeeded(context=guild_context) is True

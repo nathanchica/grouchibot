@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import TypeGuard
 
 import discord
 from discord.ext import commands
@@ -17,12 +18,12 @@ _NESTING_OPTION_TYPES = (_OPTION_TYPE_SUB_COMMAND, _OPTION_TYPE_SUB_COMMAND_GROU
 _UNKNOWN_COMMAND_NAME = "unknown"
 
 
-def _is_non_blank_str(value: object) -> bool:
+def _is_non_blank_str(value: object) -> TypeGuard[str]:
     """Returns True only for strings containing at least one non-whitespace character."""
     return isinstance(value, str) and bool(value.strip())
 
 
-def _is_nesting_option(option: object) -> bool:
+def _is_nesting_option(option: object) -> TypeGuard[dict[str, object]]:
     """Returns True if `option` is a sub-command or sub-command-group payload (it holds more options)."""
     return isinstance(option, dict) and option.get("type") in _NESTING_OPTION_TYPES
 

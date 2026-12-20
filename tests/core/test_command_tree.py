@@ -245,6 +245,7 @@ async def test_tree_on_error_records_autocomplete_metrics_without_double_countin
     err_ix.response.send_message.assert_not_awaited()
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters, _, _ = flush_mock.await_args.args
     counter_map = {(c.metric_key, c.user_type): c.delta for c in counters}
     assert counter_map[("cmd.autocomplete.party.join.restricted", MetricUserType.REGULAR)] == 1
@@ -365,6 +366,7 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
     with patch("core.command_tree.check_user_restriction", new=AsyncMock(return_value=None)) as mock_chk:
         assert await bot.tree.interaction_check(add_modal_ix) is True
     add_modal_ix.response.defer.assert_not_awaited()
+    assert mock_chk.await_args is not None
     assert "timeout" not in mock_chk.await_args.kwargs
 
     add_direct_ix = _make_policy_interaction(
@@ -380,6 +382,7 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
     with patch("core.command_tree.check_user_restriction", new=AsyncMock(return_value=None)) as mock_chk:
         assert await bot.tree.interaction_check(add_direct_ix) is True
     add_direct_ix.response.defer.assert_awaited_once_with()
+    assert mock_chk.await_args is not None
     assert mock_chk.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
 
     # 5. EPHEMERAL_IF_USER branches on `user` option
@@ -396,6 +399,7 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
     with patch("core.command_tree.check_user_restriction", new=AsyncMock(return_value=None)) as mock_chk:
         assert await bot.tree.interaction_check(eph_modal_ix) is True
     eph_modal_ix.response.defer.assert_not_awaited()
+    assert mock_chk.await_args is not None
     assert "timeout" not in mock_chk.await_args.kwargs
 
     eph_direct_ix = _make_policy_interaction(
@@ -418,6 +422,7 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
         assert await bot.tree.interaction_check(eph_direct_ix) is True
     eph_direct_ix.response.defer.assert_awaited_once_with(ephemeral=True)
     assert get_interaction_deferred_mode(interaction=eph_direct_ix) is DeferredNoticeMode.EPHEMERAL_THINKING
+    assert mock_chk.await_args is not None
     assert mock_chk.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
 
     # 5. Autocomplete runs restriction check with bounded timeout and warning logging on cold timeout

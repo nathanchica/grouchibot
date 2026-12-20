@@ -5,6 +5,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from cogs.user_characters import UserCharactersCog, setup
+from tests.cogs.helpers import invoke_cog_command
 from utils.interactions import SLASH_DEFER_POLICY_EXTRA_KEY, SlashDeferPolicy
 
 
@@ -73,17 +74,17 @@ async def test_user_characters_cog_delegates_to_handlers():
     autocomplete_choices = [app_commands.Choice(name="Hero", value="Hero")]
 
     with patch("cogs.user_characters.handle_slash_characters_add", new=AsyncMock()) as mock_add:
-        await cog.add_character_slash.callback(cog, interaction, character_name="Hero")
+        await invoke_cog_command(cog.add_character_slash, cog, interaction, character_name="Hero")
     mock_add.assert_awaited_once_with(interaction=interaction, character_name="Hero", user=None)
     with patch("cogs.user_characters.handle_slash_characters_add", new=AsyncMock()) as mock_add_admin:
-        await cog.add_character_slash.callback(cog, interaction, character_name="Hero", user=member)
+        await invoke_cog_command(cog.add_character_slash, cog, interaction, character_name="Hero", user=member)
     mock_add_admin.assert_awaited_once_with(interaction=interaction, character_name="Hero", user=member)
 
     with patch("cogs.user_characters.handle_slash_characters_remove", new=AsyncMock()) as mock_remove:
-        await cog.remove_character_slash.callback(cog, interaction, character_name="Hero")
+        await invoke_cog_command(cog.remove_character_slash, cog, interaction, character_name="Hero")
     mock_remove.assert_awaited_once_with(interaction=interaction, character_name="Hero", user=None)
     with patch("cogs.user_characters.handle_slash_characters_remove", new=AsyncMock()) as mock_remove_admin:
-        await cog.remove_character_slash.callback(cog, interaction, character_name="Hero", user=member)
+        await invoke_cog_command(cog.remove_character_slash, cog, interaction, character_name="Hero", user=member)
     mock_remove_admin.assert_awaited_once_with(interaction=interaction, character_name="Hero", user=member)
 
     with patch(
@@ -95,14 +96,14 @@ async def test_user_characters_cog_delegates_to_handlers():
     mock_ac.assert_awaited_once_with(interaction=interaction, current="he")
 
     with patch("cogs.user_characters.handle_slash_characters_list", new=AsyncMock()) as mock_list:
-        await cog.list_characters_slash.callback(cog, interaction)
-        await cog.list_characters_slash.callback(cog, interaction, user=member)
+        await invoke_cog_command(cog.list_characters_slash, cog, interaction)
+        await invoke_cog_command(cog.list_characters_slash, cog, interaction, user=member)
     assert mock_list.await_count == 2
     assert mock_list.await_args_list[0].kwargs == {"interaction": interaction, "user": None}
     assert mock_list.await_args_list[1].kwargs == {"interaction": interaction, "user": member}
 
     with patch("cogs.user_characters.handle_slash_characters_view", new=AsyncMock()) as mock_view:
-        await cog.view_character_slash.callback(cog, interaction, character_name="Asianeu")
+        await invoke_cog_command(cog.view_character_slash, cog, interaction, character_name="Asianeu")
     mock_view.assert_awaited_once_with(interaction=interaction, character_name="Asianeu")
 
     with patch(
@@ -114,8 +115,8 @@ async def test_user_characters_cog_delegates_to_handlers():
     mock_view_ac.assert_awaited_once_with(interaction=interaction, current="as")
 
     with patch("cogs.user_characters.handle_mention_characters", new=AsyncMock()) as mock_mention:
-        await cog.characters_group.callback(cog, context)
-        await cog.characters_group.callback(cog, context, args="add Hero")
+        await invoke_cog_command(cog.characters_group, cog, context)
+        await invoke_cog_command(cog.characters_group, cog, context, args="add Hero")
     assert mock_mention.await_count == 2
     assert mock_mention.await_args_list[0].kwargs == {"bot": bot, "context": context, "args": None}
     assert mock_mention.await_args_list[1].kwargs == {"bot": bot, "context": context, "args": "add Hero"}

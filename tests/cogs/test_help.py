@@ -11,6 +11,7 @@ from cogs.help import HelpCog, setup
 from command_docs.help import HELP_COMMAND_DOCS
 from core.bot import GrouchiBot
 from data.server_config.constants import EmbedColor
+from tests.cogs.helpers import invoke_cog_command
 
 
 def _make_bot() -> MagicMock:
@@ -38,7 +39,7 @@ async def test_help_command_delegates_to_handler():
     context = MagicMock(spec=commands.Context)
 
     with patch("cogs.help.handle_help", new=AsyncMock()) as mock_handler:
-        await cog.help_command.callback(cog, context)
+        await invoke_cog_command(cog.help_command, cog, context)
 
     mock_handler.assert_awaited_once_with(bot=bot, context=context)
 
@@ -94,6 +95,7 @@ async def test_process_commands_dispatches_help_for_non_admin_user():
         await asyncio.sleep(0)
 
     mock_reply.assert_awaited_once()
+    assert mock_reply.await_args is not None
     assert mock_reply.await_args.args == ()
     embed = mock_reply.await_args.kwargs["embed"]
     assert isinstance(embed, discord.Embed)

@@ -1,6 +1,6 @@
 import logging
 from collections.abc import Callable
-from typing import Final, Literal
+from typing import Final, Literal, TypedDict, assert_never
 
 import discord
 from discord.ext import commands
@@ -19,7 +19,7 @@ from handlers.common import (
 )
 from services.profile.errors import ProfileError
 from services.profile.validation import resolve_bio_update, resolve_image_update, resolve_nickname_update
-from utils.constants import RATE_LIMITED_ERROR
+from utils.constants import GUILD_ONLY_ERROR, RATE_LIMITED_ERROR
 from utils.interactions import send_non_pinging_reply
 from utils.text import escape_discord_text
 from views.profile.formatting import format_profile_error_message
@@ -35,35 +35,55 @@ RESET_ALL_FORBIDDEN_ERROR: Final[str] = (
 )
 
 
-async def _get_bot_member_profile(*, context: commands.Context) -> discord.Member | None:
-    """Returns the bot's cached Member for the guild, or None after sending an error reply."""
-    bot_member_profile = context.guild.me
+class _ProfileEditKwargs(TypedDict, total=False):
+    """Typed keyword arguments forwarded to `discord.Member.edit` for profile updates."""
+
+    nick: str | None
+    avatar: bytes | None
+    banner: bytes | None
+    bio: str | None
+
+
+async def _authorize_and_get_bot_member_profile(
+    *,
+    context: commands.Context,
+) -> tuple[discord.Guild, discord.Member] | None:
+    """Authorizes admin access and returns `(guild, bot_member)`, or None after sending an error reply."""
+    # Step 1: Verify server admin permissions before accessing guild member state.
+    if not await is_authorized_admin(context=context):
+        return None
+
+    # Step 2: Defensively guard against missing guild (e.g. if the auth guard is bypassed or mocked).
+    guild = context.guild
+    if guild is None:
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
+        await send_non_pinging_reply(context=context, message=GUILD_ONLY_ERROR)
+        return None
+
+    # Step 3: discord.py types Guild.me as non-optional Member, though uncached guilds and test stubs can yield None.
+    bot_member_profile: discord.Member | None = getattr(guild, "me", None)
     if bot_member_profile is None:
         set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
-        logger.warning("Bot member missing from guild cache for server %s", context.guild.id)
+        logger.warning("Bot member missing from guild cache for server %s", guild.id)
         await send_non_pinging_reply(context=context, message=MISSING_MEMBER_ERROR)
         return None
-    return bot_member_profile
+    return guild, bot_member_profile
 
 
 async def _apply_member_edit(
     *,
     context: commands.Context,
+    guild_id: int,
     bot_member_profile: discord.Member,
     reason: str,
     success_message: str,
     forbidden_message: str,
-    nick: str | None = discord.utils.MISSING,
-    avatar: bytes | None = discord.utils.MISSING,
-    banner: bytes | None = discord.utils.MISSING,
-    bio: str | None = discord.utils.MISSING,
+    edit_fields: _ProfileEditKwargs,
 ) -> None:
     """Applies a per-server profile edit and sends user-friendly success or error feedback."""
-    edit_fields = {
-        key: value
-        for key, value in (("nick", nick), ("avatar", avatar), ("banner", banner), ("bio", bio))
-        if value is not discord.utils.MISSING
-    }
+    if not edit_fields:
+        raise ValueError("At least one profile field must be specified.")
+
     try:
         await bot_member_profile.edit(**edit_fields, reason=reason)
     except discord.Forbidden:
@@ -73,10 +93,10 @@ async def _apply_member_edit(
     except discord.HTTPException as err:
         set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
         if err.status == 429:
-            logger.warning("Rate-limited while updating bot profile in server %s", context.guild.id)
+            logger.warning("Rate-limited while updating bot profile in server %s", guild_id)
             await send_non_pinging_reply(context=context, message=RATE_LIMITED_ERROR)
             return
-        logger.exception("Discord HTTPException updating bot profile in server %s", context.guild.id)
+        logger.exception("Discord HTTPException updating bot profile in server %s", guild_id)
         await send_non_pinging_reply(
             context=context,
             message="Failed to update my server profile due to a Discord API error. Please try again.",
@@ -98,12 +118,10 @@ async def _handle_profile_set_text_field(
     include_value_in_reply: bool = False,
 ) -> None:
     """Shared handler for `profile set nick` and `profile set bio` commands."""
-    if not await is_authorized_admin(context=context):
+    resolved = await _authorize_and_get_bot_member_profile(context=context)
+    if resolved is None:
         return
-
-    bot_member_profile = await _get_bot_member_profile(context=context)
-    if bot_member_profile is None:
-        return
+    guild, bot_member_profile = resolved
 
     try:
         resolved_value = resolved_fn()
@@ -112,19 +130,28 @@ async def _handle_profile_set_text_field(
         await send_non_pinging_reply(context=context, message=format_profile_error_message(error=err))
         return
 
+    edit_fields: _ProfileEditKwargs
+    match field_name:
+        case "nick":
+            edit_fields = {"nick": resolved_value}
+        case "bio":
+            edit_fields = {"bio": resolved_value}
+        case _:
+            assert_never(field_name)
+
     success_message = (
         f"Updated my {label} for this server to **{escape_discord_text(text=resolved_value)}**."
         if include_value_in_reply
         else f"Updated my {label} for this server."
     )
-    edit_kwargs: dict[str, str] = {field_name: resolved_value}
     await _apply_member_edit(
         context=context,
+        guild_id=guild.id,
         bot_member_profile=bot_member_profile,
         reason=f"Updated server {label} by {context.author} ({context.author.id})",
         success_message=success_message,
         forbidden_message=forbidden_message,
-        **edit_kwargs,
+        edit_fields=edit_fields,
     )
 
 
@@ -166,18 +193,16 @@ async def handle_profile_set_image(
     extra: str | None,
 ) -> None:
     """Handles `profile set avatar` and `profile set banner` commands."""
-    if not await is_authorized_admin(context=context):
+    resolved = await _authorize_and_get_bot_member_profile(context=context)
+    if resolved is None:
         return
-
-    bot_member_profile = await _get_bot_member_profile(context=context)
-    if bot_member_profile is None:
-        return
+    guild, bot_member_profile = resolved
 
     try:
         image_bytes = await resolve_image_update(
             attachments=context.message.attachments,
             extra=extra,
-            guild_id=context.guild.id,
+            guild_id=guild.id,
             field_name=field_name,
         )
     except ProfileError as err:
@@ -185,14 +210,23 @@ async def handle_profile_set_image(
         await send_non_pinging_reply(context=context, message=format_profile_error_message(error=err))
         return
 
-    edit_kwargs: dict[str, bytes] = {field_name: image_bytes}
+    edit_fields: _ProfileEditKwargs
+    match field_name:
+        case "avatar":
+            edit_fields = {"avatar": image_bytes}
+        case "banner":
+            edit_fields = {"banner": image_bytes}
+        case _:
+            assert_never(field_name)
+
     await _apply_member_edit(
         context=context,
+        guild_id=guild.id,
         bot_member_profile=bot_member_profile,
         reason=f"Updated server {field_name} by {context.author} ({context.author.id})",
         success_message=f"Updated my {field_name} for this server.",
         forbidden_message=f"I don't have permission to update my {field_name} in this server.",
-        **edit_kwargs,
+        edit_fields=edit_fields,
     )
 
 
@@ -239,12 +273,24 @@ async def handle_profile_reset_fields(
     label: str,
 ) -> None:
     """Handles `profile reset <field>` and `profile reset all` commands."""
-    if not await is_authorized_admin(context=context):
+    resolved = await _authorize_and_get_bot_member_profile(context=context)
+    if resolved is None:
         return
+    guild, bot_member_profile = resolved
 
-    bot_member_profile = await _get_bot_member_profile(context=context)
-    if bot_member_profile is None:
-        return
+    edit_fields: _ProfileEditKwargs = {}
+    for field_name in fields:
+        match field_name:
+            case "nick":
+                edit_fields["nick"] = None
+            case "avatar":
+                edit_fields["avatar"] = None
+            case "banner":
+                edit_fields["banner"] = None
+            case "bio":
+                edit_fields["bio"] = None
+            case _:
+                assert_never(field_name)
 
     if fields == ("nick",):
         forbidden_message = NICK_FORBIDDEN_ERROR
@@ -253,12 +299,12 @@ async def handle_profile_reset_fields(
     else:
         forbidden_message = f"I don't have permission to reset my {label} in this server."
 
-    edit_kwargs: dict[str, None] = dict.fromkeys(fields, None)
     await _apply_member_edit(
         context=context,
+        guild_id=guild.id,
         bot_member_profile=bot_member_profile,
         reason=f"Reset server {label} by {context.author} ({context.author.id})",
         success_message=f"Reset my {label} to the global default for this server.",
         forbidden_message=forbidden_message,
-        **edit_kwargs,
+        edit_fields=edit_fields,
     )

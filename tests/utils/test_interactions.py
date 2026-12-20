@@ -269,6 +269,7 @@ async def test_edit_original_view_and_send_followup_view_stop_view_on_error():
     pub_view = MagicMock(spec=discord.ui.LayoutView)
     returned = await send_followup_view(interaction=pub_ix, view=pub_view)
     assert returned is sent_msg
+    assert pub_ix.followup.send.await_args is not None
     pub_kwargs = pub_ix.followup.send.await_args.kwargs
     assert pub_kwargs["view"] is pub_view
     assert pub_kwargs["wait"] is True

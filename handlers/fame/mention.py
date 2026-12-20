@@ -122,7 +122,7 @@ async def _strip_unpersisted_join_prompt(
     action_past: str,
 ) -> None:
     """Best-effort strips the join-in prompt from the bot reply when DB persistence failed."""
-    if sent is None or not hasattr(sent, "edit"):
+    if sent is None:
         return
     fallback_content = format_fame_reply_message(
         actor_id=actor_id,
@@ -159,6 +159,7 @@ async def handle_mention_fame(
     """Handles `@bot fame` and `@bot defame` mention commands for 1-50 targets."""
     if not await validate_mention_guild(context=context):
         return
+    ctx = GuildContext.from_command(context=context)
 
     lock_cm = (
         message_locks.acquire(context.message.id)
@@ -189,14 +190,14 @@ async def handle_mention_fame(
     if persisted:
         await _seed_fame_join_reaction(
             message=context.message,
-            guild_id=context.guild.id,
+            guild_id=ctx.guild_id,
             react_arg=outcome.join_emoji.react_arg,
         )
         return
 
     await _strip_unpersisted_join_prompt(
         sent=sent,
-        guild_id=context.guild.id,
+        guild_id=ctx.guild_id,
         actor_id=context.author.id,
         target_ids=[member.id for member in outcome.parsed.targets],
         action_past=spec.action_past,

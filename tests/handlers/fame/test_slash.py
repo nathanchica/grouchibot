@@ -275,6 +275,7 @@ async def test_handle_slash_set_fame_success_allows_self_target_and_sends_embed(
     embed = interaction.followup.send.await_args.kwargs["embed"]
     assert isinstance(embed, discord.Embed)
     assert embed.color is not None and embed.color.value == EmbedColor.GOLD.hex_value
+    assert embed.description is not None
     assert "set" in embed.description
     assert "`42`" in embed.description
 

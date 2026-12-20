@@ -7,6 +7,7 @@ from discord.ext import commands
 from cogs.server_config import ServerConfigCog
 from cogs.server_config import setup as setup_config
 from cogs.user_settings import UserSettingsCog, setup
+from tests.cogs.helpers import invoke_cog_command
 
 
 def _make_bot() -> MagicMock:
@@ -69,11 +70,11 @@ async def test_user_settings_cog_delegates_to_handlers():
     autocomplete_choices = [app_commands.Choice(name="UTC", value="UTC")]
 
     with patch("cogs.user_settings.handle_slash_settings_view", new=AsyncMock()) as mock_view:
-        await cog.view_settings_slash.callback(cog, interaction)
+        await invoke_cog_command(cog.view_settings_slash, cog, interaction)
     mock_view.assert_awaited_once_with(interaction=interaction)
 
     with patch("cogs.user_settings.handle_slash_settings_timezone", new=AsyncMock()) as mock_tz:
-        await cog.timezone_settings_slash.callback(cog, interaction, timezone="PST")
+        await invoke_cog_command(cog.timezone_settings_slash, cog, interaction, timezone="PST")
     mock_tz.assert_awaited_once_with(interaction=interaction, timezone="PST")
 
     with patch(
@@ -85,8 +86,8 @@ async def test_user_settings_cog_delegates_to_handlers():
     mock_ac.assert_awaited_once_with(interaction=interaction, current="tok")
 
     with patch("cogs.user_settings.handle_mention_settings", new=AsyncMock()) as mock_mention:
-        await cog.settings_mention.callback(cog, context)
-        await cog.settings_mention.callback(cog, context, args="timezone PST")
+        await invoke_cog_command(cog.settings_mention, cog, context)
+        await invoke_cog_command(cog.settings_mention, cog, context, args="timezone PST")
     assert mock_mention.await_count == 2
     assert mock_mention.await_args_list[0].kwargs == {"context": context}
     assert mock_mention.await_args_list[1].kwargs == {"context": context}

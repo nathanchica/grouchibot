@@ -7,11 +7,18 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypedDict
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEPLOY_SCRIPT = REPO_ROOT / "scripts" / "deploy.sh"
+
+
+class RecordedCall(TypedDict):
+    tool: str
+    cwd: str
+    args: list[str]
 
 
 @dataclass
@@ -33,7 +40,7 @@ class DeployHarness:
             check=False,
         )
 
-    def read_calls(self) -> list[dict[str, object]]:
+    def read_calls(self) -> list[RecordedCall]:
         if not self.log_path.exists():
             return []
         return [json.loads(line) for line in self.log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -263,7 +270,6 @@ def test_deploy_execution_order_and_cwd_from_outside_repo_root(deploy_harness: D
     milestones: list[str] = []
     for call in calls:
         args = call["args"]
-        assert isinstance(args, list)
         if call["tool"] == "python":
             if args[:3] == ["-m", "pip", "install"]:
                 milestones.append("pip_install")

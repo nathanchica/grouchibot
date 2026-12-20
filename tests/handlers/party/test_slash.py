@@ -233,6 +233,7 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
             scope="all",
             exclude_alias="  PRIV1  ",
         )
+    assert mock_load_excl.await_args is not None
     mock_load_excl.assert_awaited_once_with(
         ctx=GuildContext(
             guild_id=111,
@@ -459,12 +460,14 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
     )
     created_msg = MagicMock(spec=discord.Message)
     submit_ix.original_response = AsyncMock(return_value=created_msg)
+    assert create_modal.on_success is not None
     with patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)):
         await create_modal.on_success(
             submit_ix,
             CreatePartyResult(party=party, role_warnings=("role_create_missing_permissions",)),
         )
     submit_ix.response.send_message.assert_awaited_once()
+    assert submit_ix.response.send_message.await_args is not None
     sent_view = submit_ix.response.send_message.await_args.kwargs["view"]
     assert isinstance(sent_view, PartyInfoView)
     assert sent_view.message is created_msg
@@ -509,6 +512,7 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
     assert join_modal.author_id == 222
 
     join_submit_ix = _make_interaction()
+    assert join_modal.on_success is not None
     with patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)):
         await join_modal.on_success(
             join_submit_ix,
@@ -592,6 +596,7 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
 
     add_submit_ix = _make_interaction()
     expires = datetime(2026, 5, 1, 13, 0, tzinfo=UTC)
+    assert add_modal.on_success is not None
     with patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)):
         await add_modal.on_success(
             add_submit_ix,
@@ -608,6 +613,34 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
     assert "as temporary member(s)" in add_embed.description
     add_allowed = add_submit_ix.response.send_message.await_args.kwargs["allowed_mentions"]
     assert not add_allowed.users and not add_allowed.roles and not add_allowed.everyone
+
+    # When submit_interaction.guild is uncached/None, modal on_success falls back to submit_interaction.guild_id.
+    raw_create_ix = _make_interaction(guild_id=None, raw_guild_id=111)
+    with patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)) as mock_color:
+        await create_modal.on_success(raw_create_ix, CreatePartyResult(party=party, role_warnings=()))
+    mock_color.assert_awaited_once_with(guild_id=111)
+    raw_created_view = raw_create_ix.response.send_message.await_args.kwargs.get("view")
+    if isinstance(raw_created_view, PartyInfoView):
+        raw_created_view.stop()
+
+    raw_join_ix = _make_interaction(guild_id=None, raw_guild_id=111)
+    with patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)) as mock_color:
+        await join_modal.on_success(raw_join_ix, JoinPartyResult(party=party, member=party.members[0]))
+    mock_color.assert_awaited_once_with(guild_id=111)
+
+    raw_add_ix = _make_interaction(guild_id=None, raw_guild_id=111)
+    with patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)) as mock_color:
+        await add_modal.on_success(
+            raw_add_ix,
+            AddPartyMembersOutcome(
+                party=party,
+                added_user_ids=(333,),
+                skipped_user_ids=(),
+                membership_type=PartyMembershipType.PERMANENT,
+                expires_at=None,
+            ),
+        )
+    mock_color.assert_awaited_once_with(guild_id=111)
 
 
 async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote_demote_and_errors():
@@ -1184,6 +1217,7 @@ async def test_slash_create_modal_on_submit_defers_before_mutation_and_cleans_up
     submit_ix.response.send_message.assert_not_awaited()
     submit_ix.delete_original_response.assert_not_awaited()
     submit_ix.followup.send.assert_awaited_once()
+    assert submit_ix.followup.send.await_args is not None
     posted_view = submit_ix.followup.send.await_args.kwargs["view"]
     assert isinstance(posted_view, PartyInfoView)
     assert posted_view.message is created_msg

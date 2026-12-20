@@ -17,6 +17,7 @@ from services.availability.mention_parser import (
     ParsedAvailabilityMentionCommand,
 )
 from services.availability.types import EffectiveAvailabilityView, ProjectedDisplayDay, ProjectedDisplayWindow
+from tests.handlers.helpers import assert_non_pinging_reply
 from utils.constants import GUILD_ONLY_ERROR
 from utils.timezone import get_timezone_info
 from views.availability.availability_view import AvailabilityView
@@ -56,17 +57,6 @@ def _make_bot() -> MagicMock:
     return MagicMock(spec=commands.Bot)
 
 
-def _assert_non_pinging_reply(mock_call: AsyncMock) -> dict[str, object]:
-    kwargs = mock_call.await_args.kwargs
-    assert kwargs["mention_author"] is False
-    allowed = kwargs["allowed_mentions"]
-    assert isinstance(allowed, discord.AllowedMentions)
-    assert not allowed.everyone
-    assert not allowed.users
-    assert not allowed.roles
-    return kwargs
-
-
 async def test_handle_mention_availability_rejects_dm_and_parse_errors() -> None:
     bot = _make_bot()
     dm_context = _make_context(guild_id=None)
@@ -76,8 +66,9 @@ async def test_handle_mention_availability_rejects_dm_and_parse_errors() -> None
     assert is_mention_command_succeeded(context=dm_context) is False
 
     context = _make_context()
+    member_err = AvailabilityError.member_not_found(user_id=333)
     parse_err = AvailabilityMentionParseResult(
-        error=AvailabilityError.member_not_found(user_id=333),
+        error=member_err,
         action="view",
     )
     with patch(
@@ -89,7 +80,7 @@ async def test_handle_mention_availability_rejects_dm_and_parse_errors() -> None
     assert get_mention_metric_command(context=context) == "availability.view"
     assert get_command_metric_outcome(target=context) is MetricOutcome.REJECTED
     assert is_mention_command_succeeded(context=context) is False
-    assert context.reply.await_args.args == (format_availability_error_message(error=parse_err.error),)
+    assert context.reply.await_args.args == (format_availability_error_message(error=member_err),)
 
 
 async def test_handle_mention_availability_help_and_send_failure() -> None:
@@ -144,7 +135,7 @@ async def test_handle_mention_availability_redirects_mutation_subcommands(
     assert get_mention_metric_command(context=context) == f"availability.{action}"
     assert is_mention_command_succeeded(context=context) is True
     assert context.reply.await_args.args == (format_mention_availability_redirect_message(action=action),)
-    _assert_non_pinging_reply(context.reply)
+    assert_non_pinging_reply(context)
 
 
 async def test_handle_mention_availability_view_renders_public_utc_card_and_handles_errors() -> None:
@@ -191,7 +182,7 @@ async def test_handle_mention_availability_view_renders_public_utc_card_and_hand
         force_utc=True,
         use_cache=True,
     )
-    kwargs = _assert_non_pinging_reply(context.reply)
+    _, kwargs = assert_non_pinging_reply(context)
     view = kwargs["view"]
     assert isinstance(view, AvailabilityView)
     assert view.is_ephemeral is False
@@ -220,8 +211,8 @@ async def test_handle_mention_availability_view_renders_public_utc_card_and_hand
     ):
         await handle_mention_availability(bot=bot, context=empty_ctx, args=f"view <@{target.id}>")
     mock_color.assert_not_awaited()
-    empty_kwargs = _assert_non_pinging_reply(empty_ctx.reply)
-    assert empty_ctx.reply.await_args.args == ("<@333> hasn't set their availability yet.",)
+    empty_args, empty_kwargs = assert_non_pinging_reply(empty_ctx)
+    assert empty_args == ("<@333> hasn't set their availability yet.",)
     assert "view" not in empty_kwargs
     assert is_mention_command_succeeded(context=empty_ctx) is True
 
@@ -246,8 +237,8 @@ async def test_handle_mention_availability_view_renders_public_utc_card_and_hand
     ):
         await handle_mention_availability(bot=bot, context=paused_ctx, args=f"view <@{target.id}>")
     mock_color.assert_not_awaited()
-    paused_kwargs = _assert_non_pinging_reply(paused_ctx.reply)
-    assert paused_ctx.reply.await_args.args == ("<@333> has paused their availabilities.",)
+    paused_args, paused_kwargs = assert_non_pinging_reply(paused_ctx)
+    assert paused_args == ("<@333> has paused their availabilities.",)
     assert "view" not in paused_kwargs
     assert is_mention_command_succeeded(context=paused_ctx) is True
 

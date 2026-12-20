@@ -155,7 +155,10 @@ async def test_handle_mention_party_bare_vs_help_idempotency_and_embed_limits():
     assert isinstance(embed, discord.Embed)
     assert embed.title == "party [p]"
     assert len(embed.fields) <= 25
-    assert all(len(field.name) <= 256 and len(field.value) <= 1024 for field in embed.fields)
+    assert all(
+        field.name is not None and field.value is not None and len(field.name) <= 256 and len(field.value) <= 1024
+        for field in embed.fields
+    )
     assert len(embed) <= 6000
     assert is_mention_command_succeeded(context=bare_ctx) is False
 
@@ -561,6 +564,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
         to_party=PartyByAlias("ht"),
         target=target_member,
     )
+    assert mock_reply.await_args is not None
     assert f"Moved <@{target_id}> from **Zakum Run** (`zak`) to **Horntail Run** (`ht`)" in (
         mock_reply.await_args.kwargs["embed"].description
     )

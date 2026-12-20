@@ -11,6 +11,7 @@ Host requirements (provided by `commands.Bot`):
 
 import logging
 import time
+from typing import TYPE_CHECKING
 
 import discord
 from discord import app_commands
@@ -63,11 +64,16 @@ RESTRICTED_REPLY_DELETE_AFTER_SECONDS = 10.0
 MENTION_STARTED_AT_ATTR = "_grouchibot_mention_started_at"
 
 
-class MetricsHooksMixin:
-    """Metrics recording and rejection replies for mention and slash command completion/error events."""
+# Expose commands.Bot attributes (like self.tree and super().on_command_error) to Pyright
+# during static analysis, while using object at runtime so GrouchiBot's MRO stays unchanged.
+if TYPE_CHECKING:
+    _MetricsHooksBase = commands.Bot
+else:
+    _MetricsHooksBase = object
 
-    # Provided by `commands.Bot`.
-    tree: app_commands.CommandTree
+
+class MetricsHooksMixin(_MetricsHooksBase):
+    """Metrics recording and rejection replies for mention and slash command completion/error events."""
 
     async def _send_restriction_reply(self, *, context: commands.Context, restriction: UserRestriction) -> None:
         """Sends a non-pinging auto-deleting restriction notice in response to a mention command."""
@@ -304,4 +310,4 @@ class MetricsHooksMixin:
         if is_rejected:
             record_actor_if_guild_human(guild_id=guild_id, user=author, user_type=user_type)
         # Resolves through the MRO to `commands.Bot.on_command_error` on `GrouchiBot`.
-        await super().on_command_error(context, exception)  # type: ignore[misc]
+        await super().on_command_error(context, exception)

@@ -5,6 +5,7 @@ import pytest
 from discord.ext import commands
 
 from cogs.boom import BoomCog, setup
+from tests.cogs.helpers import invoke_cog_command
 
 
 def _make_bot() -> MagicMock:
@@ -36,6 +37,6 @@ async def test_boom_command_delegates_to_handler(args: str | None):
 
     with patch("cogs.boom.handle_boom", new=AsyncMock()) as mock_handler:
         kwargs = {} if args is None else {"args": args}
-        await cog.boom_command.callback(cog, context, **kwargs)
+        await invoke_cog_command(cog.boom_command, cog, context, **kwargs)
 
     mock_handler.assert_awaited_once_with(context=context, args=args)

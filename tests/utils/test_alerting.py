@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from dataclasses import replace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
@@ -27,6 +28,14 @@ from utils.alerting import (
 )
 
 VALID_WEBHOOK_URL = "https://discord.com/api/webhooks/123456789012345678/AbCdEfGhIjKlMnOpQrStUvWxYz_0123456789"
+
+
+def _first_embed(payload: dict[str, object]) -> dict[str, Any]:
+    embeds = payload["embeds"]
+    assert isinstance(embeds, list) and len(embeds) == 1
+    embed = embeds[0]
+    assert isinstance(embed, dict)
+    return embed
 
 
 def _make_record(
@@ -368,7 +377,7 @@ def test_redact_sensitive_text_and_build_alert_embed_payload():
 
     assert payload["username"] == WEBHOOK_USERNAME
     assert payload["allowed_mentions"] == {"parse": []}
-    embed = payload["embeds"][0]
+    embed = _first_embed(payload)
     assert embed["title"] == "Runtime Error: RuntimeError"
     assert embed["color"] == EMBED_COLOR_CRITICAL
     assert embed["footer"] == {"text": "Host: vm-host | Level: CRITICAL"}
@@ -386,7 +395,7 @@ def test_redact_sensitive_text_and_build_alert_embed_payload():
     # Non-exception ERROR log uses ERROR color and omits Exception/Suppressed fields
     plain_event = build_alert_event(record=_make_record(level=logging.ERROR, msg="Plain error", args=(), exc=None))
     plain_payload = build_alert_embed_payload(event=plain_event, suppressed_count=0, hostname="vm-host")
-    plain_embed = plain_payload["embeds"][0]
+    plain_embed = _first_embed(plain_payload)
     assert plain_embed["title"] == "Runtime Error (ERROR)"
     assert plain_embed["color"] == EMBED_COLOR_ERROR
     assert plain_embed["description"] == "Plain error"
@@ -609,7 +618,7 @@ def test_embed_payload_escaping_length_limits_and_total_budget():
         traceback_text="Traceback:\n  raise RuntimeError('`````five````` and ``````six``````')",
     )
     payload = build_alert_embed_payload(event=event, hostname="vm-host")
-    desc = payload["embeds"][0]["description"]
+    desc = _first_embed(payload)["description"]
     assert isinstance(desc, str)
     # Only the single opening ```py\n and closing \n``` code fence may remain
     assert desc.count("```") == 2
@@ -619,11 +628,11 @@ def test_embed_payload_escaping_length_limits_and_total_budget():
     # 2. Traceback-less messages are allowed up to 3800 chars (not cut to 800)
     medium_event = build_alert_event(record=_make_record(msg="x" * 2000, args=(), exc=None))
     medium_payload = build_alert_embed_payload(event=medium_event, hostname="vm-host")
-    assert medium_payload["embeds"][0]["description"] == "x" * 2000
+    assert _first_embed(medium_payload)["description"] == "x" * 2000
 
     long_event = build_alert_event(record=_make_record(msg="y" * 5000, args=(), exc=None))
     long_payload = build_alert_embed_payload(event=long_event, hostname="vm-host")
-    long_desc = long_payload["embeds"][0]["description"]
+    long_desc = _first_embed(long_payload)["description"]
     assert len(long_desc) == 3800
     assert long_desc.endswith("...")
 
@@ -641,7 +650,7 @@ def test_embed_payload_escaping_length_limits_and_total_budget():
         suppressed_count=99,
         hostname="host-" * 100,
     )
-    embed = oversized_payload["embeds"][0]
+    embed = _first_embed(oversized_payload)
     assert len(embed["title"]) <= 256
     assert len(embed["description"]) <= 3800
     assert len(embed["footer"]["text"]) <= 256

@@ -1,4 +1,5 @@
 import logging
+from typing import Any, Literal, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -10,7 +11,8 @@ from command_docs.profile import (
     PROFILE_RESET_COMMAND_DOCS,
     PROFILE_SET_COMMAND_DOCS,
 )
-from handlers.common import is_mention_command_succeeded
+from data.metrics.constants import MetricOutcome
+from handlers.common import get_command_metric_outcome, is_mention_command_succeeded
 from handlers.profile import (
     MISSING_MEMBER_ERROR,
     NICK_FORBIDDEN_ERROR,
@@ -24,7 +26,8 @@ from handlers.profile import (
     handle_profile_usage,
 )
 from services.profile.errors import ProfileError
-from utils.constants import RATE_LIMITED_ERROR
+from tests.handlers.helpers import assert_non_pinging_reply_text
+from utils.constants import GUILD_ONLY_ERROR, RATE_LIMITED_ERROR
 from views.profile.formatting import format_profile_error_message
 
 _UNSET = object()
@@ -51,19 +54,6 @@ def _make_context(*, bot_member: MagicMock | object | None = _UNSET) -> MagicMoc
         context.guild.me = bot_member
     context.reply = AsyncMock(return_value=MagicMock(spec=discord.Message))
     return context
-
-
-def _assert_non_pinging_reply(context: MagicMock) -> str:
-    context.reply.assert_awaited_once()
-    args, kwargs = context.reply.await_args
-    assert kwargs["mention_author"] is False
-    allowed = kwargs["allowed_mentions"]
-    assert isinstance(allowed, discord.AllowedMentions)
-    assert not allowed.everyone
-    assert not allowed.users
-    assert not allowed.roles
-    assert isinstance(args[0], str)
-    return args[0]
 
 
 @pytest.mark.parametrize(
@@ -130,7 +120,7 @@ async def test_profile_handlers_return_early_when_unauthorized_or_missing_bot_me
     ):
         await call_fn(bot, missing_context)
 
-    assert _assert_non_pinging_reply(missing_context) == MISSING_MEMBER_ERROR
+    assert assert_non_pinging_reply_text(missing_context) == MISSING_MEMBER_ERROR
     assert "Bot member missing from guild cache for server 111" in caplog.text
     if resolver_attr == "resolve_image_update":
         mock_img_resolver.assert_not_awaited()
@@ -141,7 +131,7 @@ async def test_profile_handlers_return_early_when_unauthorized_or_missing_bot_me
 
 
 @pytest.mark.parametrize("field_name", ["avatar", "banner"])
-async def test_handle_profile_set_image_success_and_validation_error(field_name: str):
+async def test_handle_profile_set_image_success_and_validation_error(field_name: Literal["avatar", "banner"]):
     bot = _make_bot()
     context = _make_context()
 
@@ -161,7 +151,7 @@ async def test_handle_profile_set_image_success_and_validation_error(field_name:
         **{field_name: b"img-bytes"},
         reason=f"Updated server {field_name} by admin#0001 (222)",
     )
-    assert _assert_non_pinging_reply(context) == f"Updated my {field_name} for this server."
+    assert assert_non_pinging_reply_text(context) == f"Updated my {field_name} for this server."
 
     err_context = _make_context()
     profile_err = ProfileError.image_invalid_data()
@@ -175,7 +165,7 @@ async def test_handle_profile_set_image_success_and_validation_error(field_name:
         await handle_profile_set_image(bot=bot, context=err_context, field_name=field_name, extra=None)
 
     err_context.guild.me.edit.assert_not_awaited()
-    assert _assert_non_pinging_reply(err_context) == format_profile_error_message(error=profile_err)
+    assert assert_non_pinging_reply_text(err_context) == format_profile_error_message(error=profile_err)
 
 
 async def test_handle_profile_set_nick_success_escapes_markdown_and_mentions():
@@ -194,7 +184,7 @@ async def test_handle_profile_set_nick_success_escapes_markdown_and_mentions():
         reason="Updated server nickname by admin#0001 (222)",
     )
     assert (
-        _assert_non_pinging_reply(context)
+        assert_non_pinging_reply_text(context)
         == "Updated my nickname for this server to **Cool \\*Bot\\* @\u200beveryone**."
     )
     assert is_mention_command_succeeded(context=context) is True
@@ -215,7 +205,7 @@ async def test_handle_profile_set_bio_success_omits_value_from_reply():
         bio="Line 1\nLine 2",
         reason="Updated server bio by admin#0001 (222)",
     )
-    assert _assert_non_pinging_reply(context) == "Updated my bio for this server."
+    assert assert_non_pinging_reply_text(context) == "Updated my bio for this server."
 
 
 @pytest.mark.parametrize(
@@ -244,7 +234,7 @@ async def test_profile_text_handlers_reply_on_validation_error(call_fn, resolver
         await call_fn(bot, context)
 
     context.guild.me.edit.assert_not_awaited()
-    assert _assert_non_pinging_reply(context) == format_profile_error_message(error=profile_err)
+    assert assert_non_pinging_reply_text(context) == format_profile_error_message(error=profile_err)
     assert is_mention_command_succeeded(context=context) is False
 
 
@@ -259,7 +249,7 @@ async def test_profile_text_handlers_reply_on_validation_error(call_fn, resolver
     ],
 )
 async def test_handle_profile_reset_fields_success(
-    fields: tuple[str, ...],
+    fields: tuple[Literal["nick", "avatar", "banner", "bio"], ...],
     label: str,
     expected_edit_kwargs: dict[str, None],
 ):
@@ -267,13 +257,13 @@ async def test_handle_profile_reset_fields_success(
     context = _make_context()
 
     with patch("handlers.profile.is_authorized_admin", new=AsyncMock(return_value=True)):
-        await handle_profile_reset_fields(bot=bot, context=context, fields=fields, label=label)  # type: ignore[arg-type]
+        await handle_profile_reset_fields(bot=bot, context=context, fields=fields, label=label)
 
     context.guild.me.edit.assert_awaited_once_with(
         **expected_edit_kwargs,
         reason=f"Reset server {label} by admin#0001 (222)",
     )
-    assert _assert_non_pinging_reply(context) == f"Reset my {label} to the global default for this server."
+    assert assert_non_pinging_reply_text(context) == f"Reset my {label} to the global default for this server."
 
 
 @pytest.mark.parametrize(
@@ -329,7 +319,7 @@ async def test_profile_handlers_handle_forbidden_errors(call_fn, expected_forbid
     ):
         await call_fn(bot, context)
 
-    assert _assert_non_pinging_reply(context) == expected_forbidden_message
+    assert assert_non_pinging_reply_text(context) == expected_forbidden_message
     assert is_mention_command_succeeded(context=context) is False
 
 
@@ -353,5 +343,60 @@ async def test_profile_handlers_handle_http_exceptions(status: int, expected_mes
     ):
         await handle_profile_set_image(bot=bot, context=context, field_name="avatar", extra=None)
 
-    assert _assert_non_pinging_reply(context) == expected_message
+    assert assert_non_pinging_reply_text(context) == expected_message
     assert is_mention_command_succeeded(context=context) is False
+
+
+async def test_profile_handlers_reject_missing_guild_when_auth_guard_bypassed():
+    bot = _make_bot()
+    context = _make_context()
+    context.guild = None
+
+    with patch("handlers.profile.is_authorized_admin", new=AsyncMock(return_value=True)):
+        await handle_profile_set_image(bot=bot, context=context, field_name="avatar", extra=None)
+
+    assert assert_non_pinging_reply_text(context) == GUILD_ONLY_ERROR
+    assert get_command_metric_outcome(target=context) is MetricOutcome.REJECTED
+    assert is_mention_command_succeeded(context=context) is False
+
+
+async def test_profile_handlers_reject_invalid_or_empty_runtime_fields():
+    bot = _make_bot()
+    context = _make_context()
+
+    with (
+        patch("handlers.profile.is_authorized_admin", new=AsyncMock(return_value=True)),
+        patch("handlers.profile.resolve_image_update", new=AsyncMock(return_value=b"img")),
+        pytest.raises(AssertionError),
+    ):
+        await handle_profile_set_image(
+            bot=bot,
+            context=context,
+            field_name=cast(Any, "invalid_field"),
+            extra=None,
+        )
+    context.guild.me.edit.assert_not_awaited()
+
+    with (
+        patch("handlers.profile.is_authorized_admin", new=AsyncMock(return_value=True)),
+        pytest.raises(AssertionError),
+    ):
+        await handle_profile_reset_fields(
+            bot=bot,
+            context=context,
+            fields=cast(Any, ("invalid_field",)),
+            label="invalid",
+        )
+    context.guild.me.edit.assert_not_awaited()
+
+    with (
+        patch("handlers.profile.is_authorized_admin", new=AsyncMock(return_value=True)),
+        pytest.raises(ValueError, match="At least one profile field must be specified"),
+    ):
+        await handle_profile_reset_fields(
+            bot=bot,
+            context=context,
+            fields=(),
+            label="empty",
+        )
+    context.guild.me.edit.assert_not_awaited()

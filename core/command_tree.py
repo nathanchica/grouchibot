@@ -1,6 +1,6 @@
 import logging
 import time
-from typing import assert_never
+from typing import Any, assert_never
 
 import discord
 from cachetools import LRUCache
@@ -59,8 +59,8 @@ _AUTOCOMPLETE_METRIC_RECORDED_KEY = "_grouchibot_autocomplete_metric_recorded"
 class GrouchiCommandTree(app_commands.CommandTree):
     """Application command tree enforcing per-server user restrictions and global DB error handling."""
 
-    def __init__(self, *args: object, **kwargs: object) -> None:
-        super().__init__(*args, **kwargs)
+    def __init__(self, client: discord.Client, *args: Any, **kwargs: Any) -> None:
+        super().__init__(client, *args, **kwargs)
         self._command_started_at: LRUCache[int, float] = LRUCache(maxsize=MAX_TRACKED_COMMAND_TIMINGS)
 
     def _record_command_start(self, *, interaction: discord.Interaction) -> None:
@@ -287,7 +287,7 @@ class GrouchiCommandTree(app_commands.CommandTree):
         )
         return True
 
-    async def _call(self, interaction: discord.Interaction, /) -> None:
+    async def _call(self, interaction: discord.Interaction) -> None:
         """Runs `discord.py`'s interaction dispatch and records autocomplete outcome metrics.
 
         Slash commands are measured elsewhere (`on_app_command_completion` and `on_error`); this wrapper exists

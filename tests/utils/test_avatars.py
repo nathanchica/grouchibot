@@ -1,8 +1,8 @@
 import asyncio
 import io
 import random
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -42,6 +42,18 @@ def _make_png_bytes(
     return buf.getvalue()
 
 
+def _open_file_image(avatar_file: discord.File) -> Image.Image:
+    assert isinstance(avatar_file.fp, io.BytesIO)
+    return Image.open(avatar_file.fp)
+
+
+def _rgba_pixel(image: Image.Image, xy: tuple[int, int]) -> tuple[int, int, int, int]:
+    pixel = image.getpixel(xy)
+    assert isinstance(pixel, tuple) and len(pixel) == 4
+    assert all(isinstance(channel, int) and not isinstance(channel, bool) for channel in pixel)
+    return (pixel[0], pixel[1], pixel[2], pixel[3])
+
+
 def _make_member(
     *,
     url: str | None = "https://cdn.discordapp.com/avatars/1/abc.png?size=128",
@@ -73,7 +85,7 @@ def test_extract_asset_url_and_resolve_avatar_urls():
     assert extract_asset_url(asset=MagicMock(url="   ")) is None
     assert extract_asset_url(asset=MagicMock(url="  https://example.com/a.png  ")) == "https://example.com/a.png"
 
-    default_asset = discord.Asset._from_default_avatar(None, 2)
+    default_asset = discord.Asset._from_default_avatar(cast(Any, None), 2)
     member = MagicMock(spec=discord.Member)
     member.display_avatar = default_asset
     member.default_avatar = default_asset
@@ -117,12 +129,12 @@ async def test_build_group_avatar_file_two_users_renders_transparent_strip():
     assert avatar_file.filename == GROUP_AVATAR_FILENAME
     assert avatar_file.fp.tell() == 0
 
-    with Image.open(avatar_file.fp) as rendered:
+    with _open_file_image(avatar_file) as rendered:
         assert rendered.mode == "RGBA"
         expected_height = AVATAR_CANVAS_PADDING * 2 + AVATAR_CIRCLE_SIZE
         assert rendered.size == (GROUP_AVATAR_CANVAS_WIDTH, expected_height)
-        assert rendered.getpixel((0, 0))[3] == 0
-        assert rendered.getpixel((GROUP_AVATAR_CANVAS_WIDTH - 1, expected_height - 1))[3] == 0
+        assert _rgba_pixel(rendered, (0, 0))[3] == 0
+        assert _rgba_pixel(rendered, (GROUP_AVATAR_CANVAS_WIDTH - 1, expected_height - 1))[3] == 0
 
         slot0_center = (
             AVATAR_CANVAS_PADDING + AVATAR_CIRCLE_SIZE // 2,
@@ -136,12 +148,12 @@ async def test_build_group_avatar_file_two_users_renders_transparent_strip():
             AVATAR_CANVAS_PADDING + 2 * (AVATAR_CIRCLE_SIZE + AVATAR_GRID_GAP) + AVATAR_CIRCLE_SIZE // 2,
             AVATAR_CANVAS_PADDING + AVATAR_CIRCLE_SIZE // 2,
         )
-        assert rendered.getpixel(slot0_center)[:3] == (220, 40, 40)
-        assert rendered.getpixel(slot0_center)[3] == 255
-        assert rendered.getpixel(slot1_center)[:3] == (40, 120, 240)
-        assert rendered.getpixel(slot1_center)[3] == 255
-        assert rendered.getpixel(slot2_center)[3] == 0
-        assert rendered.getpixel((AVATAR_CANVAS_PADDING, AVATAR_CANVAS_PADDING))[3] == 0
+        assert _rgba_pixel(rendered, slot0_center)[:3] == (220, 40, 40)
+        assert _rgba_pixel(rendered, slot0_center)[3] == 255
+        assert _rgba_pixel(rendered, slot1_center)[:3] == (40, 120, 240)
+        assert _rgba_pixel(rendered, slot1_center)[3] == 255
+        assert _rgba_pixel(rendered, slot2_center)[3] == 0
+        assert _rgba_pixel(rendered, (AVATAR_CANVAS_PADDING, AVATAR_CANVAS_PADDING))[3] == 0
 
 
 async def test_build_group_avatar_file_renders_50_users_across_5_rows():
@@ -159,7 +171,7 @@ async def test_build_group_avatar_file_renders_50_users_across_5_rows():
     assert avatar_file is not None
     assert avatar_file.filename == "party.png"
 
-    with Image.open(avatar_file.fp) as rendered:
+    with _open_file_image(avatar_file) as rendered:
         expected_rows = 5
         assert AVATARS_PER_ROW * expected_rows == 50
         expected_height = (
@@ -168,8 +180,8 @@ async def test_build_group_avatar_file_renders_50_users_across_5_rows():
         assert rendered.size == (GROUP_AVATAR_CANVAS_WIDTH, expected_height)
         last_x = AVATAR_CANVAS_PADDING + 9 * (AVATAR_CIRCLE_SIZE + AVATAR_GRID_GAP) + AVATAR_CIRCLE_SIZE // 2
         last_y = AVATAR_CANVAS_PADDING + 4 * (AVATAR_CIRCLE_SIZE + AVATAR_GRID_GAP) + AVATAR_CIRCLE_SIZE // 2
-        assert rendered.getpixel((last_x, last_y))[3] == 255
-        assert rendered.getpixel((last_x, last_y))[0] == (49 * 5) % 250
+        assert _rgba_pixel(rendered, (last_x, last_y))[3] == 255
+        assert _rgba_pixel(rendered, (last_x, last_y))[0] == (49 * 5) % 250
 
 
 async def test_build_group_avatar_file_caches_urls_and_skips_caching_failures():
@@ -237,7 +249,7 @@ async def test_build_group_avatar_file_falls_back_to_default_avatar_on_http_and_
         avatar_file = await build_group_avatar_file(members=[m1, m2, m3, m4])
 
     assert avatar_file is not None
-    with Image.open(avatar_file.fp) as rendered:
+    with _open_file_image(avatar_file) as rendered:
         c0 = (AVATAR_CANVAS_PADDING + AVATAR_CIRCLE_SIZE // 2, AVATAR_CANVAS_PADDING + AVATAR_CIRCLE_SIZE // 2)
         c1 = (
             AVATAR_CANVAS_PADDING + (AVATAR_CIRCLE_SIZE + AVATAR_GRID_GAP) + AVATAR_CIRCLE_SIZE // 2,
@@ -247,9 +259,9 @@ async def test_build_group_avatar_file_falls_back_to_default_avatar_on_http_and_
             AVATAR_CANVAS_PADDING + 2 * (AVATAR_CIRCLE_SIZE + AVATAR_GRID_GAP) + AVATAR_CIRCLE_SIZE // 2,
             AVATAR_CANVAS_PADDING + AVATAR_CIRCLE_SIZE // 2,
         )
-        assert rendered.getpixel(c0)[:3] == (111, 111, 222)
-        assert rendered.getpixel(c1)[:3] == (222, 111, 111)
-        assert rendered.getpixel(c2)[:3] == (0, 180, 90)
+        assert _rgba_pixel(rendered, c0)[:3] == (111, 111, 222)
+        assert _rgba_pixel(rendered, c1)[:3] == (222, 111, 111)
+        assert _rgba_pixel(rendered, c2)[:3] == (0, 180, 90)
 
 
 async def test_build_group_avatar_file_returns_none_when_all_fail_or_render_crashes():
@@ -337,7 +349,7 @@ def _make_aiohttp_session_cm(
     status: int = 200,
     content_length: int | None = None,
     chunks: Sequence[bytes] = (b"ok",),
-    chunks_by_url: dict[str, Sequence[bytes]] | None = None,
+    chunks_by_url: Mapping[str, Sequence[bytes]] | None = None,
     tasks_to_await: list[asyncio.Task[None]] | None = None,
 ) -> MagicMock:
     loop = asyncio.get_running_loop()
@@ -493,14 +505,14 @@ async def test_build_group_avatar_file_reads_multi_chunk_png_without_truncation(
     await asyncio.gather(*feed_tasks)
 
     assert avatar_file is not None
-    with Image.open(avatar_file.fp) as rendered:
+    with _open_file_image(avatar_file) as rendered:
         c0 = (AVATAR_CANVAS_PADDING + AVATAR_CIRCLE_SIZE // 2, AVATAR_CANVAS_PADDING + AVATAR_CIRCLE_SIZE // 2)
         c1 = (
             AVATAR_CANVAS_PADDING + (AVATAR_CIRCLE_SIZE + AVATAR_GRID_GAP) + AVATAR_CIRCLE_SIZE // 2,
             AVATAR_CANVAS_PADDING + AVATAR_CIRCLE_SIZE // 2,
         )
-        assert rendered.getpixel(c0)[:3] == (20, 160, 230)
-        assert rendered.getpixel(c1)[:3] == (40, 200, 90)
+        assert _rgba_pixel(rendered, c0)[:3] == (20, 160, 230)
+        assert _rgba_pixel(rendered, c1)[:3] == (40, 200, 90)
 
 
 async def test_avatar_cache_records_unified_hit_and_miss_metrics():
@@ -524,6 +536,7 @@ async def test_avatar_cache_records_unified_hit_and_miss_metrics():
         await build_group_avatar_file(members=[m1, m2])
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters, _, _ = flush_mock.await_args.args
     counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
     assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CACHE_AVATAR_MISS)] == (2, MetricUserType.SYSTEM)
@@ -531,7 +544,7 @@ async def test_avatar_cache_records_unified_hit_and_miss_metrics():
 
 
 def test_resolve_avatar_urls_and_decode_circular_avatar_custom_size():
-    guild_icon = discord.Asset._from_guild_icon(None, 123, "abcdef")
+    guild_icon = discord.Asset._from_guild_icon(cast(Any, None), 123, "abcdef")
     assert extract_asset_url(asset=guild_icon) == "https://cdn.discordapp.com/icons/123/abcdef.png?size=128"
     assert extract_asset_url(asset=MagicMock(url=" https://example.com/icon.png ")) == "https://example.com/icon.png"
 
@@ -548,8 +561,8 @@ def test_resolve_avatar_urls_and_decode_circular_avatar_custom_size():
     circle = _decode_circular_avatar(raw_bytes=_make_png_bytes(color=(10, 20, 30, 255)), size=38)
     assert circle is not None
     assert circle.size == (38, 38)
-    assert circle.getpixel((0, 0))[3] == 0
-    assert circle.getpixel((19, 19)) == (10, 20, 30, 255)
+    assert _rgba_pixel(circle, (0, 0))[3] == 0
+    assert _rgba_pixel(circle, (19, 19)) == (10, 20, 30, 255)
 
 
 async def test_fetch_circular_avatars_handles_empty_fallbacks_caching_and_concurrency():
@@ -608,9 +621,9 @@ async def test_fetch_circular_avatars_handles_empty_fallbacks_caching_and_concur
 
     assert set(avatars.keys()) == {"1", "2", "3"}
     assert avatars["1"].size == (38, 38)
-    assert avatars["1"].getpixel((19, 19))[:3] == (10, 200, 120)
-    assert avatars["2"].getpixel((19, 19))[:3] == (80, 90, 240)
-    assert avatars["3"].getpixel((19, 19))[:3] == (240, 120, 40)
+    assert _rgba_pixel(avatars["1"], (19, 19))[:3] == (10, 200, 120)
+    assert _rgba_pixel(avatars["2"], (19, 19))[:3] == (80, 90, 240)
+    assert _rgba_pixel(avatars["3"], (19, 19))[:3] == (240, 120, 40)
     assert call_counts["https://example.com/ok.png"] == 1
     assert set(avatars_cached.keys()) == {"1"}
 
@@ -636,13 +649,13 @@ async def test_fetch_circular_avatars_handles_empty_fallbacks_caching_and_concur
 
 
 def test_extract_asset_url_and_resolve_avatar_urls_custom_size_normalization():
-    guild_icon = discord.Asset._from_guild_icon(None, 123, "abcdef")
+    guild_icon = discord.Asset._from_guild_icon(cast(Any, None), 123, "abcdef")
     assert extract_asset_url(asset=guild_icon, size=256) == "https://cdn.discordapp.com/icons/123/abcdef.png?size=256"
     assert extract_asset_url(asset=guild_icon, size=200) == "https://cdn.discordapp.com/icons/123/abcdef.png?size=256"
     assert extract_asset_url(asset=guild_icon, size=1) == "https://cdn.discordapp.com/icons/123/abcdef.png?size=16"
     assert extract_asset_url(asset=guild_icon, size=9999) == "https://cdn.discordapp.com/icons/123/abcdef.png?size=4096"
 
-    default_asset = discord.Asset._from_default_avatar(None, 1)
+    default_asset = discord.Asset._from_default_avatar(cast(Any, None), 1)
     member = MagicMock(spec=discord.Member)
     member.display_avatar = guild_icon
     member.default_avatar = default_asset
@@ -696,8 +709,8 @@ async def test_fetch_member_avatar_image_handles_square_crop_fallbacks_and_error
     assert avatar.mode == "RGBA"
     assert avatar.size == (64, 64)
     # Outer red bands (x < 25 and x >= 95) are center-cropped away, leaving blue edge-to-edge.
-    assert avatar.getpixel((0, 32)) == (20, 120, 220, 255)
-    assert avatar.getpixel((63, 32)) == (20, 120, 220, 255)
+    assert _rgba_pixel(avatar, (0, 32)) == (20, 120, 220, 255)
+    assert _rgba_pixel(avatar, (63, 32)) == (20, 120, 220, 255)
 
     # Primary HTTP error falls back to default avatar.
     clear_avatar_cache()
@@ -712,7 +725,7 @@ async def test_fetch_member_avatar_image_handles_square_crop_fallbacks_and_error
         avatar = await fetch_member_avatar_image(member=member, size=64)
 
     assert avatar is not None
-    assert avatar.getpixel((32, 32)) == (30, 200, 90, 255)
+    assert _rgba_pixel(avatar, (32, 32)) == (30, 200, 90, 255)
 
     # Corrupt primary payload falls back to default avatar.
     clear_avatar_cache()
@@ -727,7 +740,7 @@ async def test_fetch_member_avatar_image_handles_square_crop_fallbacks_and_error
         avatar = await fetch_member_avatar_image(member=member, size=64)
 
     assert avatar is not None
-    assert avatar.getpixel((32, 32)) == (240, 160, 40, 255)
+    assert _rgba_pixel(avatar, (32, 32)) == (240, 160, 40, 255)
 
     # All candidate URLs failing returns None.
     clear_avatar_cache()

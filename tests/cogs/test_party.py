@@ -8,6 +8,7 @@ from discord.ext import commands
 
 from cogs.party import PartyCog, setup
 from services.party.scheduler import PartyExpirationScheduler, get_party_expiration_scheduler
+from tests.cogs.helpers import invoke_cog_command
 
 
 def _make_bot(*, connect_db: bool = False) -> MagicMock:
@@ -19,7 +20,6 @@ def _make_bot(*, connect_db: bool = False) -> MagicMock:
 
 async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_group():
     bot = commands.Bot(command_prefix=commands.when_mentioned, intents=discord.Intents.none(), help_command=None)
-    bot.connect_db = False
 
     await setup(bot)
 
@@ -95,6 +95,7 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
 
     for user_cmd_name in ("remove", "demote"):
         user_cmd = slash_group.get_command(user_cmd_name)
+        assert isinstance(user_cmd, app_commands.Command)
         assert [(p.name, p.required, p.type) for p in user_cmd.parameters] == [
             ("alias", True, discord.AppCommandOptionType.string),
             ("user", True, discord.AppCommandOptionType.user),
@@ -200,51 +201,58 @@ async def test_slash_and_mention_callbacks_delegate_to_handlers():
     user = MagicMock(spec=discord.User)
 
     with patch("cogs.party.handle_slash_party_create", new=AsyncMock()) as mock_h:
-        await cog.create_party_slash.callback(cog, interaction)
+        await invoke_cog_command(cog.create_party_slash, cog, interaction)
     mock_h.assert_awaited_once_with(bot=bot, interaction=interaction)
 
     with patch("cogs.party.handle_slash_party_list", new=AsyncMock()) as mock_h:
-        await cog.list_parties_slash.callback(cog, interaction)
+        await invoke_cog_command(cog.list_parties_slash, cog, interaction)
     mock_h.assert_awaited_once_with(interaction=interaction)
 
     with patch("cogs.party.handle_slash_party_view", new=AsyncMock()) as mock_h:
-        await cog.view_party_slash.callback(cog, interaction, alias="zak")
+        await invoke_cog_command(cog.view_party_slash, cog, interaction, alias="zak")
     mock_h.assert_awaited_once_with(bot=bot, interaction=interaction, alias="zak")
 
     with patch("cogs.party.handle_slash_party_availability", new=AsyncMock()) as mock_h:
-        await cog.party_availability_slash.callback(cog, interaction, alias="zak", when="in 2hrs")
+        await invoke_cog_command(cog.party_availability_slash, cog, interaction, alias="zak", when="in 2hrs")
     mock_h.assert_awaited_once_with(bot=bot, interaction=interaction, alias="zak", when="in 2hrs")
 
     with patch("cogs.party.handle_slash_party_availability", new=AsyncMock()) as mock_h:
-        await cog.party_availability_slash.callback(cog, interaction, alias="zak")
+        await invoke_cog_command(cog.party_availability_slash, cog, interaction, alias="zak")
     mock_h.assert_awaited_once_with(bot=bot, interaction=interaction, alias="zak", when=None)
 
     with patch("cogs.party.handle_slash_party_join", new=AsyncMock()) as mock_h:
-        await cog.join_party_slash.callback(cog, interaction, alias="zak")
+        await invoke_cog_command(cog.join_party_slash, cog, interaction, alias="zak")
     mock_h.assert_awaited_once_with(interaction=interaction, alias="zak")
 
     with patch("cogs.party.handle_slash_party_leave", new=AsyncMock()) as mock_h:
-        await cog.leave_party_slash.callback(cog, interaction, alias="zak")
+        await invoke_cog_command(cog.leave_party_slash, cog, interaction, alias="zak")
     mock_h.assert_awaited_once_with(interaction=interaction, alias="zak")
 
     with patch("cogs.party.handle_slash_party_self", new=AsyncMock()) as mock_h:
-        await cog.self_party_slash.callback(cog, interaction, alias="zak")
+        await invoke_cog_command(cog.self_party_slash, cog, interaction, alias="zak")
     mock_h.assert_awaited_once_with(interaction=interaction, alias="zak")
 
     with patch("cogs.party.handle_slash_party_add", new=AsyncMock()) as mock_h:
-        await cog.add_party_member_slash.callback(cog, interaction, alias="zak", user=member)
+        await invoke_cog_command(cog.add_party_member_slash, cog, interaction, alias="zak", user=member)
     mock_h.assert_awaited_once_with(interaction=interaction, alias="zak", user=member)
 
     with patch("cogs.party.handle_slash_party_add", new=AsyncMock()) as mock_h:
-        await cog.add_party_member_slash.callback(cog, interaction, alias="zak")
+        await invoke_cog_command(cog.add_party_member_slash, cog, interaction, alias="zak")
     mock_h.assert_awaited_once_with(interaction=interaction, alias="zak", user=None)
 
     with patch("cogs.party.handle_slash_party_remove", new=AsyncMock()) as mock_h:
-        await cog.remove_party_member_slash.callback(cog, interaction, alias="zak", user=user)
+        await invoke_cog_command(cog.remove_party_member_slash, cog, interaction, alias="zak", user=user)
     mock_h.assert_awaited_once_with(interaction=interaction, alias="zak", user=user)
 
     with patch("cogs.party.handle_slash_party_move", new=AsyncMock()) as mock_h:
-        await cog.move_party_member_slash.callback(cog, interaction, user=member, from_party="src", to_party="dst")
+        await invoke_cog_command(
+            cog.move_party_member_slash,
+            cog,
+            interaction,
+            user=member,
+            from_party="src",
+            to_party="dst",
+        )
     mock_h.assert_awaited_once_with(
         interaction=interaction,
         user=member,
@@ -253,28 +261,28 @@ async def test_slash_and_mention_callbacks_delegate_to_handlers():
     )
 
     with patch("cogs.party.handle_slash_party_edit", new=AsyncMock()) as mock_h:
-        await cog.edit_party_slash.callback(cog, interaction, alias="zak")
+        await invoke_cog_command(cog.edit_party_slash, cog, interaction, alias="zak")
     mock_h.assert_awaited_once_with(interaction=interaction, alias="zak")
 
     with patch("cogs.party.handle_slash_party_channel", new=AsyncMock()) as mock_h:
-        await cog.channel_party_slash.callback(cog, interaction, alias="zak")
+        await invoke_cog_command(cog.channel_party_slash, cog, interaction, alias="zak")
     mock_h.assert_awaited_once_with(interaction=interaction, alias="zak")
 
     with patch("cogs.party.handle_slash_party_promote", new=AsyncMock()) as mock_h:
-        await cog.promote_party_leader_slash.callback(cog, interaction, alias="zak", user=member)
+        await invoke_cog_command(cog.promote_party_leader_slash, cog, interaction, alias="zak", user=member)
     mock_h.assert_awaited_once_with(interaction=interaction, alias="zak", user=member)
 
     with patch("cogs.party.handle_slash_party_demote", new=AsyncMock()) as mock_h:
-        await cog.demote_party_leader_slash.callback(cog, interaction, alias="zak", user=user)
+        await invoke_cog_command(cog.demote_party_leader_slash, cog, interaction, alias="zak", user=user)
     mock_h.assert_awaited_once_with(interaction=interaction, alias="zak", user=user)
 
     with patch("cogs.party.handle_slash_party_delete", new=AsyncMock()) as mock_h:
-        await cog.delete_party_slash.callback(cog, interaction, alias="zak")
+        await invoke_cog_command(cog.delete_party_slash, cog, interaction, alias="zak")
     mock_h.assert_awaited_once_with(interaction=interaction, alias="zak")
 
     context = MagicMock(spec=commands.Context)
     with patch("cogs.party.handle_mention_party", new=AsyncMock()) as mock_m:
-        await cog.party_group.callback(cog, context, args="list")
+        await invoke_cog_command(cog.party_group, cog, context, args="list")
     mock_m.assert_awaited_once_with(bot=bot, context=context, args="list")
 
 

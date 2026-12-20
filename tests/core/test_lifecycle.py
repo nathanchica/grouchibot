@@ -277,9 +277,12 @@ async def test_setup_hook_daily_snapshot_flushes_swept_and_passive_metrics_in_si
             assert captured is True
             mock_snapshot.assert_awaited_once()
             mock_sweep.assert_awaited_once()
+            assert mock_sweep.await_args is not None
+            assert mock_snapshot.await_args is not None
             assert mock_sweep.await_args.kwargs["curr_time"] == mock_snapshot.await_args.kwargs["curr_time"]
 
             mock_flush.assert_awaited_once()
+            assert mock_flush.await_args is not None
             counters = mock_flush.await_args.kwargs["counters"]
             counter_map = {(c.server_id, c.metric_key, c.user_type): c.delta for c in counters}
             assert (

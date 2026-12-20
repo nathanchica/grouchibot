@@ -170,7 +170,8 @@ async def handle_slash_party_create(
         return
 
     async def _on_created(submit_interaction: discord.Interaction, result: CreatePartyResult) -> None:
-        embed_color = await get_embed_color(guild_id=submit_interaction.guild.id)
+        guild_id = submit_interaction.guild.id if submit_interaction.guild is not None else submit_interaction.guild_id
+        embed_color = await get_embed_color(guild_id=guild_id)
         view_ctx = ViewContext.from_interaction(
             interaction=submit_interaction,
             embed_color=embed_color,
@@ -232,7 +233,8 @@ async def handle_slash_party_join(
         return
 
     async def _on_joined(submit_interaction: discord.Interaction, result: JoinPartyResult) -> None:
-        embed_color = await get_embed_color(guild_id=submit_interaction.guild.id)
+        guild_id = submit_interaction.guild.id if submit_interaction.guild is not None else submit_interaction.guild_id
+        embed_color = await get_embed_color(guild_id=guild_id)
         embed = build_party_notice_embed(
             description=format_party_joined_message(result=result, actor_id=submit_interaction.user.id),
             embed_color=embed_color,
@@ -522,7 +524,10 @@ async def handle_slash_party_add(
             return
 
         async def _on_added(submit_interaction: discord.Interaction, outcome: AddPartyMembersOutcome) -> None:
-            embed_color = await get_embed_color(guild_id=submit_interaction.guild.id)
+            guild_id = (
+                submit_interaction.guild.id if submit_interaction.guild is not None else submit_interaction.guild_id
+            )
+            embed_color = await get_embed_color(guild_id=guild_id)
             embed = build_party_notice_embed(
                 description=format_party_members_added_message(outcome=outcome),
                 embed_color=embed_color,

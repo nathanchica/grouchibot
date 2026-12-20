@@ -5,6 +5,7 @@ import pytest
 from discord.ext import commands
 
 from cogs.profile import ProfileCog, setup
+from tests.cogs.helpers import invoke_cog_command
 
 
 def _make_bot() -> MagicMock:
@@ -30,14 +31,18 @@ async def test_setup_registers_profile_cog_and_command_tree():
     assert set_cmd.invoke_without_command is True
     assert set_cmd.case_insensitive is True
     assert {cmd.name for cmd in set_cmd.commands} == {"avatar", "banner", "nick", "bio"}
-    assert set_cmd.get_command("bio").aliases == ["description"]
+    set_bio_cmd = set_cmd.get_command("bio")
+    assert set_bio_cmd is not None
+    assert set_bio_cmd.aliases == ["description"]
 
     reset_cmd = profile_cmd.get_command("reset")
     assert isinstance(reset_cmd, commands.Group)
     assert reset_cmd.invoke_without_command is True
     assert reset_cmd.case_insensitive is True
     assert {cmd.name for cmd in reset_cmd.commands} == {"avatar", "banner", "nick", "bio", "all"}
-    assert reset_cmd.get_command("bio").aliases == ["description"]
+    reset_bio_cmd = reset_cmd.get_command("bio")
+    assert reset_bio_cmd is not None
+    assert reset_bio_cmd.aliases == ["description"]
 
 
 @pytest.mark.parametrize(
@@ -54,7 +59,7 @@ async def test_profile_group_commands_delegate_usage_handlers(method_name: str, 
     context = MagicMock(spec=commands.Context)
 
     with patch(f"cogs.profile.{handler_attr}", new=AsyncMock()) as mock_handler:
-        await getattr(cog, method_name).callback(cog, context)
+        await invoke_cog_command(getattr(cog, method_name), cog, context)
 
     mock_handler.assert_awaited_once_with(bot=bot, context=context)
 
@@ -93,6 +98,6 @@ async def test_profile_subcommands_delegate_to_handlers(
     context = MagicMock(spec=commands.Context)
 
     with patch(f"cogs.profile.{handler_attr}", new=AsyncMock()) as mock_handler:
-        await getattr(cog, method_name).callback(cog, context, **call_kwargs)
+        await invoke_cog_command(getattr(cog, method_name), cog, context, **call_kwargs)
 
     mock_handler.assert_awaited_once_with(bot=bot, context=context, **expected_handler_kwargs)
