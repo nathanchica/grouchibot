@@ -181,12 +181,12 @@ def test_all_domain_models_registered_and_compile_to_postgres_ddl():
         for column in table.columns:
             assert len(column.name.encode("utf-8")) <= 63, f"Column {table.name}.{column.name} exceeds 63 bytes"
         for constraint in table.constraints:
-            if constraint.name is not None:
+            if isinstance(constraint.name, str):
                 assert len(constraint.name.encode("utf-8")) <= 63, (
                     f"Constraint {constraint.name!r} on {table.name} exceeds 63 bytes"
                 )
         for idx in table.indexes:
-            if idx.name is not None:
+            if isinstance(idx.name, str):
                 assert len(idx.name.encode("utf-8")) <= 63, f"Index {idx.name!r} on {table.name} exceeds 63 bytes"
         table_sql = str(CreateTable(table).compile(dialect=dialect))
         assert f"CREATE TABLE {table.name}" in table_sql
@@ -1533,8 +1533,11 @@ def test_all_datetime_columns_use_utc_normalization():
     )
     compiled_insert = insert_stmt.compile(dialect=dialect)
     expires_param = compiled_insert.params["expires_at"]
-    expires_bound = UserTimeout.expires_at.type.bind_processor(dialect)(expires_param)
+    expires_bind_proc = UserTimeout.expires_at.type.bind_processor(dialect)
+    assert expires_bind_proc is not None
+    expires_bound = expires_bind_proc(expires_param)
     assert expires_bound == expected_utc
+    assert expires_bound is not None
     assert expires_bound.tzinfo == UTC
 
     literal_query = (

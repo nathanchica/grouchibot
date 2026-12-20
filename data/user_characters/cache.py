@@ -72,10 +72,10 @@ async def get_cached_user_characters(*, user_id: int) -> list[UserCharacter]:
 
 def peek_cached_user_characters(*, user_id: int) -> list[UserCharacter] | None:
     """Synchronously returns a cloned list of `UserCharacter` from the cache if present and unexpired."""
-    found, cached = _user_characters_cache.peek(_make_cache_key(user_id=user_id))
-    if not found or cached is None:
-        return None
-    return clone_user_characters(characters=cached)
+    peek = _user_characters_cache.peek(_make_cache_key(user_id=user_id))
+    if peek[0] is True:
+        return clone_user_characters(characters=peek[1])
+    return None
 
 
 def invalidate_user_characters_cache(*, user_id: int) -> bool:

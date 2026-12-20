@@ -15,6 +15,8 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from utils.validation import is_strict_int, is_strict_number
+
 logger = logging.getLogger("grouchibot.data")
 
 _engine: AsyncEngine | None = None
@@ -70,7 +72,7 @@ def validate_postgresql_server_version(
         return
 
     major = server_version_info[0]
-    if not isinstance(major, int) or isinstance(major, bool):
+    if not is_strict_int(major):
         return
 
     if major < minimum_major:
@@ -99,8 +101,6 @@ def has_url_query_param(url: URL, *, key: str) -> bool:
 
 def normalize_database_url(url: str) -> URL:
     """Validates a PostgreSQL connection URL and normalizes its driver to `postgresql+psycopg`."""
-    if not isinstance(url, str):
-        raise ValueError("DATABASE_URL must be a string.")
     stripped = url.strip()
     if not stripped:
         raise ValueError("DATABASE_URL cannot be empty.")
@@ -133,19 +133,19 @@ def is_neon_pooled_url(url: URL) -> bool:
 
 
 def _validate_positive_int(value: int, *, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+    if not is_strict_int(value) or value <= 0:
         raise ValueError(f"{name} must be a positive integer.")
     return value
 
 
 def _validate_non_negative_int(value: int, *, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+    if not is_strict_int(value) or value < 0:
         raise ValueError(f"{name} must be a non-negative integer.")
     return value
 
 
 def _validate_positive_number(value: float, *, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+    if not is_strict_number(value) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be a positive finite number.")
     return float(value)
 

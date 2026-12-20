@@ -5,7 +5,6 @@ from sqlalchemy.exc import IntegrityError, NoResultFound
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.errors import RoleOverlapError, is_check_violation, is_unique_violation
-from data.common.types import SnowflakeInput
 from data.server_config import executors
 from data.server_config.cache import (
     delete_cached_server_config,
@@ -24,25 +23,28 @@ from utils.types import UNSET, UnsetType
 
 async def handle_update_server_config(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     curr_time: datetime,
     embed_color: EmbedColor | str | UnsetType = UNSET,
-    admin_role_ids: Iterable[SnowflakeInput] | UnsetType = UNSET,
-    blocked_role_ids: Iterable[SnowflakeInput] | UnsetType = UNSET,
-    party_divider_role_id: SnowflakeInput | UnsetType | None = UNSET,
-    fame_emoji_id: SnowflakeInput | UnsetType | None = UNSET,
-    defame_emoji_id: SnowflakeInput | UnsetType | None = UNSET,
+    admin_role_ids: Iterable[int] | UnsetType = UNSET,
+    blocked_role_ids: Iterable[int] | UnsetType = UNSET,
+    party_divider_role_id: int | UnsetType | None = UNSET,
+    fame_emoji_id: str | int | UnsetType | None = UNSET,
+    defame_emoji_id: str | int | UnsetType | None = UNSET,
 ) -> ServerConfig:
     """Validates config inputs, upserts server config and roles atomically, and writes through to cache."""
-    params = UpdateServerConfigInput(
-        server_id=server_id,
-        curr_time=curr_time,
-        embed_color=embed_color,
-        admin_role_ids=admin_role_ids,
-        blocked_role_ids=blocked_role_ids,
-        party_divider_role_id=party_divider_role_id,
-        fame_emoji_id=fame_emoji_id,
-        defame_emoji_id=defame_emoji_id,
+    # Validate through model_validate so BeforeValidators normalize iterables, strings, and emoji IDs cleanly.
+    params = UpdateServerConfigInput.model_validate(
+        {
+            "server_id": server_id,
+            "curr_time": curr_time,
+            "embed_color": embed_color,
+            "admin_role_ids": admin_role_ids,
+            "blocked_role_ids": blocked_role_ids,
+            "party_divider_role_id": party_divider_role_id,
+            "fame_emoji_id": fame_emoji_id,
+            "defame_emoji_id": defame_emoji_id,
+        }
     )
     if not isinstance(params.admin_role_ids, UnsetType) and not isinstance(params.blocked_role_ids, UnsetType):
         ensure_disjoint_roles(
@@ -97,7 +99,7 @@ async def handle_update_server_config(
     )
 
 
-async def handle_delete_server_config(*, server_id: SnowflakeInput) -> ServerConfig | None:
+async def handle_delete_server_config(*, server_id: int) -> ServerConfig | None:
     """Validates `server_id`, deletes the server configuration, and writes default config through to cache."""
     params = DeleteServerConfigInput(server_id=server_id)
 

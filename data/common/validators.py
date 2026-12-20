@@ -3,10 +3,11 @@ import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
-from typing import Annotated, Final
+from typing import Annotated, Final, LiteralString, cast
 from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
+from pydantic_core import PydanticCustomError
 
 from utils.constants import MAX_BIGINT, MIN_BIGINT
 from utils.emoji import normalize_emoji
@@ -39,6 +40,17 @@ def validate_positive_float(*, value: float, name: str) -> float:
     if not is_strict_number(value) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be a positive finite number")
     return float(value)
+
+
+def build_field_error(
+    *,
+    error_type: StrEnum,
+    message_template: LiteralString,
+    context: dict[str, object] | None = None,
+) -> PydanticCustomError:
+    """Builds a `PydanticCustomError` from a structured error enum and literal message template."""
+    # Pyright expects LiteralString for PydanticCustomError's error_type, while StrEnum.value is typed as str.
+    return PydanticCustomError(cast(LiteralString, error_type.value), message_template, context)
 
 
 class DataInputModel(BaseModel):

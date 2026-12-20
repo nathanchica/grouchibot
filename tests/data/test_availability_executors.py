@@ -2,7 +2,6 @@ from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.availability.constants import AvailabilityOverrideMode
@@ -30,11 +29,7 @@ from data.availability.types import (
     OverrideAvailabilityWindow,
     WeeklyAvailabilityWindow,
 )
-
-
-def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:
-    compiled = statement.compile(dialect=postgresql.dialect())  # type: ignore[attr-defined]
-    return " ".join(str(compiled).split()), dict(compiled.params)
+from tests.data.helpers import compile_pg
 
 
 def _mock_session() -> MagicMock:
@@ -57,7 +52,7 @@ async def test_select_user_availability_profile_compiles_pg_sql_and_options():
     assert result is expected
 
     statement = session.scalar.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "FROM user_availability_profiles WHERE user_availability_profiles.user_id =" in sql
     assert list(params.values()) == [222]
     assert statement._execution_options.get("populate_existing") is True
@@ -131,12 +126,12 @@ async def test_select_users_availability_short_circuits_empty_and_fetches_bounde
     assert entries[2].timezone == "UTC"
     assert entries[2].availability.is_empty is True
 
-    meta_sql, meta_params = _compile_pg(session.execute.await_args_list[0].args[0])
+    meta_sql, meta_params = compile_pg(session.execute.await_args_list[0].args[0])
     assert "LEFT OUTER JOIN user_availability_profiles" in meta_sql
     assert "user_settings.user_id IN" in meta_sql
     assert list(meta_params.values()) == [[444, 222, 333]]
 
-    win_sql, win_params = _compile_pg(session.execute.await_args_list[1].args[0])
+    win_sql, win_params = compile_pg(session.execute.await_args_list[1].args[0])
     assert "FROM user_availability_windows" in win_sql
     assert (
         "ORDER BY user_availability_windows.user_id ASC, "
@@ -146,7 +141,7 @@ async def test_select_users_availability_short_circuits_empty_and_fetches_bounde
     assert list(win_params.values()) == [[222]]
 
     ovr_stmt = session.scalars.await_args.args[0]
-    ovr_sql, ovr_params = _compile_pg(ovr_stmt)
+    ovr_sql, ovr_params = compile_pg(ovr_stmt)
     assert "FROM user_availability_overrides" in ovr_sql
     assert "user_availability_overrides.override_date >=" in ovr_sql
     assert "user_availability_overrides.override_date <=" in ovr_sql
@@ -206,7 +201,7 @@ async def test_select_users_availability_respects_include_paused_flag():
     assert default_entries[1].availability.overrides == ()
     assert default_entries[1].availability.created_at == curr_time
     assert default_entries[1].availability.updated_at == curr_time
-    _, win_params = _compile_pg(session.execute.await_args_list[1].args[0])
+    _, win_params = compile_pg(session.execute.await_args_list[1].args[0])
     assert list(win_params.values()) == [[222]]
 
     # include_paused=True loads child windows and overrides for paused users too
@@ -241,7 +236,7 @@ async def test_select_users_availability_respects_include_paused_flag():
             windows=(),
         ),
     )
-    _, win_all_params = _compile_pg(session.execute.await_args_list[1].args[0])
+    _, win_all_params = compile_pg(session.execute.await_args_list[1].args[0])
     assert list(win_all_params.values()) == [[222, 555]]
 
     # All profiles paused with include_paused=False skips child queries entirely
@@ -274,7 +269,7 @@ async def test_upsert_and_delete_user_availability_profile_row():
     assert result is saved
 
     upsert_stmt = session.execute.await_args.args[0]
-    sql, params = _compile_pg(upsert_stmt)
+    sql, params = compile_pg(upsert_stmt)
     assert "INSERT INTO user_availability_profiles (user_id, is_paused, updated_at, created_at)" in sql
     assert "ON CONFLICT (user_id) DO UPDATE SET updated_at = excluded.updated_at" in sql
     assert "created_at = excluded.created_at" not in sql
@@ -293,7 +288,7 @@ async def test_upsert_and_delete_user_availability_profile_row():
     assert await delete_user_availability_profile_row(session=session, user_id=222) is True
 
     del_stmt = session.execute.await_args.args[0]
-    del_sql, del_params = _compile_pg(del_stmt)
+    del_sql, del_params = compile_pg(del_stmt)
     assert "DELETE FROM user_availability_profiles WHERE user_availability_profiles.user_id =" in del_sql
     assert "RETURNING" not in del_sql
     assert del_stmt._execution_options.get("synchronize_session") is False
@@ -315,7 +310,7 @@ async def test_update_user_availability_profile_row():
     assert result is updated
 
     stmt = session.scalar.await_args.args[0]
-    sql, params = _compile_pg(stmt)
+    sql, params = compile_pg(stmt)
     assert "UPDATE user_availability_profiles SET is_paused=" in sql
     assert "updated_at=" in sql
     assert "WHERE user_availability_profiles.user_id =" in sql
@@ -345,7 +340,7 @@ async def test_delete_and_insert_weekly_window_rows():
     assert deleted_count == 3
 
     del_stmt = session.execute.await_args.args[0]
-    del_sql, del_params = _compile_pg(del_stmt)
+    del_sql, del_params = compile_pg(del_stmt)
     assert "DELETE FROM user_availability_windows WHERE user_availability_windows.user_id =" in del_sql
     assert "RETURNING" not in del_sql
     assert del_stmt._execution_options.get("synchronize_session") is False
@@ -364,7 +359,7 @@ async def test_delete_and_insert_weekly_window_rows():
         ],
     )
     ins_stmt = session.execute.await_args.args[0]
-    ins_sql, ins_params = _compile_pg(ins_stmt)
+    ins_sql, ins_params = compile_pg(ins_stmt)
     assert "INSERT INTO user_availability_windows (user_id, day_of_week, start_minute, end_minute)" in ins_sql
     assert ins_params == {
         "user_id_m0": 222,
@@ -397,7 +392,7 @@ async def test_delete_and_upsert_override_rows():
     assert deleted == 2
 
     del_stmt = session.execute.await_args.args[0]
-    del_sql, del_params = _compile_pg(del_stmt)
+    del_sql, del_params = compile_pg(del_stmt)
     assert "DELETE FROM user_availability_overrides" in del_sql
     assert "user_availability_overrides.override_date IN" in del_sql
     assert "RETURNING" not in del_sql
@@ -435,19 +430,19 @@ async def test_delete_and_upsert_override_rows():
     )
     assert session.execute.await_count == 3
 
-    ovr_sql, _ = _compile_pg(session.execute.await_args_list[0].args[0])
+    ovr_sql, _ = compile_pg(session.execute.await_args_list[0].args[0])
     assert "INSERT INTO user_availability_overrides (user_id, override_date, override_mode)" in ovr_sql
     assert "ON CONFLICT (user_id, override_date) DO UPDATE SET override_mode = excluded.override_mode" in ovr_sql
     assert "RETURNING user_availability_overrides.id, user_availability_overrides.override_date" in ovr_sql
 
-    del_win_sql, del_win_params = _compile_pg(session.execute.await_args_list[1].args[0])
+    del_win_sql, del_win_params = compile_pg(session.execute.await_args_list[1].args[0])
     assert (
         "DELETE FROM user_availability_override_windows "
         "WHERE user_availability_override_windows.override_id IN" in del_win_sql
     )
     assert list(del_win_params.values()) == [[101, 102]]
 
-    ins_win_sql, ins_win_params = _compile_pg(session.execute.await_args_list[2].args[0])
+    ins_win_sql, ins_win_params = compile_pg(session.execute.await_args_list[2].args[0])
     assert "INSERT INTO user_availability_override_windows (override_id, start_minute, end_minute)" in ins_win_sql
     assert ins_win_params == {"override_id_m0": 101, "start_minute_m0": 780, "end_minute_m0": 900}
 
@@ -462,7 +457,7 @@ async def test_expiry_sweep_executors_compile_pg_sql_and_short_circuit_empty():
 
     users = await select_expired_availability_override_user_ids(session=session, cutoff_date=cutoff)
     assert users == [111, 222]
-    sel_sql, sel_params = _compile_pg(session.scalars.await_args.args[0])
+    sel_sql, sel_params = compile_pg(session.scalars.await_args.args[0])
     assert "SELECT DISTINCT user_availability_overrides.user_id FROM user_availability_overrides" in sel_sql
     assert "WHERE user_availability_overrides.override_date <" in sel_sql
     assert "ORDER BY user_availability_overrides.user_id ASC" in sel_sql
@@ -484,7 +479,7 @@ async def test_expiry_sweep_executors_compile_pg_sql_and_short_circuit_empty():
         cutoff_date=cutoff,
     )
     assert deleted_ovr_users == [111, 111, 222]
-    del_ovr_sql, del_ovr_params = _compile_pg(session.scalars.await_args.args[0])
+    del_ovr_sql, del_ovr_params = compile_pg(session.scalars.await_args.args[0])
     assert "DELETE FROM user_availability_overrides" in del_ovr_sql
     assert "user_availability_overrides.user_id IN" in del_ovr_sql
     assert "user_availability_overrides.override_date <" in del_ovr_sql
@@ -496,7 +491,7 @@ async def test_expiry_sweep_executors_compile_pg_sql_and_short_circuit_empty():
     session.execute.return_value = del_prof_result
     deleted_profiles = await delete_empty_availability_profile_rows(session=session, user_ids=[111, 222, 111])
     assert deleted_profiles == 1
-    del_prof_sql, del_prof_params = _compile_pg(session.execute.await_args.args[0])
+    del_prof_sql, del_prof_params = compile_pg(session.execute.await_args.args[0])
     assert "DELETE FROM user_availability_profiles" in del_prof_sql
     assert "NOT (EXISTS (SELECT * FROM user_availability_windows" in del_prof_sql
     assert "NOT (EXISTS (SELECT * FROM user_availability_overrides" in del_prof_sql

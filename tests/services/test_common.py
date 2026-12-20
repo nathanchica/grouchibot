@@ -148,12 +148,12 @@ async def test_check_user_restriction_precedence_preloaded_config_and_errors():
     with pytest.raises(ValueError, match="user must provide an id"):
         await check_user_restriction(guild_id=111, user=True)
 
-    # Non-(int | str) .id attributes (e.g. floats or unconfigured MagicMock) fail closed.
+    # Non-int .id attributes (e.g. strings, floats, or unconfigured MagicMock) fail closed.
     unconfigured_user = MagicMock(spec=discord.User)
     bad_user_guild = MagicMock(spec=discord.Guild)
     bad_user_guild.id = 111
     bad_user_guild.fetch_member = AsyncMock()
-    for bad_user in (SimpleNamespace(id=12.5), unconfigured_user):
+    for bad_user in (SimpleNamespace(id=12.5), SimpleNamespace(id="222"), SimpleNamespace(id="²"), unconfigured_user):
         with pytest.raises(RestrictionVerificationError):
             await check_user_restriction(
                 guild_id=111,
@@ -161,16 +161,6 @@ async def test_check_user_restriction_precedence_preloaded_config_and_errors():
                 config=make_server_config(server_id=111, blocked_role_ids=[777]),
                 guild=bad_user_guild,
             )
-    bad_user_guild.fetch_member.assert_not_awaited()
-
-    # Non-ASCII digit strings also fail closed rather than raising ValueError from int().
-    with pytest.raises(RestrictionVerificationError):
-        await check_user_restriction(
-            guild_id=111,
-            user=SimpleNamespace(id="²"),
-            config=make_server_config(server_id=111, blocked_role_ids=[777]),
-            guild=bad_user_guild,
-        )
     bad_user_guild.fetch_member.assert_not_awaited()
 
     # Unblocked, non-timed-out member returns None

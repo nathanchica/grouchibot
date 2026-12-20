@@ -125,12 +125,12 @@ def peek_cached_classicrank_character(
     normalized_name: str,
 ) -> tuple[bool, ClassicRankCharacterRecord | None]:
     """Synchronously returns `(found, cloned_record_or_none)` from the L1 cache when present and unexpired."""
-    found, cached = _classicrank_character_cache.peek(_make_cache_key(world=world, normalized_name=normalized_name))
-    if not found:
+    hit = _classicrank_character_cache.peek(_make_cache_key(world=world, normalized_name=normalized_name))
+    if not hit[0]:
         return False, None
-    if cached is None:
+    if hit[1] is None:
         return True, None
-    return True, cached.clone()
+    return True, hit[1].clone()
 
 
 def put_cached_classicrank_character(

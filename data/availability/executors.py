@@ -1,8 +1,10 @@
 from collections.abc import Sequence
 from datetime import date, datetime
+from typing import Any, cast
 
-from sqlalchemy import delete, exists, insert, select, update
+from sqlalchemy import ColumnElement, delete, exists, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -84,7 +86,7 @@ async def _select_profile_windows_and_overrides(
             )
         )
 
-    override_filters: list[object] = [UserAvailabilityOverride.user_id.in_(profile_user_ids)]
+    override_filters: list[ColumnElement[bool]] = [UserAvailabilityOverride.user_id.in_(profile_user_ids)]
     if override_start_date is not None:
         override_filters.append(UserAvailabilityOverride.override_date >= override_start_date)
     if override_end_date is not None:
@@ -267,7 +269,7 @@ async def delete_user_availability_profile_row(
         .where(UserAvailabilityProfile.user_id == user_id)
         .execution_options(synchronize_session=False)
     )
-    result = await session.execute(statement)
+    result = cast(CursorResult[Any], await session.execute(statement))
     return int(result.rowcount or 0) > 0
 
 
@@ -290,7 +292,7 @@ async def delete_user_availability_window_rows(
         .where(UserAvailabilityWindow.user_id == user_id)
         .execution_options(synchronize_session=False)
     )
-    result = await session.execute(statement)
+    result = cast(CursorResult[Any], await session.execute(statement))
     return int(result.rowcount or 0)
 
 
@@ -340,7 +342,7 @@ async def delete_user_availability_override_rows(
     Returns:
         Number of deleted override rows.
     """
-    filters: list[object] = [UserAvailabilityOverride.user_id == user_id]
+    filters: list[ColumnElement[bool]] = [UserAvailabilityOverride.user_id == user_id]
     if override_dates is not None:
         ordered_dates = list(dict.fromkeys(override_dates))
         if not ordered_dates:
@@ -348,7 +350,7 @@ async def delete_user_availability_override_rows(
         filters.append(UserAvailabilityOverride.override_date.in_(ordered_dates))
 
     statement = delete(UserAvailabilityOverride).where(*filters).execution_options(synchronize_session=False)
-    result = await session.execute(statement)
+    result = cast(CursorResult[Any], await session.execute(statement))
     return int(result.rowcount or 0)
 
 
@@ -495,5 +497,5 @@ async def delete_empty_availability_profile_rows(
         )
         .execution_options(synchronize_session=False)
     )
-    result = await session.execute(statement)
+    result = cast(CursorResult[Any], await session.execute(statement))
     return int(result.rowcount or 0)

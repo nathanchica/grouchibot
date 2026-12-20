@@ -2,7 +2,6 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.timeout.executors import (
@@ -14,11 +13,7 @@ from data.timeout.executors import (
     upsert_user_timeout_row,
 )
 from data.timeout.models import UserTimeout
-
-
-def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:
-    compiled = statement.compile(dialect=postgresql.dialect())  # type: ignore[attr-defined]
-    return " ".join(str(compiled).split()), dict(compiled.params)
+from tests.data.helpers import compile_pg
 
 
 def _mock_session() -> MagicMock:
@@ -52,7 +47,7 @@ async def test_select_user_timeout_and_select_server_timeouts():
         is timeout
     )
     one_statement = session.scalar.await_args.args[0]
-    one_sql, one_params = _compile_pg(one_statement)
+    one_sql, one_params = compile_pg(one_statement)
     assert "user_timeouts.server_id =" in one_sql
     assert "user_timeouts.user_id =" in one_sql
     assert "user_timeouts.expires_at >" in one_sql
@@ -68,7 +63,7 @@ async def test_select_user_timeout_and_select_server_timeouts():
         curr_time=curr_time,
         include_expired=True,
     )
-    one_all_sql, _ = _compile_pg(session.scalar.await_args.args[0])
+    one_all_sql, _ = compile_pg(session.scalar.await_args.args[0])
     assert "user_timeouts.expires_at >" not in one_all_sql
 
     scalars_result = MagicMock()
@@ -83,7 +78,7 @@ async def test_select_user_timeout_and_select_server_timeouts():
     )
     assert rows == [timeout]
     list_statement = session.scalars.await_args.args[0]
-    list_sql, list_params = _compile_pg(list_statement)
+    list_sql, list_params = compile_pg(list_statement)
     assert "user_timeouts.server_id =" in list_sql
     assert "user_timeouts.expires_at >" in list_sql
     assert "ORDER BY user_timeouts.expires_at ASC, user_timeouts.user_id ASC" in list_sql
@@ -97,7 +92,7 @@ async def test_select_user_timeout_and_select_server_timeouts():
         curr_time=curr_time,
         include_expired=True,
     )
-    list_all_sql, _ = _compile_pg(session.scalars.await_args.args[0])
+    list_all_sql, _ = compile_pg(session.scalars.await_args.args[0])
     assert "user_timeouts.expires_at >" not in list_all_sql
 
 
@@ -118,7 +113,7 @@ async def test_select_all_active_user_timeouts_compiles_pg_sql_and_options():
     rows = await select_all_active_user_timeouts(session=session, curr_time=curr_time)
     assert rows == [timeout]
     statement = session.scalars.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "FROM user_timeouts WHERE user_timeouts.expires_at >" in sql
     assert "ORDER BY user_timeouts.server_id ASC, user_timeouts.expires_at ASC, user_timeouts.user_id ASC" in sql
     assert statement._execution_options.get("populate_existing") is True
@@ -151,7 +146,7 @@ async def test_upsert_user_timeout_row_updates_created_at_and_fields():
     assert result is saved
 
     statement = session.execute.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "INSERT INTO user_timeouts (server_id, user_id, moderator_id, expires_at, created_at)" in sql
     assert "ON CONFLICT (server_id, user_id) DO UPDATE SET" in sql
     assert "moderator_id = excluded.moderator_id" in sql
@@ -183,7 +178,7 @@ async def test_delete_user_timeout_row_and_delete_expired_user_timeout_rows():
         is None
     )
     delete_statement = session.execute.await_args.args[0]
-    del_sql, del_params = _compile_pg(delete_statement)
+    del_sql, del_params = compile_pg(delete_statement)
     assert "DELETE FROM user_timeouts WHERE user_timeouts.server_id =" in del_sql
     assert "user_timeouts.user_id =" in del_sql
     assert "user_timeouts.expires_at >" in del_sql
@@ -215,7 +210,7 @@ async def test_delete_user_timeout_row_and_delete_expired_user_timeout_rows():
         curr_time,
         expires_at,
     )
-    del_all_sql, _ = _compile_pg(session.execute.await_args.args[0])
+    del_all_sql, _ = compile_pg(session.execute.await_args.args[0])
     assert "user_timeouts.expires_at >" not in del_all_sql
 
     prune_res = MagicMock()
@@ -223,7 +218,7 @@ async def test_delete_user_timeout_row_and_delete_expired_user_timeout_rows():
     session.execute.return_value = prune_res
     assert await delete_expired_user_timeout_rows(session=session, curr_time=curr_time) == 4
     prune_statement = session.execute.await_args.args[0]
-    prune_sql, prune_params = _compile_pg(prune_statement)
+    prune_sql, prune_params = compile_pg(prune_statement)
     assert "DELETE FROM user_timeouts WHERE user_timeouts.expires_at <=" in prune_sql
     assert prune_statement._execution_options.get("synchronize_session") is False
     assert list(prune_params.values()) == [curr_time]

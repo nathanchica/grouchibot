@@ -55,10 +55,8 @@ async def get_cached_user_availability(*, user_id: int) -> UserAvailabilitySnaps
 
 def peek_cached_user_availability(*, user_id: int) -> UserAvailabilitySnapshot | None:
     """Synchronously returns a cached `UserAvailabilitySnapshot` if present and unexpired."""
-    found, cached = _user_availability_cache.peek(_make_cache_key(user_id=user_id))
-    if not found or cached is None:
-        return None
-    return cached
+    hit = _user_availability_cache.peek(_make_cache_key(user_id=user_id))
+    return hit[1] if hit[0] else None
 
 
 def invalidate_user_availability_cache(*, user_id: int) -> bool:

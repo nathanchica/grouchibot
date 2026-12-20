@@ -1,7 +1,6 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.retry import run_read
-from data.common.types import SnowflakeInput
 from data.daily_levelup import executors
 from data.daily_levelup.models import ServerDailyLevelupConfig
 from data.daily_levelup.validators import GetDailyLevelupConfigInput
@@ -9,7 +8,7 @@ from data.daily_levelup.validators import GetDailyLevelupConfigInput
 
 async def handle_get_daily_levelup_config(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
 ) -> ServerDailyLevelupConfig | None:
     """Validates `server_id` and returns the server's daily level-up configuration from PostgreSQL."""
     params = GetDailyLevelupConfigInput(server_id=server_id)

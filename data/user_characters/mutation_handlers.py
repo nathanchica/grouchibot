@@ -10,7 +10,6 @@ from data.common.errors import (
     is_unique_violation,
 )
 from data.common.retry import run_transaction
-from data.common.types import SnowflakeInput
 from data.user_characters import executors
 from data.user_characters.cache import invalidate_user_characters_cache
 from data.user_characters.constants import USER_MAX_CHARACTERS
@@ -20,7 +19,7 @@ from data.user_characters.validators import CreateUserCharacterInput, DeleteUser
 
 async def handle_create_user_character(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     name: str,
     curr_time: datetime,
 ) -> UserCharacter:
@@ -85,7 +84,7 @@ async def handle_create_user_character(
 
 async def handle_delete_user_character(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     name: str,
 ) -> UserCharacter | None:
     """Validates inputs, deletes a user's character by normalized name, and invalidates cache."""

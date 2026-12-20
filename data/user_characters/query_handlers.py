@@ -3,7 +3,6 @@ from collections.abc import Sequence
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.retry import run_read
-from data.common.types import SnowflakeInput
 from data.user_characters import executors
 from data.user_characters.cache import get_cached_user_characters
 from data.user_characters.models import UserCharacter
@@ -16,7 +15,7 @@ from data.user_characters.validators import (
 
 async def handle_get_user_characters(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     use_cache: bool = True,
 ) -> list[UserCharacter]:
     """Validates inputs and returns the user's characters from cache or PostgreSQL."""
@@ -46,10 +45,11 @@ async def handle_get_user_character_by_name(*, name: str) -> UserCharacter | Non
 
 async def handle_get_first_user_characters(
     *,
-    user_ids: Sequence[SnowflakeInput],
+    user_ids: Sequence[int],
 ) -> dict[int, UserCharacter]:
     """Validates inputs and returns each user's oldest registered character from PostgreSQL."""
-    params = GetFirstUserCharactersInput(user_ids=user_ids)  # type: ignore[arg-type]
+    # Validate through model_validate so BeforeValidators reject strings cleanly.
+    params = GetFirstUserCharactersInput.model_validate({"user_ids": user_ids})
     if not params.user_ids:
         return {}
 

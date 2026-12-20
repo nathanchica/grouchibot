@@ -1,11 +1,10 @@
-from data.common.types import SnowflakeInput
 from data.server_config.models import ServerConfig
 from data.server_config.query_handlers import handle_get_server_config
 
 
 async def get_server_config(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     use_cache: bool = True,
 ) -> ServerConfig:
     """Returns the configuration for a server, falling back to default settings if unset.

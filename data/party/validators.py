@@ -2,10 +2,9 @@ import re
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Self
 
 from pydantic import BeforeValidator, Field, TypeAdapter, model_validator
-from pydantic_core import PydanticCustomError
 
 from data.common.validators import (
     BigInt,
@@ -15,6 +14,7 @@ from data.common.validators import (
     SnowflakeId,
     UniqueSnowflakes,
     UtcDatetime,
+    build_field_error,
     ensure_utc_datetime,
     normalize_single_line,
     str_enum_validator,
@@ -45,6 +45,7 @@ from data.party.types import (
 )
 from utils.duration import InvalidDurationError, parse_duration
 from utils.types import UNSET, UnsetType
+from utils.validation import is_datetime
 
 _PARTY_ALIAS_RE = re.compile(PARTY_ALIAS_PATTERN)
 
@@ -67,16 +68,16 @@ def _coerce_party_name(value: object) -> str:
         raise ValueError("name must be a string")
     normalized = normalize_single_line(text=value)
     if normalized is None:
-        raise PydanticCustomError(
-            PartyFieldErrorType.NAME_MISSING,
-            "name must be between 1 and {max_length} characters",
-            {"max_length": PARTY_NAME_MAX_LENGTH},
+        raise build_field_error(
+            error_type=PartyFieldErrorType.NAME_MISSING,
+            message_template="name must be between 1 and {max_length} characters",
+            context={"max_length": PARTY_NAME_MAX_LENGTH},
         )
     if len(normalized) > PARTY_NAME_MAX_LENGTH:
-        raise PydanticCustomError(
-            PartyFieldErrorType.NAME_TOO_LONG,
-            "name must be at most {max_length} characters",
-            {"max_length": PARTY_NAME_MAX_LENGTH},
+        raise build_field_error(
+            error_type=PartyFieldErrorType.NAME_TOO_LONG,
+            message_template="name must be at most {max_length} characters",
+            context={"max_length": PARTY_NAME_MAX_LENGTH},
         )
     return normalized
 
@@ -86,22 +87,26 @@ def _coerce_party_alias_value(value: object, *, allow_reserved: bool) -> str:
         raise ValueError("alias must be a string")
     normalized = value.strip().lower()
     if not normalized:
-        raise PydanticCustomError(
-            PartyFieldErrorType.ALIAS_MISSING,
-            "alias must be 1 to {max_length} characters using only letters, numbers, hyphens, and underscores",
-            {"max_length": PARTY_ALIAS_MAX_LENGTH},
+        raise build_field_error(
+            error_type=PartyFieldErrorType.ALIAS_MISSING,
+            message_template=(
+                "alias must be 1 to {max_length} characters using only letters, numbers, hyphens, and underscores"
+            ),
+            context={"max_length": PARTY_ALIAS_MAX_LENGTH},
         )
     if not _PARTY_ALIAS_RE.fullmatch(normalized):
-        raise PydanticCustomError(
-            PartyFieldErrorType.ALIAS_INVALID_FORMAT,
-            "alias must be 1 to {max_length} characters using only letters, numbers, hyphens, and underscores",
-            {"alias": normalized, "max_length": PARTY_ALIAS_MAX_LENGTH},
+        raise build_field_error(
+            error_type=PartyFieldErrorType.ALIAS_INVALID_FORMAT,
+            message_template=(
+                "alias must be 1 to {max_length} characters using only letters, numbers, hyphens, and underscores"
+            ),
+            context={"alias": normalized, "max_length": PARTY_ALIAS_MAX_LENGTH},
         )
     if not allow_reserved and normalized in PARTY_RESERVED_ALIASES:
-        raise PydanticCustomError(
-            PartyFieldErrorType.ALIAS_RESERVED,
-            "alias '{alias}' is reserved and cannot be used",
-            {"alias": normalized},
+        raise build_field_error(
+            error_type=PartyFieldErrorType.ALIAS_RESERVED,
+            message_template="alias '{alias}' is reserved and cannot be used",
+            context={"alias": normalized},
         )
     return normalized
 
@@ -151,10 +156,10 @@ def _coerce_optional_party_text(
     if normalized is None:
         return None
     if len(normalized) > max_length:
-        raise PydanticCustomError(
-            too_long_error_type,
-            "{field_name} must be at most {max_length} characters",
-            {"field_name": field_name, "max_length": max_length},
+        raise build_field_error(
+            error_type=too_long_error_type,
+            message_template="{field_name} must be at most {max_length} characters",
+            context={"field_name": field_name, "max_length": max_length},
         )
     return normalized
 
@@ -193,10 +198,10 @@ def coerce_party_temp_duration(value: object) -> timedelta:
             max_seconds=MAX_TEMP_PARTY_SECONDS,
         )
     except InvalidDurationError as err:
-        raise PydanticCustomError(
-            PartyFieldErrorType.DURATION_INVALID,
-            "invalid temporary party duration",
-            {
+        raise build_field_error(
+            error_type=PartyFieldErrorType.DURATION_INVALID,
+            message_template="invalid temporary party duration",
+            context={
                 "code": err.code.value,
                 "raw_value": err.context.raw_value,
                 "min_seconds": err.context.min_seconds,
@@ -252,7 +257,7 @@ class NormalizedPartyMemberInput(DataInputModel):
     expires_at: UtcDatetime | None = None
 
     @model_validator(mode="after")
-    def _validate_expiration(self) -> "NormalizedPartyMemberInput":
+    def _validate_expiration(self) -> Self:
         if self.membership_type == PartyMembershipType.PERMANENT:
             if self.expires_at is not None:
                 raise ValueError("Permanent party members cannot have expires_at")
@@ -290,7 +295,7 @@ def _coerce_membership_update(value: object) -> PartyMembershipUpdate:
     if isinstance(value, PermanentMembership):
         return value
     if isinstance(value, TemporaryMembership):
-        if not isinstance(value.expires_at, datetime):
+        if not is_datetime(value.expires_at):
             raise ValueError("expires_at must be a datetime")
         expires_at = ensure_utc_datetime(value.expires_at)
         return TemporaryMembership(expires_at=expires_at)
@@ -302,7 +307,7 @@ PartyMembershipUpdateField = Annotated[PartyMembershipUpdate, BeforeValidator(_c
 
 class _PartyLookupMixin(DataInputModel):
     @model_validator(mode="after")
-    def _validate_party_selector(self) -> "_PartyLookupMixin":
+    def _validate_party_selector(self) -> Self:
         party_id = getattr(self, "party_id", None)
         alias = getattr(self, "alias", None)
         server_id = getattr(self, "server_id", None)
@@ -441,7 +446,7 @@ class CreatePartyMembersInput(DataInputModel):
     curr_time: UtcDatetime
 
     @model_validator(mode="after")
-    def _validate_future_expirations(self) -> "CreatePartyMembersInput":
+    def _validate_future_expirations(self) -> Self:
         for item in self.members:
             if item.expires_at is not None and item.expires_at <= self.curr_time:
                 raise ValueError("expires_at must be in the future")
@@ -459,7 +464,7 @@ class UpdatePartyMemberInput(DataInputModel):
     bio: UnsetOrPartyBio = UNSET
 
     @model_validator(mode="after")
-    def _validate_future_expiration(self) -> "UpdatePartyMemberInput":
+    def _validate_future_expiration(self) -> Self:
         if isinstance(self.membership, TemporaryMembership) and self.membership.expires_at <= self.curr_time:
             raise ValueError("expires_at must be in the future")
         return self
@@ -514,7 +519,7 @@ class MovePartyMemberInput(DataInputModel):
     curr_time: UtcDatetime
 
     @model_validator(mode="after")
-    def _validate_distinct_parties(self) -> "MovePartyMemberInput":
+    def _validate_distinct_parties(self) -> Self:
         if self.from_party_id == self.to_party_id:
             raise ValueError("from_party_id and to_party_id must be different")
         return self

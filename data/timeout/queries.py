@@ -1,14 +1,13 @@
 from datetime import datetime
 
-from data.common.types import SnowflakeInput
 from data.timeout.models import UserTimeout
 from data.timeout.query_handlers import handle_get_user_timeout, handle_get_user_timeouts
 
 
 async def get_user_timeout(
     *,
-    server_id: SnowflakeInput,
-    user_id: SnowflakeInput,
+    server_id: int,
+    user_id: int,
     curr_time: datetime,
     include_expired: bool = False,
     use_cache: bool = True,
@@ -37,7 +36,7 @@ async def get_user_timeout(
 
 async def get_user_timeouts(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     curr_time: datetime,
     include_expired: bool = False,
     use_cache: bool = True,

@@ -67,10 +67,10 @@ async def get_cached_user_settings(*, user_id: int) -> UserSettings:
 
 def peek_cached_user_settings(*, user_id: int) -> UserSettings | None:
     """Synchronously returns a cloned `UserSettings` from the cache if present and unexpired."""
-    found, cached = _user_settings_cache.peek(_make_cache_key(user_id=user_id))
-    if not found or cached is None:
-        return None
-    return clone_user_settings(settings=cached)
+    peek = _user_settings_cache.peek(_make_cache_key(user_id=user_id))
+    if peek[0] is True:
+        return clone_user_settings(settings=peek[1])
+    return None
 
 
 def invalidate_user_settings_cache(*, user_id: int) -> bool:

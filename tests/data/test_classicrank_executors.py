@@ -2,7 +2,6 @@ from datetime import UTC, date, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.classicrank import executors as cr_executors
@@ -28,11 +27,7 @@ from data.classicrank.models import (
 )
 from data.classicrank.types import ClassicRankCharacter
 from data.classicrank.validators import ValidatedClassicRankCharacterUpsert
-
-
-def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:
-    compiled = statement.compile(dialect=postgresql.dialect())  # type: ignore[attr-defined]
-    return " ".join(str(compiled).split()), dict(compiled.params)
+from tests.data.helpers import compile_pg
 
 
 def _mock_session() -> MagicMock:
@@ -85,7 +80,7 @@ async def test_select_classicrank_character_compiles_pg_sql():
     assert result is expected
 
     statement = session.scalar.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "FROM classicrank_characters WHERE classicrank_characters.world =" in sql
     assert "AND classicrank_characters.normalized_name =" in sql
     assert params == {"world_1": "windia", "normalized_name_1": "asianeu"}
@@ -103,7 +98,7 @@ async def test_select_classicrank_characters_handles_empty_and_deduplicates():
 
     await select_classicrank_characters(session=session, world="windia", normalized_names=["beta", "alpha", "beta"])
     statement = session.scalars.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "WHERE classicrank_characters.world =" in sql
     assert "classicrank_characters.normalized_name IN" in sql
     assert "ORDER BY classicrank_characters.normalized_name ASC" in sql
@@ -138,7 +133,7 @@ async def test_upsert_classicrank_character_row_compiles_pg_upsert_preserving_cr
     assert result is saved
 
     statement = session.execute.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "INSERT INTO classicrank_characters (" in sql
     assert "ON CONFLICT (world, normalized_name) DO UPDATE SET" in sql
     assert "fetched_at = excluded.fetched_at" in sql
@@ -217,13 +212,13 @@ async def test_upsert_classicrank_character_rows_sorts_and_chunks(monkeypatch):
     assert session.scalars.await_count == 2
 
     stmt_0 = session.scalars.await_args_list[0].args[0]
-    sql_0, params_0 = _compile_pg(stmt_0)
+    sql_0, params_0 = compile_pg(stmt_0)
     assert "ON CONFLICT (world, normalized_name) DO UPDATE SET" in sql_0
     assert params_0["normalized_name_m0"] == "alpha"
     assert params_0["normalized_name_m1"] == "beta"
 
     stmt_1 = session.scalars.await_args_list[1].args[0]
-    _, params_1 = _compile_pg(stmt_1)
+    _, params_1 = compile_pg(stmt_1)
     assert params_1["normalized_name_m0"] == "charlie"
 
 
@@ -237,7 +232,7 @@ async def test_delete_classicrank_character_row_compiles_pg_delete_returning():
 
     assert await delete_classicrank_character_row(session=session, world="windia", normalized_name="missing") is None
     miss_stmt = session.execute.await_args.args[0]
-    sql, params = _compile_pg(miss_stmt)
+    sql, params = compile_pg(miss_stmt)
     assert "DELETE FROM classicrank_characters WHERE classicrank_characters.world =" in sql
     assert "AND classicrank_characters.normalized_name =" in sql
     assert "RETURNING classicrank_characters.world, classicrank_characters.normalized_name" in sql
@@ -299,7 +294,7 @@ async def test_delete_classicrank_character_rows_deduplicates_and_compiles_pg_de
     assert deleted_count == 2
 
     stmt = session.scalars.await_args.args[0]
-    sql, params = _compile_pg(stmt)
+    sql, params = compile_pg(stmt)
     assert "DELETE FROM classicrank_characters WHERE classicrank_characters.world =" in sql
     assert "classicrank_characters.normalized_name IN" in sql
     assert "RETURNING classicrank_characters.normalized_name" in sql
@@ -343,7 +338,7 @@ async def test_select_classicrank_daily_history_for_day_compiles_pg_sql():
     assert result == {"asianeu": row}
 
     stmt = session.scalars.await_args.args[0]
-    sql, params = _compile_pg(stmt)
+    sql, params = compile_pg(stmt)
     assert "FROM classicrank_character_daily_history" in sql
     assert "classicrank_character_daily_history.world =" in sql
     assert "classicrank_character_daily_history.normalized_name IN" in sql
@@ -390,7 +385,7 @@ async def test_select_latest_prior_classicrank_history_compiles_distinct_on():
     assert result == {"asianeu": prior}
 
     stmt = session.scalars.await_args.args[0]
-    sql, params = _compile_pg(stmt)
+    sql, params = compile_pg(stmt)
     assert "SELECT DISTINCT ON (classicrank_character_daily_history.normalized_name)" in sql
     assert "classicrank_character_daily_history.utc_day <" in sql
     assert (
@@ -413,7 +408,7 @@ async def test_select_daily_levelup_post_server_ids_compiles_pg_sql():
     assert result == {111, 222}
 
     stmt = session.scalars.await_args.args[0]
-    sql, params = _compile_pg(stmt)
+    sql, params = compile_pg(stmt)
     assert "SELECT daily_levelup_posts.server_id FROM daily_levelup_posts WHERE daily_levelup_posts.utc_day =" in sql
     assert params == {"utc_day_1": date(2026, 12, 15)}
 
@@ -500,7 +495,7 @@ async def test_write_classicrank_daily_history_rows_sorts_chunks_and_compiles_on
     assert session.scalars.await_count == 2
 
     first_stmt = session.scalars.await_args_list[0].args[0]
-    sql1, params1 = _compile_pg(first_stmt)
+    sql1, params1 = compile_pg(first_stmt)
     assert "INSERT INTO classicrank_character_daily_history" in sql1
     assert expected_conflict_clause in sql1
     assert "RETURNING classicrank_character_daily_history.world" in sql1
@@ -526,7 +521,7 @@ async def test_insert_classicrank_daily_history_row_compiles_on_conflict_do_noth
     )
 
     stmt = session.scalar.await_args.args[0]
-    sql, params = _compile_pg(stmt)
+    sql, params = compile_pg(stmt)
     assert "INSERT INTO classicrank_character_daily_history" in sql
     assert "ON CONFLICT (world, normalized_name, utc_day) DO NOTHING" in sql
     assert "RETURNING classicrank_character_daily_history.world" in sql
@@ -553,7 +548,7 @@ async def test_insert_daily_levelup_post_row_compiles_on_conflict_do_nothing():
     assert result is record
 
     stmt = session.scalar.await_args.args[0]
-    sql, params = _compile_pg(stmt)
+    sql, params = compile_pg(stmt)
     assert "INSERT INTO daily_levelup_posts" in sql
     assert "ON CONFLICT (server_id, utc_day) DO NOTHING" in sql
     assert "RETURNING daily_levelup_posts.server_id" in sql

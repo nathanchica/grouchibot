@@ -3,7 +3,7 @@ import importlib
 import inspect
 from datetime import UTC, date, datetime, timedelta
 from typing import get_type_hints
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -593,9 +593,9 @@ def test_executor_functions_follow_async_keyword_only_typed_contract(module_path
 
 
 def test_scaffold_constants_and_common_types():
-    assert isinstance(UNSET, UnsetType)
+    assert type(UNSET) is UnsetType
     assert SnowflakeInput == (int | str)
-    assert UUIDInput == (type(uuid4()) | str)
+    assert UUIDInput == (UUID | str)
 
     assert DEFAULT_FAME_BOARD_PAGE_SIZE == 10
     assert DEFAULT_DAILY_LEVELUP_MESSAGE == "Gz to our guildies who've leveled up"

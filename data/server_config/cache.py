@@ -71,10 +71,10 @@ async def load_server_config_cache() -> int:
 
 def peek_cached_server_config(*, server_id: int) -> ServerConfig | None:
     """Synchronously returns a cloned `ServerConfig` from memory (or `None` if uncached/dirty)."""
-    found, cached = _server_config_cache.peek(server_id)
-    if not found or cached is None:
-        return None
-    return clone_server_config(config=cached)
+    peek = _server_config_cache.peek(server_id)
+    if peek[0] is True:
+        return clone_server_config(config=peek[1])
+    return None
 
 
 async def get_cached_server_config(*, server_id: int) -> ServerConfig:
@@ -144,7 +144,7 @@ async def run_server_config_mutation[R](
     *,
     server_id: int,
     operation: Callable[[AsyncSession], Awaitable[R]],
-    on_commit: Callable[[R, ClientCacheScope], None],
+    on_commit: Callable[[R, ClientCacheScope], object],
     idempotent: bool = False,
 ) -> R:
     """Serializes a `server_id` config transaction and writes through or invalidates on commit ambiguity."""

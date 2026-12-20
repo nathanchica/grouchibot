@@ -3,12 +3,14 @@ import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from psycopg import errors as psycopg_errors
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 import data.client as data_client
 from data.client import (
@@ -118,7 +120,6 @@ def test_normalize_database_url_supports_unix_socket_query_host():
 @pytest.mark.parametrize(
     "bad_url",
     [
-        123,
         "",
         "   ",
         "not a url :::",
@@ -131,9 +132,9 @@ def test_normalize_database_url_supports_unix_socket_query_host():
         "postgresql:///grouchibot?host=   ",
     ],
 )
-def test_normalize_database_url_rejects_invalid_and_non_postgres_urls(bad_url: object):
+def test_normalize_database_url_rejects_invalid_and_non_postgres_urls(bad_url: str):
     with pytest.raises(ValueError):
-        normalize_database_url(bad_url)  # type: ignore[arg-type]
+        normalize_database_url(bad_url)
 
 
 def test_has_url_query_param():
@@ -202,9 +203,9 @@ def test_init_client_raises_when_unconfigured(monkeypatch: pytest.MonkeyPatch, b
         {"connect_timeout": True},
     ],
 )
-def test_init_client_validates_pool_and_timeout_options(kwargs: dict[str, object]):
+def test_init_client_validates_pool_and_timeout_options(kwargs: dict[str, Any]):
     with pytest.raises(ValueError):
-        init_client("postgresql://user:pass@localhost:5432/grouchibot", **kwargs)  # type: ignore[arg-type]
+        init_client("postgresql://user:pass@localhost:5432/grouchibot", **kwargs)
 
 
 def test_init_client_neon_pooler_sets_prepare_threshold_caches_singleton_and_masks_password(
@@ -407,13 +408,13 @@ async def test_ping_database_success_failure_and_no_bool_evaluation():
             yield self.conn
 
     fake_engine = FakeEngine()
-    assert await ping_database(fake_engine) is True  # type: ignore[arg-type]
+    assert await ping_database(cast(AsyncEngine, fake_engine)) is True
     fake_engine.conn.execute.assert_awaited_once()
     executed_stmt = fake_engine.conn.execute.call_args.args[0]
     assert str(executed_stmt) == "SELECT 1"
 
     singleton_engine = FakeEngine()
-    data_client._engine = singleton_engine  # type: ignore[assignment]
+    data_client._engine = cast(AsyncEngine, singleton_engine)
     data_client._session_factory = MagicMock()
     assert await ping_database() is True
     singleton_engine.conn.execute.assert_awaited_once()
@@ -427,7 +428,7 @@ async def test_ping_database_success_failure_and_no_bool_evaluation():
             yield failing_conn
 
     with pytest.raises(RuntimeError, match="connection refused"):
-        await ping_database(FailingEngine())  # type: ignore[arg-type]
+        await ping_database(cast(AsyncEngine, FailingEngine()))
 
 
 async def test_ping_database_retries_transient_errors_and_skips_non_retryable(
@@ -447,7 +448,7 @@ async def test_ping_database_retries_transient_errors_and_skips_non_retryable(
         async def connect(self):
             self.connect_calls += 1
             if self.connect_calls == 1:
-                raise OperationalError("connect", {}, SimpleNamespace(sqlstate="57P03"))  # type: ignore[arg-type]
+                raise OperationalError("connect", {}, cast(BaseException, SimpleNamespace(sqlstate="57P03")))
             yield self
 
         async def execute(self, _stmt):
@@ -457,7 +458,7 @@ async def test_ping_database_retries_transient_errors_and_skips_non_retryable(
 
     flaky = FlakyEngine()
     with caplog.at_level(logging.WARNING, logger="grouchibot.data.retry"):
-        assert await ping_database(flaky) is True  # type: ignore[arg-type]
+        assert await ping_database(cast(AsyncEngine, flaky)) is True
     assert flaky.connect_calls == 3
     assert flaky.execute_calls == 2
     retry_logs = [r.getMessage() for r in caplog.records if r.name == "grouchibot.data.retry"]
@@ -472,17 +473,17 @@ async def test_ping_database_retries_transient_errors_and_skips_non_retryable(
         @asynccontextmanager
         async def connect(self):
             self.attempts += 1
-            raise OperationalError("connect", {}, SimpleNamespace(sqlstate="57P03"))  # type: ignore[arg-type]
+            raise OperationalError("connect", {}, cast(BaseException, SimpleNamespace(sqlstate="57P03")))
             yield  # pragma: no cover
 
     always_transient = AlwaysTransientEngine()
     with pytest.raises(OperationalError):
-        await ping_database(always_transient)  # type: ignore[arg-type]
+        await ping_database(cast(AsyncEngine, always_transient))
     assert always_transient.attempts == data_retry.DEFAULT_PING_RETRY_MAX_ATTEMPTS == 5
 
     # Does not retry non-retryable auth/timeout failures or uninitialized client
     for non_retryable in (
-        OperationalError("connect", {}, SimpleNamespace(sqlstate="28P01")),  # type: ignore[arg-type]
+        OperationalError("connect", {}, cast(BaseException, SimpleNamespace(sqlstate="28P01"))),
         OperationalError("connect", {}, psycopg_errors.ConnectionTimeout("connect timeout")),
     ):
 
@@ -499,7 +500,7 @@ async def test_ping_database_retries_transient_errors_and_skips_non_retryable(
 
         failing = NonRetryableEngine(non_retryable)
         with pytest.raises(OperationalError):
-            await ping_database(failing)  # type: ignore[arg-type]
+            await ping_database(cast(AsyncEngine, failing))
         assert failing.attempts == 1
 
     with pytest.raises(DatabaseNotInitializedError):
@@ -593,7 +594,10 @@ def test_validate_postgresql_server_version():
 async def test_ping_database_enforces_minimum_postgresql_version():
     class VersionedConn:
         def __init__(self, *, server_version_info: tuple[int, ...] | None) -> None:
-            self.dialect = SimpleNamespace(name="postgresql", server_version_info=server_version_info)
+            self.dialect: SimpleNamespace | None = SimpleNamespace(
+                name="postgresql",
+                server_version_info=server_version_info,
+            )
             self.execute = AsyncMock()
 
     class VersionedEngine:
@@ -606,7 +610,7 @@ async def test_ping_database_enforces_minimum_postgresql_version():
             self.connect_calls = 0
             self.conn = VersionedConn(server_version_info=conn_version)
             if conn_version is None and engine_version is not None:
-                self.conn.dialect = None  # type: ignore[assignment]
+                self.conn.dialect = None
             self.dialect = SimpleNamespace(name="postgresql", server_version_info=engine_version)
 
         @asynccontextmanager
@@ -615,16 +619,16 @@ async def test_ping_database_enforces_minimum_postgresql_version():
             yield self.conn
 
     ok_engine = VersionedEngine(conn_version=(18, 1))
-    assert await ping_database(ok_engine) is True  # type: ignore[arg-type]
+    assert await ping_database(cast(AsyncEngine, ok_engine)) is True
     assert ok_engine.connect_calls == 1
 
     # Unsupported version fails fast without retrying.
     old_conn_engine = VersionedEngine(conn_version=(14, 12))
     with pytest.raises(UnsupportedPostgreSQLVersionError, match="PostgreSQL 15 or newer is required"):
-        await ping_database(old_conn_engine)  # type: ignore[arg-type]
+        await ping_database(cast(AsyncEngine, old_conn_engine))
     assert old_conn_engine.connect_calls == 1
 
     old_engine_fallback = VersionedEngine(conn_version=None, engine_version=(14, 9))
     with pytest.raises(UnsupportedPostgreSQLVersionError, match=re.escape("connected server reports 14.9")):
-        await ping_database(old_engine_fallback)  # type: ignore[arg-type]
+        await ping_database(cast(AsyncEngine, old_engine_fallback))
     assert old_engine_fallback.connect_calls == 1

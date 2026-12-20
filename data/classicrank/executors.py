@@ -1,11 +1,12 @@
 from collections.abc import Sequence
 from datetime import date, datetime
-from typing import Final
+from typing import Final, cast
 
-from sqlalchemy import Select, delete, select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import Insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.selectable import TypedReturnsRows
 
 from data.classicrank.constants import CLASSICRANK_UPSERT_BATCH_SIZE
 from data.classicrank.models import (
@@ -78,13 +79,17 @@ def _build_conflict_update_set(*, insert_stmt: Insert) -> dict[str, object]:
 def _build_upsert_statement(
     *,
     values: dict[str, object] | list[dict[str, object]],
-) -> Select[tuple[ClassicRankCharacterRecord]]:
+) -> TypedReturnsRows[ClassicRankCharacterRecord]:
     insert_statement = pg_insert(ClassicRankCharacterRecord).values(values)
     upsert_statement = insert_statement.on_conflict_do_update(
         index_elements=[ClassicRankCharacterRecord.world, ClassicRankCharacterRecord.normalized_name],
         set_=_build_conflict_update_set(insert_stmt=insert_statement),
     ).returning(ClassicRankCharacterRecord)
-    return select(ClassicRankCharacterRecord).from_statement(upsert_statement).execution_options(populate_existing=True)
+    # Select.from_statement is typed as ExecutableReturnsRows in SQLAlchemy stubs, so cast to preserve row typing.
+    return cast(
+        TypedReturnsRows[ClassicRankCharacterRecord],
+        select(ClassicRankCharacterRecord).from_statement(upsert_statement).execution_options(populate_existing=True),
+    )
 
 
 async def select_classicrank_character(
@@ -291,7 +296,7 @@ def _build_daily_history_write_statement(
     *,
     values: dict[str, object] | list[dict[str, object]],
     update_on_conflict: bool,
-) -> Select[tuple[ClassicRankDailyHistoryRecord]]:
+) -> TypedReturnsRows[ClassicRankDailyHistoryRecord]:
     # Target the composite primary key so each character can have at most one row per UTC day and world.
     insert_statement = pg_insert(ClassicRankDailyHistoryRecord).values(values)
     conflict_columns = [
@@ -313,10 +318,12 @@ def _build_daily_history_write_statement(
     else:
         write_statement = insert_statement.on_conflict_do_nothing(index_elements=conflict_columns)
 
-    return (
+    # Select.from_statement is typed as ExecutableReturnsRows in SQLAlchemy stubs, so cast to preserve row typing.
+    return cast(
+        TypedReturnsRows[ClassicRankDailyHistoryRecord],
         select(ClassicRankDailyHistoryRecord)
         .from_statement(write_statement.returning(ClassicRankDailyHistoryRecord))
-        .execution_options(populate_existing=True)
+        .execution_options(populate_existing=True),
     )
 
 

@@ -233,7 +233,7 @@ async def get_user_fame_summary(
 
 async def load_server_fame_board_page(
     *,
-    server_id: int | str,
+    server_id: int,
     page: int = 0,
     page_size: int = DEFAULT_FAME_BOARD_PAGE_SIZE,
     curr_time: datetime | None = None,

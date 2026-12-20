@@ -2,7 +2,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from data.common.types import SnowflakeInput
 from data.party.constants import PartyAccess, PartyCategory, PartyKind, PartyMembershipType
 from data.party.models import Party, PartyMember
 
@@ -28,8 +27,8 @@ PartyMembershipUpdate = PermanentMembership | TemporaryMembership
 class CreatePartyMemberInput:
     """Input payload describing a party member entry to create."""
 
-    user_id: SnowflakeInput
-    membership_type: PartyMembershipType | str = PartyMembershipType.PERMANENT
+    user_id: int
+    membership_type: PartyMembershipType = PartyMembershipType.PERMANENT
     bio: str | None = None
     expires_at: datetime | None = None
 

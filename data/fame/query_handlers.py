@@ -4,7 +4,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.pagination import compute_page_bounds
 from data.common.retry import run_read
-from data.common.types import SnowflakeInput
 from data.fame import executors
 from data.fame.constants import DEFAULT_FAME_BOARD_LOOKBACK, DEFAULT_FAME_BOARD_PAGE_SIZE
 from data.fame.models import FameMessage, UserFameTotal
@@ -19,8 +18,8 @@ from data.fame.validators import (
 
 async def handle_get_user_fame_total(
     *,
-    server_id: SnowflakeInput,
-    user_id: SnowflakeInput,
+    server_id: int,
+    user_id: int,
 ) -> UserFameTotal | None:
     """Validates IDs and fetches a user's `UserFameTotal` row for `server_id`."""
     params = GetUserFameTotalInput(server_id=server_id, user_id=user_id)
@@ -37,7 +36,7 @@ async def handle_get_user_fame_total(
 
 async def handle_get_user_fame_totals(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     curr_time: datetime,
     page: int = 0,
     page_size: int = DEFAULT_FAME_BOARD_PAGE_SIZE,
@@ -121,7 +120,7 @@ async def handle_get_user_fame_totals(
 
 async def handle_has_fame_transaction(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     idempotency_key: str,
 ) -> bool:
     """Validates inputs and checks whether a fame transaction exists for `idempotency_key`."""
@@ -139,7 +138,7 @@ async def handle_has_fame_transaction(
 
 async def handle_get_fame_message(
     *,
-    message_id: SnowflakeInput,
+    message_id: int,
 ) -> FameMessage | None:
     """Validates `message_id` and returns the matching `FameMessage` if present."""
     params = GetFameMessageInput(message_id=message_id)

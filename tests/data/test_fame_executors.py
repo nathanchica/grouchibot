@@ -2,7 +2,6 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
-from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.fame.constants import FameSource
@@ -20,11 +19,7 @@ from data.fame.executors import (
     select_user_fame_total,
 )
 from data.fame.models import FameMessage, FameMessageTarget, FameTransaction, UserFameTotal
-
-
-def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:
-    compiled = statement.compile(dialect=postgresql.dialect())  # type: ignore[attr-defined]
-    return " ".join(str(compiled).split()), dict(compiled.params)
+from tests.data.helpers import compile_pg
 
 
 def _mock_session() -> MagicMock:
@@ -46,7 +41,7 @@ async def test_select_user_fame_total_and_count_and_page():
 
     assert await select_user_fame_total(session=session, server_id=111, user_id=222) is row
     total_statement = session.scalar.await_args.args[0]
-    total_sql, total_params = _compile_pg(total_statement)
+    total_sql, total_params = compile_pg(total_statement)
     assert "FROM user_fame_totals WHERE user_fame_totals.server_id =" in total_sql
     assert "AND user_fame_totals.user_id =" in total_sql
     assert total_statement._execution_options.get("populate_existing") is True
@@ -58,7 +53,7 @@ async def test_select_user_fame_total_and_count_and_page():
     session.scalar.return_value = 42
     assert await count_server_fame_totals(session=session, server_id=111) == 42
     count_statement = session.scalar.await_args.args[0]
-    count_sql, count_params = _compile_pg(count_statement)
+    count_sql, count_params = compile_pg(count_statement)
     assert "SELECT count(*) AS count_1 FROM user_fame_totals WHERE user_fame_totals.server_id =" in count_sql
     assert list(count_params.values()) == [111]
 
@@ -68,7 +63,7 @@ async def test_select_user_fame_total_and_count_and_page():
     page = await select_server_fame_totals_page(session=session, server_id=111, offset=25, limit=10)
     assert page == [(333, 12), (222, 12)]
     page_statement = session.execute.await_args.args[0]
-    page_sql, page_params = _compile_pg(page_statement)
+    page_sql, page_params = compile_pg(page_statement)
     assert (
         "ORDER BY user_fame_totals.total_fame DESC, user_fame_totals.user_id ASC "
         "LIMIT %(param_1)s::INTEGER OFFSET %(param_2)s::INTEGER" in page_sql
@@ -109,7 +104,7 @@ async def test_select_fame_deltas_for_users_and_transaction_exists():
     assert all(type(val) is int for val in deltas.values())
 
     delta_statement = session.execute.await_args.args[0]
-    delta_sql, delta_params = _compile_pg(delta_statement)
+    delta_sql, delta_params = compile_pg(delta_statement)
     assert "SELECT fame_transactions.receiver_id, sum(fame_transactions.amount) AS sum_1" in delta_sql
     assert "fame_transactions.timestamp >=" in delta_sql
     assert "fame_transactions.timestamp <=" in delta_sql
@@ -128,7 +123,7 @@ async def test_select_fame_deltas_for_users_and_transaction_exists():
         is True
     )
     exists_statement = session.scalar.await_args.args[0]
-    exists_sql, exists_params = _compile_pg(exists_statement)
+    exists_sql, exists_params = compile_pg(exists_statement)
     assert "SELECT EXISTS (SELECT * FROM fame_transactions WHERE" in exists_sql
     assert "fame_transactions.idempotency_key =" in exists_sql
     assert list(exists_params.values()) == [111, "mention_command:999"]
@@ -153,7 +148,7 @@ async def test_select_insert_and_increment_fame_messages():
     loaded = await select_fame_message(session=session, message_id=999)
     assert loaded is fame_message
     select_statement = session.scalar.await_args.args[0]
-    select_sql, select_params = _compile_pg(select_statement)
+    select_sql, select_params = compile_pg(select_statement)
     assert "fame_messages.message_id =" in select_sql
     assert select_statement._execution_options.get("populate_existing") is True
     assert len(select_statement._with_options) == 1
@@ -191,7 +186,7 @@ async def test_select_insert_and_increment_fame_messages():
     session.execute.return_value = inc_result
     assert await increment_fame_message_join_count(session=session, message_id=999, delta=1) == 3
     inc_statement = session.execute.await_args.args[0]
-    inc_sql, inc_params = _compile_pg(inc_statement)
+    inc_sql, inc_params = compile_pg(inc_statement)
     assert "UPDATE fame_messages SET join_count=(fame_messages.join_count +" in inc_sql
     assert "RETURNING fame_messages.join_count" in inc_sql
     assert inc_params == {"join_count_1": 1, "message_id_1": 999}
@@ -239,7 +234,7 @@ async def test_insert_fame_transactions_and_increment_and_overwrite():
     assert totals == {10: 5, 30: -1}
     assert all(type(val) is int for val in totals.values())
     increment_statement = session.execute.await_args.args[0]
-    inc_sql, inc_params = _compile_pg(increment_statement)
+    inc_sql, inc_params = compile_pg(increment_statement)
     assert "ON CONFLICT (server_id, user_id) DO UPDATE SET" in inc_sql
     assert "total_fame = (user_fame_totals.total_fame + excluded.total_fame)" in inc_sql
     assert "last_famed_at = excluded.last_famed_at" in inc_sql
@@ -276,9 +271,9 @@ async def test_insert_fame_transactions_and_increment_and_overwrite():
     lock_statement = session.execute.await_args_list[1].args[0]
     overwrite_statement = session.execute.await_args_list[2].args[0]
 
-    seed_sql, seed_params = _compile_pg(seed_statement)
-    lock_sql, lock_params = _compile_pg(lock_statement)
-    ow_sql, ow_params = _compile_pg(overwrite_statement)
+    seed_sql, seed_params = compile_pg(seed_statement)
+    lock_sql, lock_params = compile_pg(lock_statement)
+    ow_sql, ow_params = compile_pg(overwrite_statement)
 
     assert "ON CONFLICT (server_id, user_id) DO NOTHING" in seed_sql
     assert (seed_params["user_id_m0"], seed_params["user_id_m1"], seed_params["user_id_m2"]) == (10, 20, 30)

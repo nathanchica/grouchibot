@@ -19,6 +19,7 @@ from data.timeout.cache import (
 from data.timeout.models import UserTimeout
 from data.timeout.mutations import delete_expired_user_timeouts, delete_user_timeout, update_user_timeout
 from data.timeout.queries import get_user_timeout, get_user_timeouts
+from tests.data.helpers import await_kwargs
 
 
 @pytest.fixture(autouse=True)
@@ -49,12 +50,12 @@ async def test_get_user_timeout_uses_cache_and_filters_expired(monkeypatch: pyte
     monkeypatch.setattr(executors, "select_server_timeouts", select_server_mock)
     monkeypatch.setattr(executors, "select_user_timeout", select_one_mock)
 
-    first = await get_user_timeout(server_id="111", user_id="222", curr_time=t0)
+    first = await get_user_timeout(server_id=111, user_id=222, curr_time=t0)
     second = await get_user_timeout(server_id=111, user_id=222, curr_time=t0 + timedelta(seconds=30))
     assert first is not None and first.expires_at == active.expires_at
     assert second is not None and second is not first
     assert select_server_mock.await_count == 1
-    assert select_server_mock.await_args.kwargs["curr_time"] == t0
+    assert await_kwargs(select_server_mock)["curr_time"] == t0
     assert select_one_mock.await_count == 0
 
     # Once curr_time passes expiration, cache hit still returns None without hitting DB again
@@ -66,8 +67,8 @@ async def test_get_user_timeout_uses_cache_and_filters_expired(monkeypatch: pyte
     expired = await get_user_timeout(server_id=111, user_id=222, curr_time=later, include_expired=True)
     assert expired is active
     assert select_one_mock.await_count == 1
-    assert select_one_mock.await_args.kwargs["curr_time"] == later
-    assert select_one_mock.await_args.kwargs["include_expired"] is True
+    assert await_kwargs(select_one_mock)["curr_time"] == later
+    assert await_kwargs(select_one_mock)["include_expired"] is True
 
 
 async def test_get_user_timeouts_filters_active_by_default(monkeypatch: pytest.MonkeyPatch):
@@ -91,8 +92,8 @@ async def test_get_user_timeouts_filters_active_by_default(monkeypatch: pytest.M
 
     only_active = await get_user_timeouts(server_id=111, curr_time=t0)
     assert [(row.user_id, row.expires_at) for row in only_active] == [(444, active.expires_at)]
-    assert select_server_mock.await_args.kwargs["curr_time"] == t0
-    assert select_server_mock.await_args.kwargs["include_expired"] is False
+    assert await_kwargs(select_server_mock)["curr_time"] == t0
+    assert await_kwargs(select_server_mock)["include_expired"] is False
 
     # Repeat active query hits cache without re-reading DB; include_expired=True and use_cache=False query DB
     assert [(row.user_id, row.expires_at) for row in await get_user_timeouts(server_id=111, curr_time=t0)] == [
@@ -102,8 +103,8 @@ async def test_get_user_timeouts_filters_active_by_default(monkeypatch: pytest.M
 
     all_rows = await get_user_timeouts(server_id=111, curr_time=t0, include_expired=True)
     assert all_rows == [expired, active]
-    assert select_server_mock.await_args.kwargs["curr_time"] == t0
-    assert select_server_mock.await_args.kwargs["include_expired"] is True
+    assert await_kwargs(select_server_mock)["curr_time"] == t0
+    assert await_kwargs(select_server_mock)["include_expired"] is True
 
     uncached_active = await get_user_timeouts(server_id=111, curr_time=t0, use_cache=False)
     assert uncached_active == [active]
@@ -132,7 +133,7 @@ async def test_update_delete_and_prune_timeouts(monkeypatch: pytest.MonkeyPatch)
         await update_user_timeout(
             server_id=111,
             user_id=222,
-            moderator_id="222",
+            moderator_id=222,
             expires_at=t0 + timedelta(minutes=5),
             curr_time=t0,
         )
@@ -150,16 +151,16 @@ async def test_update_delete_and_prune_timeouts(monkeypatch: pytest.MonkeyPatch)
     assert select_server_mock.await_count == 1
 
     res = await update_user_timeout(
-        server_id="111",
-        user_id="222",
-        moderator_id="333",
+        server_id=111,
+        user_id=222,
+        moderator_id=333,
         expires_at=t0 + timedelta(minutes=15),
         curr_time=t0,
     )
     assert res is saved
     upsert_mock.assert_awaited_once()
-    assert upsert_mock.await_args.kwargs["expires_at"] == t0 + timedelta(minutes=15)
-    assert upsert_mock.await_args.kwargs["curr_time"] == t0
+    assert await_kwargs(upsert_mock)["expires_at"] == t0 + timedelta(minutes=15)
+    assert await_kwargs(upsert_mock)["curr_time"] == t0
 
     # Write-through updates cached map in place without re-reading DB
     select_server_mock.return_value = [saved]
@@ -169,8 +170,8 @@ async def test_update_delete_and_prune_timeouts(monkeypatch: pytest.MonkeyPatch)
 
     removed = await delete_user_timeout(server_id=111, user_id=222, curr_time=t0)
     assert removed is saved
-    assert delete_mock.await_args.kwargs["curr_time"] == t0
-    assert delete_mock.await_args.kwargs["include_expired"] is False
+    assert await_kwargs(delete_mock)["curr_time"] == t0
+    assert await_kwargs(delete_mock)["include_expired"] is False
 
     # Write-through delete removes user from cached map without re-reading DB
     select_server_mock.return_value = []
@@ -180,7 +181,7 @@ async def test_update_delete_and_prune_timeouts(monkeypatch: pytest.MonkeyPatch)
     # Prune keeps cached servers warm while removing expired rows
     assert await delete_expired_user_timeouts(curr_time=t0) == 3
     prune_mock.assert_awaited_once()
-    assert prune_mock.await_args.kwargs["curr_time"] == t0
+    assert await_kwargs(prune_mock)["curr_time"] == t0
     await get_user_timeout(server_id=111, user_id=222, curr_time=t0)
     assert select_server_mock.await_count == 1
 
@@ -397,14 +398,14 @@ async def test_timeout_handlers_normalize_and_validate_curr_time(monkeypatch: py
 
     loaded = await get_user_timeout(server_id=111, user_id=222, curr_time=naive)
     assert loaded is not None
-    assert select_server_mock.await_args.kwargs["curr_time"] == expected_utc
+    assert await_kwargs(select_server_mock)["curr_time"] == expected_utc
 
     assert await get_user_timeout(server_id=111, user_id=222, curr_time=pst, use_cache=False) is saved
-    assert select_one_mock.await_args.kwargs["curr_time"] == expected_utc
+    assert await_kwargs(select_one_mock)["curr_time"] == expected_utc
 
     listed = await get_user_timeouts(server_id=111, curr_time=naive)
     assert len(listed) == 1 and listed[0].user_id == 222
-    assert select_server_mock.await_args.kwargs["curr_time"] == expected_utc
+    assert await_kwargs(select_server_mock)["curr_time"] == expected_utc
 
     await update_user_timeout(
         server_id=111,
@@ -413,14 +414,14 @@ async def test_timeout_handlers_normalize_and_validate_curr_time(monkeypatch: py
         expires_at=expires_naive,
         curr_time=pst,
     )
-    assert upsert_mock.await_args.kwargs["curr_time"] == expected_utc
-    assert upsert_mock.await_args.kwargs["expires_at"] == expected_utc + timedelta(minutes=10)
+    assert await_kwargs(upsert_mock)["curr_time"] == expected_utc
+    assert await_kwargs(upsert_mock)["expires_at"] == expected_utc + timedelta(minutes=10)
 
     await delete_user_timeout(server_id=111, user_id=222, curr_time=pst)
-    assert delete_mock.await_args.kwargs["curr_time"] == expected_utc
+    assert await_kwargs(delete_mock)["curr_time"] == expected_utc
 
     assert await delete_expired_user_timeouts(curr_time=naive) == 2
-    assert prune_mock.await_args.kwargs["curr_time"] == expected_utc
+    assert await_kwargs(prune_mock)["curr_time"] == expected_utc
 
     for fn in (
         lambda: get_user_timeout(server_id=111, user_id=222, curr_time="bad"),  # type: ignore[arg-type]

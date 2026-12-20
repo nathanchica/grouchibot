@@ -1,9 +1,11 @@
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import case, delete, exists, func, insert, or_, select, update
+from sqlalchemy import ColumnElement, ScalarSelect, case, delete, exists, func, insert, or_, select, update
 from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -14,7 +16,7 @@ from data.party.types import ExpiredPartyMembers, PartyListEntry, PartyRoleSnaps
 from utils.types import UNSET, UnsetType
 
 
-def _active_member_predicate(*, curr_time: datetime) -> object:
+def _active_member_predicate(*, curr_time: datetime) -> ColumnElement[bool]:
     return or_(PartyMember.expires_at.is_(None), PartyMember.expires_at > curr_time)
 
 
@@ -27,9 +29,9 @@ def _party_lookup_filters(
     server_id: int | None,
     party_id: UUID | None,
     alias: str | None,
-) -> list[object]:
+) -> list[ColumnElement[bool]]:
     if party_id is not None:
-        filters: list[object] = [Party.id == party_id]
+        filters: list[ColumnElement[bool]] = [Party.id == party_id]
         if server_id is not None:
             filters.append(Party.server_id == server_id)
         return filters
@@ -50,8 +52,8 @@ def _party_list_filters(
     member_user_id: int | None,
     leader_user_id: int | None,
     party_kind: PartyKind | None = PartyKind.STANDARD,
-) -> list[object]:
-    filters: list[object] = [Party.server_id == server_id]
+) -> list[ColumnElement[bool]]:
+    filters: list[ColumnElement[bool]] = [Party.server_id == server_id]
     if party_kind is not None:
         filters.append(Party.party_kind == party_kind)
     if categories is not None:
@@ -62,7 +64,7 @@ def _party_list_filters(
     if exclude_alias is not None:
         filters.append(Party.alias != exclude_alias)
 
-    relation_clauses: list[object] = []
+    relation_clauses: list[ColumnElement[bool]] = []
     if member_user_id is not None:
         relation_clauses.append(
             exists().where(
@@ -85,7 +87,7 @@ def _party_list_filters(
     return filters
 
 
-def _active_member_count_subquery(*, curr_time: datetime) -> object:
+def _active_member_count_subquery(*, curr_time: datetime) -> ScalarSelect[int]:
     return (
         select(func.count())
         .select_from(PartyMember)
@@ -98,7 +100,7 @@ def _active_member_count_subquery(*, curr_time: datetime) -> object:
     )
 
 
-def _ordered_leader_ids_subquery() -> object:
+def _ordered_leader_ids_subquery() -> ScalarSelect[list[int] | None]:
     return (
         select(
             func.array_agg(
@@ -372,7 +374,7 @@ async def select_party_alias_by_channel_id(
     Returns:
         The owning party's lowercase alias, or `None` if no matching party holds `channel_id`.
     """
-    filters: list[object] = [
+    filters: list[ColumnElement[bool]] = [
         Party.server_id == server_id,
         Party.channel_id == channel_id,
         # Include the partial-index predicate so PostgreSQL can plan against uq_parties_server_channel_id.
@@ -781,7 +783,7 @@ async def delete_expired_party_member_rows(
             PartyMember.expires_at <= curr_time,
         )
     )
-    lock_filters: list[object] = [has_expired_member]
+    lock_filters: list[ColumnElement[bool]] = [has_expired_member]
     if server_id is not None:
         lock_filters.append(Party.server_id == server_id)
     if party_id is not None:
@@ -842,6 +844,31 @@ async def delete_expired_party_member_rows(
     )
 
 
+def _default_if_none(value: object, *, default: object) -> object:
+    # Plain declarative ORM models leave omitted columns as None in Python;
+    # explicit None in Core insert().values() binds SQL NULL and bypasses column defaults.
+    return default if value is None else value
+
+
+def _build_party_member_insert_row(member: PartyMember) -> dict[str, object]:
+    return {
+        "party_id": member.party_id,
+        "user_id": member.user_id,
+        "membership_type": _default_if_none(member.membership_type, default=PartyMembershipType.PERMANENT),
+        "bio": member.bio,
+        "joined_at": _default_if_none(member.joined_at, default=func.now()),
+        "expires_at": member.expires_at,
+    }
+
+
+def _build_party_leader_insert_row(leader: PartyLeader) -> dict[str, object]:
+    return {
+        "party_id": leader.party_id,
+        "user_id": leader.user_id,
+        "promoted_at": _default_if_none(leader.promoted_at, default=func.now()),
+    }
+
+
 async def insert_party_member_rows(
     *,
     session: AsyncSession,
@@ -858,19 +885,7 @@ async def insert_party_member_rows(
     """
     if not members:
         return None
-    rows = [
-        {
-            "party_id": member.party_id,
-            "user_id": member.user_id,
-            "membership_type": (
-                PartyMembershipType.PERMANENT if member.membership_type is None else member.membership_type
-            ),
-            "bio": member.bio,
-            "joined_at": member.joined_at if member.joined_at is not None else func.now(),
-            "expires_at": member.expires_at,
-        }
-        for member in members
-    ]
+    rows = [_build_party_member_insert_row(member) for member in members]
     await session.execute(insert(PartyMember).values(rows))
 
 
@@ -914,7 +929,7 @@ async def update_party_member_row(
         .values(**update_values)
         .execution_options(synchronize_session=False)
     )
-    result = await session.execute(statement)
+    result = cast(CursorResult[Any], await session.execute(statement))
     return int(result.rowcount or 0) > 0
 
 
@@ -939,7 +954,7 @@ async def delete_party_member_row(
         .where(PartyMember.party_id == party_id, PartyMember.user_id == user_id)
         .execution_options(synchronize_session=False)
     )
-    result = await session.execute(statement)
+    result = cast(CursorResult[Any], await session.execute(statement))
     return int(result.rowcount or 0) > 0
 
 
@@ -959,14 +974,7 @@ async def insert_party_leader_rows(
     """
     if not leaders:
         return None
-    rows = [
-        {
-            "party_id": leader.party_id,
-            "user_id": leader.user_id,
-            "promoted_at": leader.promoted_at if leader.promoted_at is not None else func.now(),
-        }
-        for leader in leaders
-    ]
+    rows = [_build_party_leader_insert_row(leader) for leader in leaders]
     await session.execute(insert(PartyLeader).values(rows))
 
 

@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Self
 
 from pydantic import BeforeValidator, Field, model_validator
 
@@ -102,7 +102,7 @@ class _MinuteWindowInput(FromAttributesInputModel):
     end_minute: Annotated[int, Field(gt=0, le=MINUTES_PER_DAY, multiple_of=AVAILABILITY_SLOT_MINUTES)]
 
     @model_validator(mode="after")
-    def _validate_window_span(self) -> "_MinuteWindowInput":
+    def _validate_window_span(self) -> Self:
         if self.end_minute <= self.start_minute:
             raise ValueError("end_minute must be greater than start_minute")
         if self.end_minute - self.start_minute > MINUTES_PER_DAY:
@@ -170,7 +170,7 @@ class AvailabilityOverrideItemInput(FromAttributesInputModel):
     windows: NormalizedOverrideWindows = ()
 
     @model_validator(mode="after")
-    def _validate_mode_windows(self) -> "AvailabilityOverrideItemInput":
+    def _validate_mode_windows(self) -> Self:
         if self.override_mode == AvailabilityOverrideMode.ADD and not self.windows:
             raise ValueError("ADD override must include at least one window")
         return self
@@ -222,7 +222,7 @@ class GetUsersAvailabilityInput(DataInputModel):
     include_paused: bool = False
 
     @model_validator(mode="after")
-    def _validate_date_range(self) -> "GetUsersAvailabilityInput":
+    def _validate_date_range(self) -> Self:
         if (
             self.override_start_date is not None
             and self.override_end_date is not None

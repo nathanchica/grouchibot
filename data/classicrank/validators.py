@@ -52,8 +52,6 @@ _CHARACTER_FIELDS: tuple[str, ...] = (
 
 def normalize_classicrank_world(*, world: str) -> str:
     """Validates and normalizes a ClassicRank world identifier."""
-    if not isinstance(world, str):
-        raise ValueError("world must be a string")
     normalized = world.strip().lower()
     if not normalized or len(normalized) > CLASSICRANK_WORLD_MAX_LENGTH or _WORLD_REGEX.fullmatch(normalized) is None:
         raise ValueError(

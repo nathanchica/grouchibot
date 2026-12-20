@@ -5,7 +5,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data.availability import executors as availability_executors
 from data.availability.cache import invalidate_user_availability_cache
 from data.common.retry import run_transaction
-from data.common.types import SnowflakeInput
 from data.user_settings import executors
 from data.user_settings.cache import invalidate_user_settings_cache
 from data.user_settings.models import UserSettings
@@ -15,7 +14,7 @@ from utils.types import UNSET, UnsetType
 
 async def handle_update_user_settings(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     curr_time: datetime,
     timezone: str | UnsetType | None = UNSET,
 ) -> UserSettings:
@@ -48,7 +47,7 @@ async def handle_update_user_settings(
             invalidate_user_availability_cache(user_id=params.user_id)
 
 
-async def handle_delete_user_settings(*, user_id: SnowflakeInput) -> UserSettings | None:
+async def handle_delete_user_settings(*, user_id: int) -> UserSettings | None:
     """Validates `user_id`, deletes the user settings record, and invalidates cache."""
     params = DeleteUserSettingsInput(user_id=user_id)
 

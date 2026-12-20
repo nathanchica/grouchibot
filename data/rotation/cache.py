@@ -347,7 +347,7 @@ async def run_rotation_channel_mutation[R](
     *,
     server_id: int,
     operation: Callable[[AsyncSession], Awaitable[R]],
-    on_commit: Callable[[R, ClientCacheScope], None],
+    on_commit: Callable[[R, ClientCacheScope], object],
     idempotent: bool = False,
     operation_name: str | None = None,
 ) -> R:

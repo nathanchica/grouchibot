@@ -1,3 +1,5 @@
+from typing import Self
+
 from pydantic import model_validator
 
 from data.common.validators import DataInputModel, SnowflakeId, UtcDatetime
@@ -32,7 +34,7 @@ class UpdateUserTimeoutInput(DataInputModel):
     curr_time: UtcDatetime
 
     @model_validator(mode="after")
-    def _validate_timeout_rules(self) -> "UpdateUserTimeoutInput":
+    def _validate_timeout_rules(self) -> Self:
         if self.user_id == self.moderator_id:
             raise ValueError("user_id and moderator_id must be different")
         if self.expires_at <= self.curr_time:

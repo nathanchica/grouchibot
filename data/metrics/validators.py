@@ -1,6 +1,6 @@
 import re
 from datetime import date, datetime
-from typing import Annotated, Final
+from typing import Annotated, Final, Self
 
 from pydantic import BeforeValidator, Field, model_validator
 
@@ -92,7 +92,7 @@ class ActorActivityItemInput(FromAttributesInputModel):
     first_seen_at: UtcDatetime | None = None
 
     @model_validator(mode="after")
-    def _validate_seen_order(self) -> "ActorActivityItemInput":
+    def _validate_seen_order(self) -> Self:
         if self.first_seen_at is not None and self.first_seen_at > self.seen_at:
             raise ValueError("first_seen_at must be on or before seen_at")
         return self
@@ -191,7 +191,7 @@ class GetUsageCountersInput(DataInputModel):
     metric_prefix: MetricPrefix | None = None
 
     @model_validator(mode="after")
-    def _validate_range(self) -> "GetUsageCountersInput":
+    def _validate_range(self) -> Self:
         if self.start_day > self.end_day:
             raise ValueError("start_day must be on or before end_day")
         return self
@@ -206,7 +206,7 @@ class GetUsageActorsInput(DataInputModel):
     user_type: MetricActorTypeInput | None = None
 
     @model_validator(mode="after")
-    def _validate_range(self) -> "GetUsageActorsInput":
+    def _validate_range(self) -> Self:
         if self.start_day > self.end_day:
             raise ValueError("start_day must be on or before end_day")
         return self
@@ -220,7 +220,7 @@ class GetUsageSnapshotsInput(DataInputModel):
     server_id: SnowflakeId | None = None
 
     @model_validator(mode="after")
-    def _validate_range(self) -> "GetUsageSnapshotsInput":
+    def _validate_range(self) -> Self:
         if self.start_day > self.end_day:
             raise ValueError("start_day must be on or before end_day")
         return self
@@ -235,7 +235,7 @@ class GetDomainUsageTotalsInput(DataInputModel):
     server_id: SnowflakeId | None = None
 
     @model_validator(mode="after")
-    def _validate_range(self) -> "GetDomainUsageTotalsInput":
+    def _validate_range(self) -> Self:
         if self.start_time > self.end_time:
             raise ValueError("start_time must be on or before end_time")
         return self

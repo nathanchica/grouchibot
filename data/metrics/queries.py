@@ -1,6 +1,5 @@
 from datetime import date, datetime
 
-from data.common.types import SnowflakeInput
 from data.metrics.constants import MetricActorType, MetricUserType
 from data.metrics.models import UsageDailyActor, UsageDailyCounter, UsageDailySnapshot
 from data.metrics.query_handlers import (
@@ -18,8 +17,8 @@ async def get_usage_counters(
     *,
     start_day: date,
     end_day: date,
-    server_id: int | str | None = None,
-    user_type: MetricUserType | str | None = None,
+    server_id: int | None = None,
+    user_type: MetricUserType | None = None,
     metric_prefix: str | None = None,
 ) -> list[UsageDailyCounter]:
     """Fetches daily usage counter rollups over `[start_day, end_day]`.
@@ -47,9 +46,9 @@ async def get_usage_counter_totals(
     *,
     start_day: date,
     end_day: date,
-    server_id: int | str | None = None,
-    user_type: MetricUserType | str | None = None,
-    exclude_user_type: MetricUserType | str | None = None,
+    server_id: int | None = None,
+    user_type: MetricUserType | None = None,
+    exclude_user_type: MetricUserType | None = None,
     metric_prefix: str | None = None,
 ) -> dict[str, int]:
     """Fetches SQL-aggregated counter totals by `metric_key` over `[start_day, end_day]`.
@@ -79,8 +78,8 @@ async def get_usage_actor_days(
     *,
     start_day: date,
     end_day: date,
-    server_id: SnowflakeInput | None = None,
-    user_type: MetricActorType | str | None = None,
+    server_id: int | None = None,
+    user_type: MetricActorType | None = None,
 ) -> list[ActorDayRecord]:
     """Fetches SQL-deduplicated `(day, user_id)` actor records over `[start_day, end_day]`.
 
@@ -105,8 +104,8 @@ async def get_usage_actors(
     *,
     start_day: date,
     end_day: date,
-    server_id: SnowflakeInput | None = None,
-    user_type: MetricActorType | str | None = None,
+    server_id: int | None = None,
+    user_type: MetricActorType | None = None,
 ) -> list[UsageDailyActor]:
     """Fetches deduplicated daily unique server actor rows over `[start_day, end_day]`.
 
@@ -131,7 +130,7 @@ async def get_usage_snapshots(
     *,
     start_day: date,
     end_day: date,
-    server_id: SnowflakeInput | None = None,
+    server_id: int | None = None,
 ) -> list[UsageDailySnapshot]:
     """Fetches daily guild reach and party activity snapshots over `[start_day, end_day]`.
 
@@ -155,7 +154,7 @@ async def get_domain_usage_totals(
     start_time: datetime,
     end_time: datetime,
     curr_time: datetime,
-    server_id: SnowflakeInput | None = None,
+    server_id: int | None = None,
 ) -> DomainUsageTotals:
     """Fetches aggregated fame and party domain totals over `[start_time, end_time)`.
 

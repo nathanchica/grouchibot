@@ -31,6 +31,7 @@ from data.common.validators import (
     UnsetOrUniqueSnowflakes,
     UnsetOrUniqueSnowflakeTuple,
     UtcDatetime,
+    build_field_error,
     coerce_non_string_iterable,
     ensure_utc_datetime,
     normalize_http_url,
@@ -339,6 +340,27 @@ def test_pydantic_field_types():
     for bad_emoji in (0, -1, MAX_BIGINT + 1, "<:bad:000>", "", "   ", ":star:", True, None):
         with pytest.raises(ValidationError):
             emoji_adapter.validate_python(bad_emoji)
+
+
+def test_build_field_error():
+    class _SampleFieldError(StrEnum):
+        TOO_LONG = "sample_too_long"
+        REQUIRED = "sample_required"
+
+    with_context = build_field_error(
+        error_type=_SampleFieldError.TOO_LONG,
+        message_template="{field_name} must be at most {max_length} characters",
+        context={"field_name": "alias", "max_length": 12},
+    )
+    assert with_context.type == "sample_too_long"
+    assert with_context.message() == "alias must be at most 12 characters"
+
+    without_context = build_field_error(
+        error_type=_SampleFieldError.REQUIRED,
+        message_template="field is required",
+    )
+    assert without_context.type == "sample_required"
+    assert without_context.message() == "field is required"
 
 
 def test_text_and_url_normalizers():

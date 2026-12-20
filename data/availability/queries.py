@@ -6,12 +6,11 @@ from data.availability.query_handlers import (
     handle_get_users_availability,
 )
 from data.availability.types import UserAvailabilityBatchEntry, UserAvailabilitySnapshot
-from data.common.types import SnowflakeInput
 
 
 async def get_user_availability(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     use_cache: bool = True,
 ) -> UserAvailabilitySnapshot:
     """Returns a user's global weekly availability and special-date overrides.
@@ -28,7 +27,7 @@ async def get_user_availability(
 
 async def get_users_availability(
     *,
-    user_ids: Sequence[SnowflakeInput],
+    user_ids: Sequence[int],
     override_start_date: date | None = None,
     override_end_date: date | None = None,
     include_paused: bool = False,

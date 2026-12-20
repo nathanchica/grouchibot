@@ -2,7 +2,6 @@ from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.metrics.constants import (
@@ -27,11 +26,7 @@ from data.metrics.executors import (
 from data.metrics.models import UsageDailyActor, UsageDailyCounter, UsageDailySnapshot
 from data.metrics.types import ActorActivityInput, ActorDayRecord, CounterIncrementInput, GuildSnapshotInput
 from data.party.constants import PartyKind
-
-
-def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:
-    compiled = statement.compile(dialect=postgresql.dialect())  # type: ignore[attr-defined]
-    return " ".join(str(compiled).split()), dict(compiled.params)
+from tests.data.helpers import compile_pg
 
 
 def _mock_session() -> MagicMock:
@@ -67,7 +62,7 @@ async def test_upsert_daily_counter_rows_compiles_additive_on_conflict_and_handl
     ]
     count = await upsert_daily_counter_rows(session=session, rows=rows, curr_time=curr_time)
     assert count == 2
-    sql, _ = _compile_pg(session.execute.await_args.args[0])
+    sql, _ = compile_pg(session.execute.await_args.args[0])
     assert "INSERT INTO usage_daily_counters" in sql
     assert "ON CONFLICT (day, server_id, metric_key, user_type) DO UPDATE" in sql
     assert "usage_daily_counters.count + excluded.count" in sql
@@ -90,7 +85,7 @@ async def test_upsert_daily_actor_rows_compiles_admin_precedence_merge():
         )
     ]
     assert await upsert_daily_actor_rows(session=session, rows=rows) == 1
-    sql, _ = _compile_pg(session.execute.await_args.args[0])
+    sql, _ = compile_pg(session.execute.await_args.args[0])
     assert "INSERT INTO usage_daily_actors" in sql
     assert "ON CONFLICT (day, server_id, user_id) DO UPDATE" in sql
     assert "CASE WHEN" in sql
@@ -126,13 +121,13 @@ async def test_upsert_daily_snapshot_rows_aggregates_party_and_config_state():
         curr_time=curr_time,
     )
     assert inserted == 2
-    party_count_sql, party_count_params = _compile_pg(session.execute.await_args_list[0].args[0])
+    party_count_sql, party_count_params = compile_pg(session.execute.await_args_list[0].args[0])
     assert "parties.party_kind =" in party_count_sql
     assert PartyKind.STANDARD in party_count_params.values()
-    member_count_sql, member_count_params = _compile_pg(session.execute.await_args_list[1].args[0])
+    member_count_sql, member_count_params = compile_pg(session.execute.await_args_list[1].args[0])
     assert "parties.party_kind =" in member_count_sql
     assert PartyKind.STANDARD in member_count_params.values()
-    upsert_sql, upsert_params = _compile_pg(session.execute.await_args_list[2].args[0])
+    upsert_sql, upsert_params = compile_pg(session.execute.await_args_list[2].args[0])
     assert "INSERT INTO usage_daily_snapshots" in upsert_sql
     assert "ON CONFLICT (day, server_id) DO UPDATE" in upsert_sql
     assert 100 in upsert_params.values()
@@ -187,7 +182,7 @@ async def test_select_usage_counters_actors_snapshots_and_domain_totals():
         user_type=MetricUserType.REGULAR,
         metric_prefix="cmd.slash.",
     ) == [counter]
-    c_sql, _ = _compile_pg(session.scalars.await_args_list[0].args[0])
+    c_sql, _ = compile_pg(session.scalars.await_args_list[0].args[0])
     assert "usage_daily_counters.server_id =" in c_sql
     assert "usage_daily_counters.user_type =" in c_sql
     assert "LIKE" in c_sql
@@ -199,7 +194,7 @@ async def test_select_usage_counters_actors_snapshots_and_domain_totals():
         server_id=111,
         user_type=MetricActorType.REGULAR,
     ) == [actor]
-    a_sql, _ = _compile_pg(session.scalars.await_args_list[1].args[0])
+    a_sql, _ = compile_pg(session.scalars.await_args_list[1].args[0])
     assert "usage_daily_actors.server_id =" in a_sql
     assert "usage_daily_actors.user_type =" in a_sql
 
@@ -209,7 +204,7 @@ async def test_select_usage_counters_actors_snapshots_and_domain_totals():
         end_day=end_day,
         server_id=111,
     ) == [snapshot]
-    s_sql, _ = _compile_pg(session.scalars.await_args_list[2].args[0])
+    s_sql, _ = compile_pg(session.scalars.await_args_list[2].args[0])
     assert "usage_daily_snapshots.server_id =" in s_sql
 
     tx_res = [(SimpleNamespace(value="fame_raise_command"), 5)]
@@ -235,10 +230,10 @@ async def test_select_usage_counters_actors_snapshots_and_domain_totals():
     assert domain_totals.avg_fame_message_joins == 1.5
     assert domain_totals.active_parties_by_category == (("boss", 2),)
     assert domain_totals.active_party_members == 9
-    party_cat_sql, party_cat_params = _compile_pg(session.execute.await_args_list[3].args[0])
+    party_cat_sql, party_cat_params = compile_pg(session.execute.await_args_list[3].args[0])
     assert "parties.party_kind =" in party_cat_sql
     assert PartyKind.STANDARD in party_cat_params.values()
-    member_totals_sql, member_totals_params = _compile_pg(session.scalar.await_args.args[0])
+    member_totals_sql, member_totals_params = compile_pg(session.scalar.await_args.args[0])
     assert "parties.party_kind =" in member_totals_sql
     assert PartyKind.STANDARD in member_totals_params.values()
 
@@ -259,7 +254,7 @@ async def test_upsert_daily_actor_rows_preserves_first_seen_at_and_chunks_large_
         )
     ]
     assert await upsert_daily_actor_rows(session=session, rows=actor_rows) == 1
-    _, actor_params = _compile_pg(session.execute.await_args.args[0])
+    _, actor_params = compile_pg(session.execute.await_args.args[0])
     assert t_first in actor_params.values()
     assert t_last in actor_params.values()
 
@@ -314,7 +309,7 @@ async def test_select_usage_counter_totals_and_actor_days_compile_sql_aggregatio
         metric_prefix="cmd.",
     )
     assert totals == {"cmd.slash.time.ok": 7}
-    c_sql, _ = _compile_pg(session.execute.await_args_list[0].args[0])
+    c_sql, _ = compile_pg(session.execute.await_args_list[0].args[0])
     assert "sum(usage_daily_counters.count)" in c_sql
     assert "usage_daily_counters.user_type !=" in c_sql
     assert "GROUP BY usage_daily_counters.metric_key" in c_sql
@@ -330,7 +325,7 @@ async def test_select_usage_counter_totals_and_actor_days_compile_sql_aggregatio
         ActorDayRecord(day=end_day, user_id=333, user_type=MetricActorType.REGULAR),
         ActorDayRecord(day=end_day, user_id=444, user_type=MetricActorType.UNKNOWN),
     ]
-    a_sql, _ = _compile_pg(session.execute.await_args_list[1].args[0])
+    a_sql, _ = compile_pg(session.execute.await_args_list[1].args[0])
     assert "GROUP BY usage_daily_actors.day, usage_daily_actors.user_id" in a_sql
 
 

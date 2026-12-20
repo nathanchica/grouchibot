@@ -20,6 +20,7 @@ from data.user_settings.constants import USER_TIMEZONE_MAX_LENGTH
 from data.user_settings.models import UserSettings
 from data.user_settings.mutations import delete_user_settings, update_user_settings
 from data.user_settings.queries import get_user_settings
+from tests.data.helpers import await_args, await_kwargs
 from utils.types import UNSET
 
 
@@ -46,7 +47,7 @@ async def test_get_user_settings_defaults_cache_cloning_and_peek(monkeypatch: py
 
     assert peek_cached_user_settings(user_id=222) is None
 
-    first = await get_user_settings(user_id="222")
+    first = await get_user_settings(user_id=222)
     second = await get_user_settings(user_id=222)
     assert first.user_id == 222
     assert first.timezone is None
@@ -104,15 +105,15 @@ async def test_update_user_settings_canonicalizes_and_invalidates_cache(monkeypa
 
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     saved = await update_user_settings(
-        user_id="222",
+        user_id=222,
         curr_time=t0,
         timezone="america/los_angeles",
     )
     assert saved.timezone == "America/Los_Angeles"
     upsert_mock.assert_awaited_once()
-    assert upsert_mock.await_args.kwargs["user_id"] == 222
-    assert upsert_mock.await_args.kwargs["curr_time"] == t0
-    assert upsert_mock.await_args.kwargs["timezone"] == "America/Los_Angeles"
+    assert await_kwargs(upsert_mock)["user_id"] == 222
+    assert await_kwargs(upsert_mock)["curr_time"] == t0
+    assert await_kwargs(upsert_mock)["timezone"] == "America/Los_Angeles"
     assert peek_cached_user_settings(user_id=222) is None
 
     # Cache was invalidated so next read hits DB again
@@ -123,15 +124,15 @@ async def test_update_user_settings_canonicalizes_and_invalidates_cache(monkeypa
 
     # Whitespace + UTC case normalization, UNSET partial update, and None clear
     await update_user_settings(user_id=222, curr_time=t0, timezone="  utc  ")
-    assert upsert_mock.await_args.kwargs["timezone"] == "UTC"
+    assert await_kwargs(upsert_mock)["timezone"] == "UTC"
 
     await update_user_settings(user_id=222, curr_time=t0)
-    assert upsert_mock.await_args.kwargs["timezone"] is UNSET
+    assert await_kwargs(upsert_mock)["timezone"] is UNSET
 
     await update_user_settings(user_id=222, curr_time=t0, timezone=None)
-    assert upsert_mock.await_args.kwargs["timezone"] is None
+    assert await_kwargs(upsert_mock)["timezone"] is None
     delete_avail_mock.assert_awaited_once()
-    assert delete_avail_mock.await_args.kwargs["user_id"] == 222
+    assert await_kwargs(delete_avail_mock)["user_id"] == 222
 
 
 async def test_update_user_settings_invalidates_cache_on_transaction_failure(monkeypatch: pytest.MonkeyPatch):
@@ -176,12 +177,12 @@ async def test_update_user_settings_rejects_invalid_inputs_and_normalizes_curr_t
     pst = datetime(2026, 12, 9, 4, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
 
     await update_user_settings(user_id=222, curr_time=naive, timezone="UTC")
-    assert upsert_mock.await_args.kwargs["curr_time"] == expected_utc
-    assert upsert_mock.await_args.kwargs["curr_time"].tzinfo == UTC
+    assert await_kwargs(upsert_mock)["curr_time"] == expected_utc
+    assert await_kwargs(upsert_mock)["curr_time"].tzinfo == UTC
 
     await update_user_settings(user_id=222, curr_time=pst, timezone="UTC")
-    assert upsert_mock.await_args.kwargs["curr_time"] == expected_utc
-    assert upsert_mock.await_args.kwargs["curr_time"].tzinfo == UTC
+    assert await_kwargs(upsert_mock)["curr_time"] == expected_utc
+    assert await_kwargs(upsert_mock)["curr_time"].tzinfo == UTC
 
     with pytest.raises(ValidationError):
         await update_user_settings(
@@ -202,7 +203,7 @@ async def test_delete_user_settings_invalidates_cache_and_handles_missing(monkey
     assert select_mock.await_count == 1
     assert peek_cached_user_settings(user_id=222) is not None
 
-    deleted = await delete_user_settings(user_id="222")
+    deleted = await delete_user_settings(user_id=222)
     assert deleted is existing
     delete_mock.assert_awaited_once()
     assert peek_cached_user_settings(user_id=222) is None
@@ -231,7 +232,7 @@ async def test_get_user_settings_records_cache_hit_and_miss_metrics(monkeypatch:
     await get_user_settings(user_id=222)
 
     await collector.flush_once()
-    counters, _, _ = flush_mock.await_args.args
+    counters, _, _ = await_args(flush_mock)
     counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
     assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CACHE_USER_SETTINGS_MISS)] == (1, MetricUserType.SYSTEM)
     assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CACHE_USER_SETTINGS_HIT)] == (1, MetricUserType.SYSTEM)

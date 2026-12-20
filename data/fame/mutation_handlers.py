@@ -7,7 +7,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.errors import DuplicateRecordError, is_unique_violation
 from data.common.retry import run_transaction
-from data.common.types import SnowflakeInput
 from data.fame import executors
 from data.fame.constants import (
     FameSource,
@@ -33,27 +32,30 @@ def _checked_bigint_delta(*, new_total: int, previous_total: int) -> int:
 
 async def handle_adjust_users_fame(
     *,
-    server_id: SnowflakeInput,
-    giver_id: SnowflakeInput,
-    receiver_ids: Iterable[SnowflakeInput],
+    server_id: int,
+    giver_id: int,
+    receiver_ids: Iterable[int],
     amount: int,
     sign: Literal[1, -1],
-    source: FameSource | str,
+    source: FameSource,
     curr_time: datetime,
-    source_id: SnowflakeInput | None = None,
+    source_id: int | str | None = None,
     idempotency_key: str | None = None,
 ) -> dict[int, int]:
     """Validates inputs and atomically adjusts fame totals by `sign * amount` with audit logging."""
-    params = AdjustUsersFameInput(
-        server_id=server_id,
-        giver_id=giver_id,
-        receiver_ids=receiver_ids,
-        amount=amount,
-        sign=sign,
-        source=source,
-        curr_time=curr_time,
-        source_id=source_id,
-        idempotency_key=idempotency_key,
+    # Validate via model_validate so BeforeValidators normalize iterables and source_id cleanly.
+    params = AdjustUsersFameInput.model_validate(
+        {
+            "server_id": server_id,
+            "giver_id": giver_id,
+            "receiver_ids": receiver_ids,
+            "amount": amount,
+            "sign": sign,
+            "source": source,
+            "curr_time": curr_time,
+            "source_id": source_id,
+            "idempotency_key": idempotency_key,
+        }
     )
     delta = params.delta
     resolved_key = params.resolved_idempotency_key
@@ -94,25 +96,28 @@ async def handle_adjust_users_fame(
 
 async def handle_set_users_fame(
     *,
-    server_id: SnowflakeInput,
-    giver_id: SnowflakeInput,
-    fame_by_user_id: Mapping[SnowflakeInput, int],
-    source: FameSource | str,
+    server_id: int,
+    giver_id: int,
+    fame_by_user_id: Mapping[int, int],
+    source: FameSource,
     curr_time: datetime,
-    transaction_type: FameTransactionType | str = FameTransactionType.ADMIN_OVERRIDE,
-    source_id: SnowflakeInput | None = None,
+    transaction_type: FameTransactionType = FameTransactionType.ADMIN_OVERRIDE,
+    source_id: int | str | None = None,
     idempotency_key: str | None = None,
 ) -> dict[int, int]:
     """Validates target fame totals, overwrites running totals, and records exact delta transactions."""
-    params = SetUsersFameInput(
-        server_id=server_id,
-        giver_id=giver_id,
-        fame_by_user_id=fame_by_user_id,
-        source=source,
-        curr_time=curr_time,
-        transaction_type=transaction_type,
-        source_id=source_id,
-        idempotency_key=idempotency_key,
+    # Validate through model_validate so non-mapping runtime inputs raise ValidationError rather than TypeError.
+    params = SetUsersFameInput.model_validate(
+        {
+            "server_id": server_id,
+            "giver_id": giver_id,
+            "fame_by_user_id": fame_by_user_id,
+            "source": source,
+            "curr_time": curr_time,
+            "transaction_type": transaction_type,
+            "source_id": source_id,
+            "idempotency_key": idempotency_key,
+        }
     )
     resolved_key = params.resolved_idempotency_key
 
@@ -154,27 +159,29 @@ async def handle_set_users_fame(
 
 async def handle_create_fame_message(
     *,
-    message_id: SnowflakeInput,
-    server_id: SnowflakeInput,
-    channel_id: SnowflakeInput,
-    actor_id: SnowflakeInput,
-    target_ids: Iterable[SnowflakeInput],
-    reaction_emoji: SnowflakeInput,
+    message_id: int,
+    server_id: int,
+    channel_id: int,
+    actor_id: int,
+    target_ids: Iterable[int],
+    reaction_emoji: str | int,
     emoji_display: str,
     curr_time: datetime,
-    reply_message_id: SnowflakeInput | None = None,
+    reply_message_id: int | None = None,
 ) -> FameMessage:
     """Validates tracked fame message metadata and targets, then persists `FameMessage` transactionally."""
-    params = CreateFameMessageInput(
-        message_id=message_id,
-        server_id=server_id,
-        channel_id=channel_id,
-        actor_id=actor_id,
-        target_ids=target_ids,
-        reaction_emoji=reaction_emoji,
-        emoji_display=emoji_display,
-        curr_time=curr_time,
-        reply_message_id=reply_message_id,
+    params = CreateFameMessageInput.model_validate(
+        {
+            "message_id": message_id,
+            "server_id": server_id,
+            "channel_id": channel_id,
+            "actor_id": actor_id,
+            "target_ids": target_ids,
+            "reaction_emoji": reaction_emoji,
+            "emoji_display": emoji_display,
+            "curr_time": curr_time,
+            "reply_message_id": reply_message_id,
+        }
     )
 
     async def _write(session: AsyncSession) -> FameMessage:
@@ -202,9 +209,9 @@ async def handle_create_fame_message(
 
 async def handle_record_fame_message_reaction(
     *,
-    message_id: SnowflakeInput,
-    server_id: SnowflakeInput,
-    giver_id: SnowflakeInput,
+    message_id: int,
+    server_id: int,
+    giver_id: int,
     curr_time: datetime,
 ) -> FameMessageReactionResult | None:
     """Atomically awards +1 reaction fame and increments `join_count` for a tracked fame message."""
