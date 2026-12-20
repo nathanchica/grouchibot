@@ -92,7 +92,6 @@ class GateResult:
     should_run: bool
     sync_commands: str = "none"
     pr_number: int | None = None
-    comment_id: int | None = None
     target_ref: str = ""
     target_sha: str = ""
     reason: str = ""
@@ -296,19 +295,19 @@ def evaluate_gate(
     """Decide whether a PR comment command is authorized and eligible to run."""
     # Step 1: Ignore automated bot comments to prevent feedback loops.
     if comment_author_type.strip().lower() == "bot" or comment_author.strip().endswith("[bot]"):
-        return GateResult(should_run=False, pr_number=pr_number, comment_id=comment_id, reason="bot_author")
+        return GateResult(should_run=False, pr_number=pr_number, reason="bot_author")
 
     # Step 2: Check whether the comment matches the expected command.
     parsed = parse_pr_command(comment_body, expected_command)
     if parsed.status == "ignore":
-        return GateResult(should_run=False, pr_number=pr_number, comment_id=comment_id, reason="ignored")
+        return GateResult(should_run=False, pr_number=pr_number, reason="ignored")
 
     # Step 3: Verify the commenter can modify the repository; stay silent if unauthorized.
     if not comment_author.strip() or not check_collaborator_permission(
         ctx=ctx, username=comment_author.strip(), request_fn=request_fn
     ):
         print(f"Ignoring '!{expected_command}' from unauthorized user '{comment_author}'.")
-        return GateResult(should_run=False, pr_number=pr_number, comment_id=comment_id, reason="unauthorized")
+        return GateResult(should_run=False, pr_number=pr_number, reason="unauthorized")
 
     # Step 4: Report invalid arguments back to authorized users.
     if parsed.status == "invalid_args":
@@ -319,7 +318,7 @@ def evaluate_gate(
             body=f"### Invalid `!{expected_command}` command\n\n{parsed.message}",
             request_fn=request_fn,
         )
-        return GateResult(should_run=False, pr_number=pr_number, comment_id=comment_id, reason="invalid_args")
+        return GateResult(should_run=False, pr_number=pr_number, reason="invalid_args")
 
     # Step 5: Verify PR state matches the command requirements.
     pr_data = fetch_pull_request(ctx=ctx, pr_number=pr_number, request_fn=request_fn)
@@ -343,7 +342,7 @@ def evaluate_gate(
                 body=f"### Cannot run `!run-tests`\n\n{reason_line}",
                 request_fn=request_fn,
             )
-            return GateResult(should_run=False, pr_number=pr_number, comment_id=comment_id, reason="pr_not_open")
+            return GateResult(should_run=False, pr_number=pr_number, reason="pr_not_open")
 
         head_sha = str((pr_data.get("head") or {}).get("sha") or "").strip()
         if not COMMIT_SHA_PATTERN.fullmatch(head_sha):
@@ -353,12 +352,11 @@ def evaluate_gate(
         normalized_sha = head_sha.lower()
         target_ref = f"refs/pull/{pr_number}/head"
 
-        # Step 6: Acknowledge accepted command with an eyes reaction.
-        add_comment_reaction(ctx=ctx, comment_id=comment_id, content="eyes", request_fn=request_fn)
+        # Step 6: Acknowledge accepted command with a thumbs-up reaction.
+        add_comment_reaction(ctx=ctx, comment_id=comment_id, content="+1", request_fn=request_fn)
         return GateResult(
             should_run=True,
             pr_number=pr_number,
-            comment_id=comment_id,
             target_ref=target_ref,
             target_sha=normalized_sha,
             reason="accepted",
@@ -380,15 +378,14 @@ def evaluate_gate(
             body=f"### Cannot run `!{expected_command}` yet\n\n{reason_line}",
             request_fn=request_fn,
         )
-        return GateResult(should_run=False, pr_number=pr_number, comment_id=comment_id, reason="pr_not_merged")
+        return GateResult(should_run=False, pr_number=pr_number, reason="pr_not_merged")
 
-    # Step 6: Acknowledge accepted command with an eyes reaction.
-    add_comment_reaction(ctx=ctx, comment_id=comment_id, content="eyes", request_fn=request_fn)
+    # Step 6: Acknowledge accepted command with a thumbs-up reaction.
+    add_comment_reaction(ctx=ctx, comment_id=comment_id, content="+1", request_fn=request_fn)
     return GateResult(
         should_run=True,
         sync_commands=parsed.sync_commands,
         pr_number=pr_number,
-        comment_id=comment_id,
         reason="accepted",
     )
 
@@ -416,15 +413,13 @@ def notify_deploy_failure(
     *,
     ctx: GitHubContext,
     pr_number: int,
-    comment_id: int | None,
     ci_result: str,
     deploy_result: str,
     request_fn: Callable[..., Any] = github_api_json,
 ) -> None:
-    """Post a deploy failure comment on `pr_number` and add a `-1` reaction when available."""
+    """Post a deploy failure comment on `pr_number`."""
     body = build_deploy_failure_body(ctx=ctx, ci_result=ci_result, deploy_result=deploy_result)
     post_issue_comment(ctx=ctx, pr_number=pr_number, body=body, request_fn=request_fn)
-    add_comment_reaction(ctx=ctx, comment_id=comment_id, content="-1", request_fn=request_fn)
 
 
 def build_docs_notification_body(
@@ -433,8 +428,8 @@ def build_docs_notification_body(
     docs_result: str,
     docs_configured: bool,
     docs_base_url: str,
-) -> tuple[str, str | None]:
-    """Return `(comment_body, reaction)` for a public docs publish workflow result."""
+) -> str:
+    """Return the comment body for a public docs publish workflow result."""
     normalized_result = docs_result.strip().lower()
     commit_link = _build_commit_link(ctx=ctx)
     run_link = _build_run_link(ctx=ctx)
@@ -453,7 +448,7 @@ def build_docs_notification_body(
             lines.append(f"- **Site URL:** {clean_url}")
         if run_link:
             lines.append(f"- **Workflow Run:** {run_link}")
-        return "\n".join(lines), "rocket"
+        return "\n".join(lines)
 
     if normalized_result == "success" and not docs_configured:
         lines = [
@@ -464,7 +459,7 @@ def build_docs_notification_body(
         ]
         if run_link:
             lines.append(f"- **Workflow Run:** {run_link}")
-        return "\n".join(lines), None
+        return "\n".join(lines)
 
     lines = [
         "### ❌ Public Docs Publish Failed",
@@ -476,29 +471,26 @@ def build_docs_notification_body(
         lines.append(f"- **Commit:** {commit_link}")
     if run_link:
         lines.append(f"- **Workflow Run:** {run_link}")
-    return "\n".join(lines), "-1"
+    return "\n".join(lines)
 
 
 def notify_docs_result(
     *,
     ctx: GitHubContext,
     pr_number: int,
-    comment_id: int | None,
     docs_result: str,
     docs_configured: bool,
     docs_base_url: str,
     request_fn: Callable[..., Any] = github_api_json,
 ) -> None:
-    """Post a public docs workflow outcome comment and optional reaction on `pr_number`."""
-    body, reaction = build_docs_notification_body(
+    """Post a public docs workflow outcome comment on `pr_number`."""
+    body = build_docs_notification_body(
         ctx=ctx,
         docs_result=docs_result,
         docs_configured=docs_configured,
         docs_base_url=docs_base_url,
     )
     post_issue_comment(ctx=ctx, pr_number=pr_number, body=body, request_fn=request_fn)
-    if reaction is not None:
-        add_comment_reaction(ctx=ctx, comment_id=comment_id, content=reaction, request_fn=request_fn)
 
 
 def build_tests_notification_body(
@@ -506,8 +498,8 @@ def build_tests_notification_body(
     ctx: GitHubContext,
     ci_result: str,
     target_sha: str = "",
-) -> tuple[str, str]:
-    """Return `(comment_body, reaction)` for a PR CI test run result."""
+) -> str:
+    """Return the comment body for a PR CI test run result."""
     normalized_result = ci_result.strip().lower()
     commit_link = _build_commit_link(ctx=ctx, sha=target_sha or ctx.sha)
     run_link = _build_run_link(ctx=ctx)
@@ -523,7 +515,7 @@ def build_tests_notification_body(
             lines.append(f"- **Commit:** {commit_link}")
         if run_link:
             lines.append(f"- **Workflow Run:** {run_link}")
-        return "\n".join(lines), "+1"
+        return "\n".join(lines)
 
     lines = [
         "### ❌ CI Checks Failed",
@@ -536,26 +528,24 @@ def build_tests_notification_body(
     lines.append(f"- **CI Job:** `{normalized_result or 'unknown'}`")
     if run_link:
         lines.append(f"- **Workflow Run:** {run_link}")
-    return "\n".join(lines), "-1"
+    return "\n".join(lines)
 
 
 def notify_tests_result(
     *,
     ctx: GitHubContext,
     pr_number: int,
-    comment_id: int | None,
     ci_result: str,
     target_sha: str = "",
     request_fn: Callable[..., Any] = github_api_json,
 ) -> None:
-    """Post a CI test run outcome comment and reaction on `pr_number`."""
-    body, reaction = build_tests_notification_body(
+    """Post a CI test run outcome comment on `pr_number`."""
+    body = build_tests_notification_body(
         ctx=ctx,
         ci_result=ci_result,
         target_sha=target_sha,
     )
     post_issue_comment(ctx=ctx, pr_number=pr_number, body=body, request_fn=request_fn)
-    add_comment_reaction(ctx=ctx, comment_id=comment_id, content=reaction, request_fn=request_fn)
 
 
 def load_github_context_from_env() -> GitHubContext:
@@ -600,9 +590,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         pr_number = _parse_optional_int(os.environ.get("PR_NUMBER", ""), field_name="PR_NUMBER")
         if pr_number is None:
             raise ValueError("Missing required environment variable: PR_NUMBER")
-        comment_id = _parse_optional_int(os.environ.get("COMMENT_ID", ""), field_name="COMMENT_ID")
-
         if args.mode == "gate":
+            comment_id = _parse_optional_int(os.environ.get("COMMENT_ID", ""), field_name="COMMENT_ID")
             result = evaluate_gate(
                 ctx=ctx,
                 expected_command=args.command,
@@ -619,7 +608,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "should_run": "true" if result.should_run else "false",
                     "sync_commands": result.sync_commands,
                     "pr_number": str(result.pr_number) if result.pr_number is not None else "",
-                    "comment_id": str(result.comment_id) if result.comment_id is not None else "",
                     "target_ref": result.target_ref,
                     "target_sha": result.target_sha,
                 }
@@ -631,7 +619,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             notify_deploy_failure(
                 ctx=ctx,
                 pr_number=pr_number,
-                comment_id=comment_id,
                 ci_result=os.environ.get("CI_RESULT", "").strip(),
                 deploy_result=os.environ.get("DEPLOY_RESULT", "").strip(),
             )
@@ -643,7 +630,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             notify_docs_result(
                 ctx=ctx,
                 pr_number=pr_number,
-                comment_id=comment_id,
                 docs_result=os.environ.get("DOCS_RESULT", "").strip(),
                 docs_configured=docs_configured,
                 docs_base_url=os.environ.get("DOCS_BASE_URL", "").strip(),
@@ -655,7 +641,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             notify_tests_result(
                 ctx=ctx,
                 pr_number=pr_number,
-                comment_id=comment_id,
                 ci_result=os.environ.get("CI_RESULT", "").strip(),
                 target_sha=os.environ.get("TARGET_SHA", "").strip(),
                 request_fn=github_api_json,
