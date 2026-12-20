@@ -16,6 +16,7 @@ from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_
 from data.user_characters.models import UserCharacter
 from data.user_characters.mutations import create_user_character, delete_user_character
 from data.user_characters.queries import (
+    get_all_registered_character_user_ids,
     get_all_user_characters,
     get_first_user_characters,
     get_user_character_by_name,
@@ -434,4 +435,13 @@ async def test_get_all_user_characters_reads_all_rows(monkeypatch: pytest.Monkey
 
     result = await get_all_user_characters()
     assert result == expected
+    assert select_mock.await_count == 1
+
+
+async def test_get_all_registered_character_user_ids_reads_distinct_ids(monkeypatch: pytest.MonkeyPatch):
+    select_mock = AsyncMock(return_value={222, 333})
+    monkeypatch.setattr(executors, "select_all_registered_character_user_ids", select_mock)
+
+    result = await get_all_registered_character_user_ids()
+    assert result == {222, 333}
     assert select_mock.await_count == 1

@@ -194,6 +194,19 @@ async def edit_ephemeral_deferred_error(*, interaction: discord.Interaction, mes
         )
 
 
+async def send_deferred_error(
+    *,
+    interaction: discord.Interaction,
+    message: str,
+    is_ephemeral: bool,
+) -> None:
+    """Routes a deferred error reply to edit the ephemeral placeholder or replace the public defer privately."""
+    if is_ephemeral:
+        await edit_ephemeral_deferred_error(interaction=interaction, message=message)
+        return
+    await send_ephemeral_followup_notice(interaction=interaction, message=message)
+
+
 async def send_deferred_ephemeral_notice(
     *,
     interaction: discord.Interaction,

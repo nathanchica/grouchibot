@@ -66,3 +66,12 @@ async def handle_get_all_user_characters() -> list[UserCharacter]:
         return await executors.select_all_user_characters(session=session)
 
     return await run_read(_read)
+
+
+async def handle_get_all_registered_character_user_ids() -> set[int]:
+    """Reads all distinct user IDs with at least one registered character from PostgreSQL."""
+
+    async def _read(session: AsyncSession) -> set[int]:
+        return await executors.select_all_registered_character_user_ids(session=session)
+
+    return await run_read(_read)

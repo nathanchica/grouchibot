@@ -14,6 +14,7 @@ from handlers.common import get_command_metric_outcome
 from handlers.user_characters.slash import (
     handle_slash_characters_add,
     handle_slash_characters_list,
+    handle_slash_characters_noreg,
     handle_slash_characters_remove,
     handle_slash_characters_remove_autocomplete,
     handle_slash_characters_view,
@@ -28,7 +29,7 @@ from services.classicrank.types import (
     ClassicRankLookupSource,
 )
 from services.context import GuildContext
-from services.errors import DatabaseUnavailableError
+from services.errors import AdminPermissionError, DatabaseUnavailableError
 from services.user_characters.errors import UserCharactersError
 from services.user_characters.types import (
     FoundCharacterRegistration,
@@ -36,10 +37,12 @@ from services.user_characters.types import (
     RemoveUserCharacterResult,
     ServerCharacterEntry,
     ServerCharactersSnapshot,
+    UnregisteredServerMemberEntry,
+    UnregisteredServerMembersSnapshot,
     UserCharactersSnapshot,
 )
 from tests.handlers.helpers import assert_allowed_mentions_none
-from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
+from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
 from views.roster import CharacterRosterView
 from views.user_characters.character_view import CharacterView
 from views.user_characters.confirm_view import CharacterRegisterConfirmView
@@ -48,6 +51,7 @@ from views.user_characters.formatting import (
     format_classicrank_error_message,
     format_user_characters_error_message,
 )
+from views.user_characters.noreg_view import UnregisteredMembersListView
 
 
 def _make_interaction(
@@ -1021,3 +1025,138 @@ async def test_character_autocomplete_timeout_returns_empty_marks_db_error_and_w
             rec.levelno == logging.WARNING and rec.exc_info is None and expected_msg in rec.message
             for rec in caplog.records
         )
+
+
+async def test_handle_slash_characters_noreg_cases():
+    dm_interaction = _make_interaction(guild_id=None)
+    await handle_slash_characters_noreg(interaction=dm_interaction)
+    dm_interaction.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
+    assert get_command_metric_outcome(target=dm_interaction) is MetricOutcome.REJECTED
+
+    role = MagicMock(spec=discord.Role)
+    role.id = 500
+    snap = UnregisteredServerMembersSnapshot(
+        server_id=111,
+        entries=tuple(UnregisteredServerMemberEntry(user_id=100 + i, display_name=f"Member{i}") for i in range(26)),
+        role_id=500,
+        eligible_member_count=30,
+    )
+
+    # Default ephemeral reply edits the deferred ephemeral response without pinging.
+    eph_interaction = _make_interaction(guild_id=111, actor_id=222)
+    with (
+        patch(
+            "handlers.user_characters.slash.load_unregistered_server_members",
+            new=AsyncMock(return_value=snap),
+        ) as mock_load,
+        patch(
+            "handlers.user_characters.slash.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
+        ) as mock_color,
+    ):
+        await handle_slash_characters_noreg(interaction=eph_interaction, role=role)
+
+    eph_interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+    assert mock_load.await_args is not None
+    assert isinstance(mock_load.await_args.kwargs["ctx"], GuildContext)
+    assert mock_load.await_args.kwargs["ctx"].guild_id == 111
+    assert mock_load.await_args.kwargs["actor"] is eph_interaction.user
+    assert mock_load.await_args.kwargs["role"] is role
+    mock_color.assert_awaited_once_with(guild_id=111)
+    eph_interaction.followup.send.assert_not_awaited()
+    eph_kwargs = assert_allowed_mentions_none(eph_interaction.edit_original_response)
+    eph_view = eph_kwargs["view"]
+    assert isinstance(eph_view, UnregisteredMembersListView)
+    assert eph_view.is_ephemeral is True
+    assert eph_view.interaction is eph_interaction
+    assert eph_view.message is None
+    assert eph_view.total_count == 26
+    assert eph_view.total_pages == 2
+    assert eph_view.embed_color == EmbedColor.BLURPLE.hex_value
+    eph_view.stop()
+
+    # Public reply posts a non-pinging followup message with wait=True and captures view.message.
+    pub_interaction = _make_interaction(guild_id=111, actor_id=222)
+    sent_msg = MagicMock(spec=discord.Message)
+    pub_interaction.followup.send = AsyncMock(return_value=sent_msg)
+    with (
+        patch(
+            "handlers.user_characters.slash.load_unregistered_server_members",
+            new=AsyncMock(return_value=snap),
+        ),
+        patch(
+            "handlers.user_characters.slash.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.GOLD.hex_value),
+        ),
+    ):
+        await handle_slash_characters_noreg(interaction=pub_interaction, role=role, public=True)
+
+    pub_interaction.response.defer.assert_awaited_once_with(ephemeral=False)
+    pub_interaction.edit_original_response.assert_not_awaited()
+    pub_kwargs = assert_allowed_mentions_none(pub_interaction.followup.send)
+    assert pub_kwargs["wait"] is True
+    pub_view = pub_kwargs["view"]
+    assert isinstance(pub_view, UnregisteredMembersListView)
+    assert pub_view.is_ephemeral is False
+    assert pub_view.interaction is None
+    assert pub_view.message is sent_msg
+    assert pub_view.embed_color == EmbedColor.GOLD.hex_value
+    pub_view.stop()
+
+    # AdminPermissionError and DB/unexpected errors route to the right deferred error behavior for both modes.
+    for is_public in (False, True):
+        denied_ix = _make_interaction(guild_id=111, actor_id=222)
+        with patch(
+            "handlers.user_characters.slash.load_unregistered_server_members",
+            new=AsyncMock(side_effect=AdminPermissionError()),
+        ):
+            await handle_slash_characters_noreg(interaction=denied_ix, role=role, public=is_public)
+        assert get_command_metric_outcome(target=denied_ix) is MetricOutcome.REJECTED
+        if is_public:
+            denied_ix.delete_original_response.assert_awaited_once_with()
+            denied_ix.followup.send.assert_awaited_once_with(ADMIN_PERMISSION_ERROR, ephemeral=True)
+        else:
+            denied_kwargs = assert_allowed_mentions_none(denied_ix.edit_original_response)
+            assert denied_kwargs["content"] == ADMIN_PERMISSION_ERROR
+
+        db_ix = _make_interaction(guild_id=111, actor_id=222)
+        with patch(
+            "handlers.user_characters.slash.load_unregistered_server_members",
+            new=AsyncMock(side_effect=DatabaseUnavailableError("db down")),
+        ):
+            await handle_slash_characters_noreg(interaction=db_ix, role=role, public=is_public)
+        assert get_command_metric_outcome(target=db_ix) is MetricOutcome.DB_ERROR
+        if is_public:
+            db_ix.delete_original_response.assert_awaited_once_with()
+            db_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+        else:
+            db_kwargs = assert_allowed_mentions_none(db_ix.edit_original_response)
+            assert db_kwargs["content"] == GENERIC_ERROR
+
+    # Edit failure on ephemeral response and send failure on public response stop the view and propagate.
+    eph_fail = _make_interaction(guild_id=111, actor_id=222)
+    eph_fail.edit_original_response = AsyncMock(side_effect=RuntimeError("edit failed"))
+    with (
+        patch("handlers.user_characters.slash.load_unregistered_server_members", new=AsyncMock(return_value=snap)),
+        patch(
+            "handlers.user_characters.slash.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
+        ),
+        pytest.raises(RuntimeError, match="edit failed"),
+    ):
+        await handle_slash_characters_noreg(interaction=eph_fail)
+    assert eph_fail.edit_original_response.await_args.kwargs["view"].is_finished() is True
+
+    pub_fail = _make_interaction(guild_id=111, actor_id=222)
+    pub_fail.followup.send = AsyncMock(side_effect=RuntimeError("send failed"))
+    with (
+        patch("handlers.user_characters.slash.load_unregistered_server_members", new=AsyncMock(return_value=snap)),
+        patch(
+            "handlers.user_characters.slash.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
+        ),
+        pytest.raises(RuntimeError, match="send failed"),
+    ):
+        await handle_slash_characters_noreg(interaction=pub_fail, public=True)
+    assert pub_fail.followup.send.await_args is not None
+    assert pub_fail.followup.send.await_args.kwargs["view"].is_finished() is True

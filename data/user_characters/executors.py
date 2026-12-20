@@ -50,6 +50,20 @@ async def select_all_user_characters(*, session: AsyncSession) -> list[UserChara
     return list(result.all())
 
 
+async def select_all_registered_character_user_ids(*, session: AsyncSession) -> set[int]:
+    """Selects all distinct user IDs that have at least one registered character.
+
+    Args:
+        session: Active SQLAlchemy async session.
+
+    Returns:
+        Set of Discord user snowflake IDs with one or more rows in `user_characters`.
+    """
+    statement = select(UserCharacter.user_id).distinct()
+    result = await session.scalars(statement)
+    return set(result.all())
+
+
 async def select_first_user_characters(
     *,
     session: AsyncSession,

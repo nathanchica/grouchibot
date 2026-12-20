@@ -20,6 +20,7 @@ from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.user_characters.actions import (
     load_server_characters,
+    load_unregistered_server_members,
     load_user_characters,
     prepare_add_user_character,
     remove_user_character,
@@ -34,6 +35,7 @@ from utils.interactions import (
     ensure_interaction_deferred,
     get_interaction_deferred_mode,
     send_deferred_ephemeral_notice,
+    send_deferred_error,
     send_ephemeral_followup_error,
     send_followup_view,
 )
@@ -48,6 +50,7 @@ from views.user_characters.formatting import (
     format_user_characters_error_message,
 )
 from views.user_characters.list_view import build_server_characters_list_view
+from views.user_characters.noreg_view import UnregisteredMembersListView
 
 logger = logging.getLogger(__name__)
 
@@ -349,6 +352,60 @@ async def handle_slash_characters_list(
         embed=embed,
         allowed_mentions=discord.AllowedMentions.none(),
     )
+
+
+async def handle_slash_characters_noreg(
+    *,
+    interaction: discord.Interaction,
+    role: discord.Role | None = None,
+    public: bool = False,
+) -> None:
+    """Lists server members without a registered character, optionally filtered by `role`."""
+    if not await validate_interaction_guild(interaction=interaction):
+        return
+
+    is_ephemeral = not public
+    ctx = GuildContext.from_interaction(interaction=interaction)
+    await ensure_interaction_deferred(interaction=interaction, ephemeral=is_ephemeral)
+    try:
+        snapshot = await load_unregistered_server_members(
+            ctx=ctx,
+            actor=interaction.user,
+            role=role,
+        )
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
+    except AdminPermissionError:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await send_deferred_error(
+            interaction=interaction,
+            message=ADMIN_PERMISSION_ERROR,
+            is_ephemeral=is_ephemeral,
+        )
+        return
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
+        logger.exception("Failed to load unregistered server members in server %s", ctx.guild_id)
+        await send_deferred_error(
+            interaction=interaction,
+            message=GENERIC_ERROR,
+            is_ephemeral=is_ephemeral,
+        )
+        return
+
+    view_ctx = ViewContext.from_interaction(
+        interaction=interaction,
+        embed_color=embed_color,
+    )
+    view = UnregisteredMembersListView(
+        view_ctx=view_ctx,
+        snapshot=snapshot,
+        is_ephemeral=is_ephemeral,
+        interaction=interaction if is_ephemeral else None,
+    )
+    if is_ephemeral:
+        await edit_original_view(interaction=interaction, view=view)
+        return
+    view.message = await send_followup_view(interaction=interaction, view=view)
 
 
 async def handle_slash_characters_view(

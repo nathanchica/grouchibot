@@ -50,6 +50,8 @@ from services.user_characters.types import (
     ServerCharacterEntry,
     ServerCharactersSnapshot,
     UnavailableCharacterRegistration,
+    UnregisteredServerMemberEntry,
+    UnregisteredServerMembersSnapshot,
     UserCharactersSnapshot,
 )
 from utils.metrics import MetricsCollector, set_metrics_collector
@@ -1345,3 +1347,216 @@ async def test_user_character_mutations_notify_rotation_hooks_on_commit(
     assert dup_exc.value.code is UserCharactersErrorCode.ALREADY_EXISTS
 
     assert events == [(222, None), (222, None), (333, None)]
+
+
+def test_unregistered_server_member_dtos_are_frozen() -> None:
+    entry = UnregisteredServerMemberEntry(user_id=101, display_name="Alice")
+    snapshot = UnregisteredServerMembersSnapshot(
+        server_id=111,
+        entries=(entry,),
+        role_id=222,
+        eligible_member_count=5,
+    )
+    assert dataclasses.is_dataclass(entry)
+    assert dataclasses.is_dataclass(snapshot)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        entry.display_name = "Bob"  # type: ignore[misc]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        snapshot.role_id = 333  # type: ignore[misc]
+
+
+def _make_noreg_member(
+    *,
+    user_id: int,
+    display_name: str,
+    bot: bool = False,
+    system: bool = False,
+    role_ids: tuple[int, ...] = (),
+    use_snowflake_list: bool = True,
+) -> MagicMock:
+    member = MagicMock(spec=discord.Member)
+    member.id = user_id
+    member.display_name = display_name
+    member.name = display_name.lower()
+    member.bot = bot
+    member.system = system
+    if use_snowflake_list:
+        raw_roles = discord.utils.SnowflakeList(list(role_ids))
+        member._roles = raw_roles
+        member.roles = [SimpleNamespace(id=rid) for rid in role_ids]
+    else:
+        member._roles = None
+        member.roles = [SimpleNamespace(id=rid) for rid in role_ids]
+    return member
+
+
+def _make_role(*, role_id: int, guild_id: int = 111, is_default: bool = False) -> MagicMock:
+    role = MagicMock(spec=discord.Role)
+    role.id = role_id
+    role.guild = SimpleNamespace(id=guild_id)
+    role.is_default = MagicMock(return_value=is_default)
+    return role
+
+
+async def test_load_unregistered_server_members_auth_guild_and_role_validation(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    actor = MagicMock(spec=discord.Member, id=999)
+    get_ids_mock = AsyncMock(return_value=set())
+    monkeypatch.setattr(actions, "get_all_registered_character_user_ids", get_ids_mock)
+
+    # Non-admin raises AdminPermissionError without touching guild members or DB.
+    monkeypatch.setattr(actions, "authorize_server_admin", AsyncMock(side_effect=AdminPermissionError()))
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 111
+    ctx = GuildContext(guild_id=111, guild=guild)
+    with pytest.raises(AdminPermissionError):
+        await actions.load_unregistered_server_members(ctx=ctx, actor=actor)
+    get_ids_mock.assert_not_awaited()
+
+    # Cross-guild role raises ValueError.
+    monkeypatch.setattr(actions, "authorize_server_admin", AsyncMock())
+    wrong_guild_role = _make_role(role_id=500, guild_id=999)
+    with pytest.raises(ValueError, match="does not match guild_id"):
+        await actions.load_unregistered_server_members(ctx=ctx, actor=actor, role=wrong_guild_role)
+    get_ids_mock.assert_not_awaited()
+
+    # Unresolvable guild logs warning and returns empty snapshot with 0 DB calls.
+    bot = MagicMock(spec=discord.Client)
+    bot.get_guild = MagicMock(return_value=None)
+    missing_guild_ctx = GuildContext(guild_id=999, guild=None, bot=bot)
+    target_role = _make_role(role_id=555, guild_id=999)
+    with caplog.at_level("WARNING", logger="services.user_characters.actions"):
+        missing_snap = await actions.load_unregistered_server_members(
+            ctx=missing_guild_ctx,
+            actor=actor,
+            role=target_role,
+        )
+    assert missing_snap == UnregisteredServerMembersSnapshot(
+        server_id=999,
+        entries=(),
+        role_id=555,
+        member_cache_incomplete=True,
+    )
+    assert "999" in caplog.text
+    get_ids_mock.assert_not_awaited()
+
+
+async def test_load_unregistered_server_members_filtering_chunking_and_sorting(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    actor = MagicMock(spec=discord.Member, id=999)
+    monkeypatch.setattr(actions, "authorize_server_admin", AsyncMock())
+
+    alice = _make_noreg_member(user_id=200, display_name="alice", role_ids=(500,))
+    alice_dup = _make_noreg_member(user_id=200, display_name="alice", role_ids=(500,))
+    bob = _make_noreg_member(user_id=100, display_name="Bob", role_ids=(500,), use_snowflake_list=False)
+    cara = _make_noreg_member(user_id=300, display_name="Cara", role_ids=(500,))
+    dan = _make_noreg_member(user_id=150, display_name="Alice", role_ids=(600,))
+    bot_member = _make_noreg_member(user_id=400, display_name="HelperBot", bot=True, role_ids=(500,))
+    sys_member = _make_noreg_member(user_id=401, display_name="Discord", system=True, role_ids=(500,))
+
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 111
+    guild.chunked = True
+    guild.chunk = AsyncMock()
+    guild.members = [cara, alice, alice_dup, bob, dan, bot_member, sys_member]
+    ctx = GuildContext(guild_id=111, guild=guild)
+
+    get_ids_mock = AsyncMock(return_value={300})
+    monkeypatch.setattr(actions, "get_all_registered_character_user_ids", get_ids_mock)
+
+    # Unfiltered: excludes bot/system/duplicates, keeps registered out, sorts case-insensitively with user_id tie-break.
+    all_snap = await actions.load_unregistered_server_members(ctx=ctx, actor=actor)
+    assert all_snap == UnregisteredServerMembersSnapshot(
+        server_id=111,
+        entries=(
+            UnregisteredServerMemberEntry(user_id=150, display_name="Alice"),
+            UnregisteredServerMemberEntry(user_id=200, display_name="alice"),
+            UnregisteredServerMemberEntry(user_id=100, display_name="Bob"),
+        ),
+        role_id=None,
+        eligible_member_count=4,
+        member_cache_incomplete=False,
+    )
+    guild.chunk.assert_not_awaited()
+
+    # @everyone (both is_default()=True and role.id == guild_id) normalizes to unfiltered (role_id=None).
+    for everyone_role in (
+        _make_role(role_id=777, guild_id=111, is_default=True),
+        _make_role(role_id=111, guild_id=111, is_default=False),
+    ):
+        everyone_snap = await actions.load_unregistered_server_members(ctx=ctx, actor=actor, role=everyone_role)
+        assert everyone_snap.role_id is None
+        assert everyone_snap.eligible_member_count == 4
+
+    # Role filter checks both SnowflakeList `_roles` (alice, cara) and fallback `.roles` (bob).
+    role_500 = _make_role(role_id=500, guild_id=111)
+    role_snap = await actions.load_unregistered_server_members(ctx=ctx, actor=actor, role=role_500)
+    assert role_snap == UnregisteredServerMembersSnapshot(
+        server_id=111,
+        entries=(
+            UnregisteredServerMemberEntry(user_id=200, display_name="alice"),
+            UnregisteredServerMemberEntry(user_id=100, display_name="Bob"),
+        ),
+        role_id=500,
+        eligible_member_count=3,
+    )
+
+    # All eligible members registered -> returns empty entries with positive eligible_member_count.
+    get_ids_mock.return_value = {100, 150, 200, 300}
+    registered_snap = await actions.load_unregistered_server_members(ctx=ctx, actor=actor, role=role_500)
+    assert registered_snap == UnregisteredServerMembersSnapshot(
+        server_id=111,
+        entries=(),
+        role_id=500,
+        eligible_member_count=3,
+    )
+
+    # Zero eligible members short-circuits before querying the DB.
+    get_ids_mock.reset_mock()
+    empty_role = _make_role(role_id=999, guild_id=111)
+    empty_snap = await actions.load_unregistered_server_members(ctx=ctx, actor=actor, role=empty_role)
+    assert empty_snap == UnregisteredServerMembersSnapshot(
+        server_id=111,
+        entries=(),
+        role_id=999,
+        eligible_member_count=0,
+    )
+    get_ids_mock.assert_not_awaited()
+
+    # Unchunked guild triggers chunk(cache=True) and falls back gracefully on timeout/failure.
+    guild.chunked = False
+    guild.chunk = AsyncMock(return_value=[])
+    get_ids_mock.return_value = {100, 150, 300}
+    chunked_snap = await actions.load_unregistered_server_members(ctx=ctx, actor=actor)
+    guild.chunk.assert_awaited_once_with(cache=True)
+    assert [e.user_id for e in chunked_snap.entries] == [200]
+    assert chunked_snap.member_cache_incomplete is False
+
+    for chunk_exc in (TimeoutError("chunk timed out"), RuntimeError("gateway error")):
+        caplog.clear()
+        guild.chunk = AsyncMock(side_effect=chunk_exc)
+        with caplog.at_level("WARNING", logger="services.user_characters.actions"):
+            fallback_snap = await actions.load_unregistered_server_members(ctx=ctx, actor=actor)
+        assert [e.user_id for e in fallback_snap.entries] == [200]
+        assert fallback_snap.member_cache_incomplete is True
+        assert "Failed to chunk members for guild 111" in caplog.text
+
+    # Empty cached members after a failed chunk also preserve member_cache_incomplete=True without DB calls.
+    caplog.clear()
+    get_ids_mock.reset_mock()
+    guild.members = []
+    guild.chunk = AsyncMock(side_effect=TimeoutError("chunk timed out"))
+    with caplog.at_level("WARNING", logger="services.user_characters.actions"):
+        empty_fallback_snap = await actions.load_unregistered_server_members(ctx=ctx, actor=actor)
+    assert empty_fallback_snap == UnregisteredServerMembersSnapshot(
+        server_id=111,
+        entries=(),
+        role_id=None,
+        eligible_member_count=0,
+        member_cache_incomplete=True,
+    )
+    get_ids_mock.assert_not_awaited()

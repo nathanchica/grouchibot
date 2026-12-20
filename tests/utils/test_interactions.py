@@ -15,6 +15,7 @@ from utils.interactions import (
     ensure_interaction_deferred,
     get_interaction_deferred_mode,
     send_deferred_ephemeral_notice,
+    send_deferred_error,
     send_ephemeral_followup_error,
     send_ephemeral_followup_notice,
     send_ephemeral_notice,
@@ -225,6 +226,42 @@ async def test_edit_ephemeral_deferred_error_handles_success_and_http_exception(
     with caplog.at_level(logging.WARNING):
         await edit_ephemeral_deferred_error(interaction=failing, message="ignored")
     assert "Failed to edit deferred ephemeral response with error in server 777" in caplog.text
+
+
+async def test_send_deferred_error_routes_and_ignores_http_exception(caplog: pytest.LogCaptureFixture):
+    eph_ix = _make_interaction()
+    await send_deferred_error(interaction=eph_ix, message="private error", is_ephemeral=True)
+    eph_ix.edit_original_response.assert_awaited_once()
+    eph_kwargs = eph_ix.edit_original_response.await_args.kwargs
+    assert eph_kwargs["content"] == "private error"
+    _assert_no_mentions(eph_kwargs["allowed_mentions"])
+    eph_ix.delete_original_response.assert_not_awaited()
+    eph_ix.followup.send.assert_not_awaited()
+
+    eph_fail = _make_interaction(guild_id=None)
+    eph_fail.guild_id = 777
+    eph_fail.edit_original_response = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=500, reason="Error"), {"code": 0, "message": "Err"})
+    )
+    with caplog.at_level(logging.WARNING):
+        await send_deferred_error(interaction=eph_fail, message="ignored", is_ephemeral=True)
+    assert "Failed to edit deferred ephemeral response with error in server 777" in caplog.text
+
+    pub_ix = _make_interaction()
+    await send_deferred_error(interaction=pub_ix, message="public-mode error", is_ephemeral=False)
+    pub_ix.delete_original_response.assert_awaited_once_with()
+    pub_ix.followup.send.assert_awaited_once_with("public-mode error", ephemeral=True)
+    pub_ix.edit_original_response.assert_not_awaited()
+
+    pub_fail = _make_interaction(guild_id=None)
+    pub_fail.guild_id = 888
+    pub_fail.followup.send = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=500, reason="Error"), {"code": 0, "message": "Err"})
+    )
+    with caplog.at_level(logging.WARNING):
+        await send_deferred_error(interaction=pub_fail, message="ignored", is_ephemeral=False)
+    pub_fail.delete_original_response.assert_awaited_once_with()
+    assert "Failed to send ephemeral followup notice in server 888" in caplog.text
 
 
 async def test_edit_original_view_and_send_followup_view_stop_view_on_error():

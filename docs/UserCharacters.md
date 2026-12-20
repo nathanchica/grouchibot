@@ -8,7 +8,7 @@ Each Discord user can register and display their game characters using **grouchi
 
 - **Must be run in a server channel:** Like other bot commands, `/characters` and `@grouchibot characters` (`chars`) commands can only be invoked inside a Discord server channel (not Direct Messages).
 - **Global per-user list:** Characters you add in one server are visible in every server where **grouchibot** is present.
-- **Visibility:** `/characters add` and `/characters remove` (including the registration confirmation card and responses) are **ephemeral** (visible only to you). `/characters list`, `/characters view`, and mention commands reply publicly in-channel (without pinging users); invalid command inputs on slash commands fail ephemerally.
+- **Visibility:** `/characters add` and `/characters remove` (including the registration confirmation card and responses) are **ephemeral** (visible only to you). `/characters noreg` replies **ephemerally** by default and posts publicly in-channel (without pinging users) when `public: true` is set. `/characters list`, `/characters view`, and mention commands reply publicly in-channel (without pinging users); invalid command inputs on slash commands fail ephemerally.
 - **Capacity:** Up to **10** characters per user.
 - **Naming rules:**
   - **1–25 characters** per name (single-line text; spaces are allowed, extra whitespace is collapsed, and unsafe/control characters are stripped).
@@ -47,6 +47,7 @@ Server admins can add or remove characters on another member's list, for example
 - **Global lists:** Character lists are global across servers, so an admin's change is visible everywhere **grouchibot** runs.
 - **Autocomplete:** For admins, `/characters remove` autocomplete suggests the selected `user`'s characters. Non-admins get no suggestions for other members.
 - **Audit log:** Admin additions and removals are written to the bot's log with the admin, target, and character.
+- **Unregistered members list (`/characters noreg`):** Lists non-bot server members who do not have a registered character, optionally filtered by `role`, paginated 25 per page with caller-only admin **Previous** / **Next** buttons (only the admin who ran the command can turn pages) and non-pinging user mentions. Replies ephemerally by default; set `public: true` to post publicly in the channel. Passing `@everyone` shows all unregistered members in the server.
 
 ---
 
@@ -57,6 +58,7 @@ Server admins can add or remove characters on another member's list, for example
 | `/characters add <character_name> [@user]` | Looks up a character on ClassicRank and prompts you ephemerally to confirm before registering it to your account. `user` is admin only (see [Admin Moderation](#admin-moderation)). |
 | `/characters remove <character_name> [@user]` | Ephemerally removes one of your registered characters by name (with live autocomplete). `user` is admin only (see [Admin Moderation](#admin-moderation)). |
 | `/characters list [@user]` | Lists all registered characters in this server (paginated, sorted by cached level), or a specific member's characters in insert order when `user` is provided. |
+| `/characters noreg [@role] [public]` | **Admin only.** Lists server members without a registered character (optionally filtered by `role`), paginated 25 per page with non-pinging mentions. Ephemeral by default; set `public: true` to post publicly. |
 | `/characters view <character_name>` | Views a Windia character's photo, job, level, and in-game fame from ClassicRank (with autocomplete from your registered characters, or your typed name when none match). |
 
 ---

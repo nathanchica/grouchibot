@@ -8,6 +8,7 @@ from data.user_characters.executors import (
     delete_user_character_row,
     insert_user_character_row,
     lock_user_characters_for_update,
+    select_all_registered_character_user_ids,
     select_all_user_characters,
     select_first_user_characters,
     select_user_character_by_normalized_name,
@@ -193,3 +194,25 @@ async def test_select_all_user_characters_compiles_pg_sql_order_and_options():
     assert "user_characters.created_at ASC, user_characters.id ASC" in sql
     assert params == {}
     assert statement._execution_options.get("populate_existing") is True
+
+
+async def test_select_all_registered_character_user_ids_compiles_distinct_query():
+    session = _mock_session()
+    empty_result = MagicMock()
+    empty_result.all.return_value = []
+    session.scalars.return_value = empty_result
+
+    assert await select_all_registered_character_user_ids(session=session) == set()
+
+    populated_result = MagicMock()
+    populated_result.all.return_value = [222, 333, 222]
+    session.scalars.return_value = populated_result
+
+    result = await select_all_registered_character_user_ids(session=session)
+    assert result == {222, 333}
+
+    statement = session.scalars.await_args.args[0]
+    sql, params = compile_pg(statement)
+    assert "SELECT DISTINCT user_characters.user_id" in sql
+    assert "FROM user_characters" in sql
+    assert params == {}

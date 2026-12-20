@@ -2,6 +2,8 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from data.classicrank.types import ClassicRankCharacter
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
@@ -24,15 +26,18 @@ from services.user_characters.types import (
     ServerCharacterEntry,
     ServerCharactersSnapshot,
     UnavailableCharacterRegistration,
+    UnregisteredServerMemberEntry,
     UserCharactersSnapshot,
 )
 from utils.constants import GUILD_ONLY_ERROR
-from views.roster import CharacterRosterEntry
+from views.roster import ROSTER_INDEX_PAD_CHAR, CharacterRosterEntry
 from views.user_characters.formatting import (
     CHARACTER_REGISTER_CONFIRM_PROMPT,
     MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH,
     SERVER_CHARACTERS_HEADER_NAME_MAX_LENGTH,
     SERVER_CHARACTERS_LIST_TITLE,
+    UNREGISTERED_MEMBERS_INCOMPLETE_NOTICE,
+    UNREGISTERED_MEMBERS_LIST_TITLE,
     USER_CHARACTERS_EMBED_COLOR,
     build_server_characters_roster_entries,
     build_user_characters_list_embed,
@@ -45,6 +50,10 @@ from views.user_characters.formatting import (
     format_character_view_header,
     format_classicrank_error_message,
     format_server_characters_list_header,
+    format_unregistered_member_row,
+    format_unregistered_members_body,
+    format_unregistered_members_empty_text,
+    format_unregistered_members_header,
     format_unverified_character_header,
     format_user_character_list_entry,
     format_user_characters_error_message,
@@ -728,3 +737,75 @@ def test_format_server_characters_list_header() -> None:
     long_name_part = long_header.removeprefix("## ")
     assert len(long_name_part) <= SERVER_CHARACTERS_HEADER_NAME_MAX_LENGTH
     assert long_name_part.endswith("…")
+
+
+def test_unregistered_members_formatting_helpers() -> None:
+    assert format_unregistered_members_header() == UNREGISTERED_MEMBERS_LIST_TITLE
+    assert format_unregistered_members_header(role_id=500) == f"{UNREGISTERED_MEMBERS_LIST_TITLE}\n-# Role: <@&500>"
+    assert format_unregistered_members_header(member_cache_incomplete=True) == (
+        f"{UNREGISTERED_MEMBERS_LIST_TITLE}\n-# Note: {UNREGISTERED_MEMBERS_INCOMPLETE_NOTICE}"
+    )
+    incomplete_role_header = format_unregistered_members_header(role_id=500, member_cache_incomplete=True)
+    assert incomplete_role_header == (
+        f"{UNREGISTERED_MEMBERS_LIST_TITLE}\n-# Role: <@&500>\n-# Note: {UNREGISTERED_MEMBERS_INCOMPLETE_NOTICE}"
+    )
+    assert "\u2014" not in incomplete_role_header
+
+    assert format_unregistered_members_empty_text(role_id=None, eligible_member_count=0) == (
+        "No members were found in this server."
+    )
+    assert format_unregistered_members_empty_text(role_id=500, eligible_member_count=0) == (
+        "No members with <@&500> were found."
+    )
+    assert format_unregistered_members_empty_text(role_id=None, eligible_member_count=4) == (
+        "All server members have registered a character."
+    )
+    assert format_unregistered_members_empty_text(role_id=500, eligible_member_count=4) == (
+        "All members with <@&500> have registered a character."
+    )
+    for role_id, eligible, expected in (
+        (None, 0, "Could not load the server member list right now. Please try again shortly."),
+        (500, 0, "No cached members with <@&500> were found."),
+        (None, 4, "All cached server members have registered a character."),
+        (500, 4, "All cached members with <@&500> have registered a character."),
+    ):
+        text = format_unregistered_members_empty_text(
+            role_id=role_id,
+            eligible_member_count=eligible,
+            member_cache_incomplete=True,
+        )
+        assert text == expected
+        assert "\u2014" not in text
+
+    assert format_unregistered_member_row(user_id=101) == f"`{ROSTER_INDEX_PAD_CHAR}1` <@101>"
+    assert format_unregistered_member_row(user_id=101, index=99, index_width=3) == (
+        f"`{ROSTER_INDEX_PAD_CHAR}99` <@101>"
+    )
+    assert format_unregistered_member_row(user_id=101, index=100, index_width=3) == "`100` <@101>"
+
+    assert format_unregistered_members_body(entries=(), empty_text="Empty") == "Empty"
+
+    two_digit_body = format_unregistered_members_body(
+        entries=(
+            UnregisteredServerMemberEntry(user_id=1, display_name="Alice"),
+            UnregisteredServerMemberEntry(user_id=2, display_name="Bob"),
+        ),
+        empty_text="Empty",
+        start_index=9,
+    )
+    assert two_digit_body == f"`{ROSTER_INDEX_PAD_CHAR}9` <@1>\n`10` <@2>"
+
+    three_digit_body = format_unregistered_members_body(
+        entries=(
+            UnregisteredServerMemberEntry(user_id=1, display_name="Alice"),
+            UnregisteredServerMemberEntry(user_id=2, display_name="Bob"),
+        ),
+        empty_text="Empty",
+        start_index=99,
+    )
+    assert three_digit_body == f"`{ROSTER_INDEX_PAD_CHAR}99` <@1>\n`100` <@2>"
+    assert "\u2014" not in three_digit_body
+
+    for bad_start in (0, -1, True):
+        with pytest.raises(ValueError, match="start_index must be positive"):
+            format_unregistered_members_body(entries=(), empty_text="Empty", start_index=bad_start)
