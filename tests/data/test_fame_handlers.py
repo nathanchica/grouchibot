@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
-from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -26,6 +26,8 @@ from data.fame.queries import (
     get_user_fame_totals,
     has_fame_transaction,
 )
+from data.fame.validators import AdjustUsersFameInput
+from tests.data.helpers import FakePGError, await_kwargs
 from utils.constants import MAX_BIGINT, MIN_BIGINT
 
 
@@ -44,12 +46,12 @@ async def test_fame_queries_and_pagination(monkeypatch: pytest.MonkeyPatch):
     t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     total_row = UserFameTotal(server_id=111, user_id=222, total_fame=10, last_famed_at=t0)
     monkeypatch.setattr(executors, "select_user_fame_total", AsyncMock(return_value=total_row))
-    assert await get_user_fame_total(server_id="111", user_id="222") is total_row
+    assert await get_user_fame_total(server_id=111, user_id=222) is total_row
 
     exists_mock = AsyncMock(return_value=True)
     monkeypatch.setattr(executors, "select_fame_transaction_exists", exists_mock)
     assert await has_fame_transaction(server_id=111, idempotency_key="  mention_command:999 ") is True
-    assert exists_mock.await_args.kwargs["idempotency_key"] == "mention_command:999"
+    assert await_kwargs(exists_mock)["idempotency_key"] == "mention_command:999"
 
     count_mock = AsyncMock(return_value=5)
     page_mock = AsyncMock(return_value=[(222, 10), (333, 5)])
@@ -69,9 +71,9 @@ async def test_fame_queries_and_pagination(monkeypatch: pytest.MonkeyPatch):
     assert board.total_pages == 3
     assert board.total_count == 5
     assert [(e.user_id, e.total_fame, e.delta) for e in board.entries] == [(222, 10, 3), (333, 5, 0)]
-    assert page_mock.await_args.kwargs["offset"] == 4
-    assert deltas_mock.await_args.kwargs["since"] == t0 - timedelta(days=7)
-    assert deltas_mock.await_args.kwargs["until"] == t0
+    assert await_kwargs(page_mock)["offset"] == 4
+    assert await_kwargs(deltas_mock)["since"] == t0 - timedelta(days=7)
+    assert await_kwargs(deltas_mock)["until"] == t0
 
     # Empty board short-circuits without querying page/deltas
     count_mock.return_value = 0
@@ -94,8 +96,8 @@ async def test_fame_queries_and_pagination(monkeypatch: pytest.MonkeyPatch):
     )
     msg_mock = AsyncMock(return_value=fame_message)
     monkeypatch.setattr(executors, "select_fame_message", msg_mock)
-    assert await get_fame_message(message_id="999") is fame_message
-    assert msg_mock.await_args.kwargs["message_id"] == 999
+    assert await get_fame_message(message_id=999) is fame_message
+    assert await_kwargs(msg_mock)["message_id"] == 999
 
 
 async def test_increment_and_decrement_users_fame(monkeypatch: pytest.MonkeyPatch):
@@ -106,22 +108,36 @@ async def test_increment_and_decrement_users_fame(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(executors, "increment_user_fame_totals", inc_mock)
 
     res = await increment_users_fame(
-        server_id="111",
-        giver_id="222",
-        receiver_ids=["333", 444, 333],
+        server_id=111,
+        giver_id=222,
+        receiver_ids=[333, 444, 333],
         amount=2,
-        source="fame_mention_command",
+        source=FameSource.FAME_MENTION_COMMAND,
         curr_time=t0,
         source_id=999,
         idempotency_key="mention_command:999",
     )
     assert res == {333: 4, 444: 1}
-    txs = insert_tx_mock.await_args.kwargs["transactions"]
+    txs = await_kwargs(insert_tx_mock)["transactions"]
     assert [tx.receiver_id for tx in txs] == [333, 444]
     assert all(tx.amount == 2 and tx.source == FameSource.FAME_MENTION_COMMAND and tx.timestamp == t0 for tx in txs)
     assert txs[0].source_id == "999"
-    assert inc_mock.await_args.kwargs["delta"] == 2
-    assert inc_mock.await_args.kwargs["curr_time"] == t0
+    assert await_kwargs(inc_mock)["delta"] == 2
+    assert await_kwargs(inc_mock)["curr_time"] == t0
+
+    # Validator still coerces case-insensitive source strings when validated directly.
+    parsed_str_source = AdjustUsersFameInput.model_validate(
+        {
+            "server_id": 111,
+            "giver_id": 222,
+            "receiver_ids": [333],
+            "amount": 1,
+            "sign": 1,
+            "source": "fame_mention_command",
+            "curr_time": t0,
+        }
+    )
+    assert parsed_str_source.source == FameSource.FAME_MENTION_COMMAND
 
     inc_mock.return_value = {333: 3}
     dec_res = await decrement_users_fame(
@@ -132,8 +148,8 @@ async def test_increment_and_decrement_users_fame(monkeypatch: pytest.MonkeyPatc
         curr_time=t0,
     )
     assert dec_res == {333: 3}
-    assert inc_mock.await_args.kwargs["delta"] == -1
-    assert inc_mock.await_args.kwargs["curr_time"] == t0
+    assert await_kwargs(inc_mock)["delta"] == -1
+    assert await_kwargs(inc_mock)["curr_time"] == t0
 
     with pytest.raises(ValueError, match="giver_id"):
         await increment_users_fame(
@@ -153,8 +169,8 @@ async def test_increment_and_decrement_users_fame(monkeypatch: pytest.MonkeyPatc
             curr_time=t0,
         )
 
-    dup_orig = SimpleNamespace(sqlstate="23505", diag=SimpleNamespace(constraint_name="uq_fame"))
-    insert_tx_mock.side_effect = IntegrityError("stmt", {}, dup_orig)  # type: ignore[arg-type]
+    dup_orig = FakePGError(sqlstate="23505", constraint_name="uq_fame")
+    insert_tx_mock.side_effect = IntegrityError("stmt", {}, dup_orig)
     with pytest.raises(DuplicateRecordError):
         await increment_users_fame(
             server_id=111,
@@ -173,25 +189,26 @@ async def test_set_users_fame_computes_audit_deltas(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(executors, "insert_fame_transactions", insert_tx_mock)
 
     result = await set_users_fame(
-        server_id="111",
-        giver_id="222",
-        fame_by_user_id={"333": 10, 222: -3},
+        server_id=111,
+        giver_id=222,
+        fame_by_user_id={333: 10, 222: -3},
         source=FameSource.FAME_SET_COMMAND,
         curr_time=t0,
     )
     assert result == {333: 10, 222: -3}
-    assert overwrite_mock.await_args.kwargs["curr_time"] == t0
-    txs = insert_tx_mock.await_args.kwargs["transactions"]
+    assert await_kwargs(overwrite_mock)["curr_time"] == t0
+    txs = await_kwargs(insert_tx_mock)["transactions"]
     assert [(tx.receiver_id, tx.amount, tx.transaction_type, tx.timestamp) for tx in txs] == [
         (333, 6, FameTransactionType.ADMIN_OVERRIDE, t0),
         (222, -3, FameTransactionType.ADMIN_OVERRIDE, t0),
     ]
 
+    duplicate_map: Any = {333: 1, "333": 2}
     with pytest.raises(ValueError, match="Duplicate"):
         await set_users_fame(
             server_id=111,
             giver_id=222,
-            fame_by_user_id={333: 1, "333": 2},
+            fame_by_user_id=duplicate_map,
             source=FameSource.FAME_SET_COMMAND,
             curr_time=t0,
         )
@@ -212,15 +229,15 @@ async def test_create_fame_message_and_record_reaction(monkeypatch: pytest.Monke
     monkeypatch.setattr(executors, "insert_fame_message", insert_msg_mock)
 
     created = await create_fame_message(
-        message_id="999",
-        server_id="111",
-        channel_id="555",
-        actor_id="222",
-        target_ids=["222", "333", 444, 333],
+        message_id=999,
+        server_id=111,
+        channel_id=555,
+        actor_id=222,
+        target_ids=[222, 333, 444, 333],
         reaction_emoji="<:star:12345>",
         emoji_display="<:star:12345>",
         curr_time=t0,
-        reply_message_id="1001",
+        reply_message_id=1001,
     )
     assert created.message_id == 999
     assert created.reply_message_id == 1001
@@ -303,7 +320,7 @@ async def test_create_fame_message_and_record_reaction(monkeypatch: pytest.Monke
     assert bystander_res.display_target_ids == (333, 444)
     assert bystander_res.receiver_ids == (222, 333, 444)
     assert bystander_res.join_count == 1
-    txs = insert_tx_mock.await_args.kwargs["transactions"]
+    txs = await_kwargs(insert_tx_mock)["transactions"]
     assert [(tx.giver_id, tx.receiver_id, tx.source, tx.source_id, tx.amount) for tx in txs] == [
         (777, 222, FameSource.FAME_REPLY_REACTION, "999", 1),
         (777, 333, FameSource.FAME_REPLY_REACTION, "999", 1),
@@ -341,8 +358,8 @@ async def test_create_fame_message_and_record_reaction(monkeypatch: pytest.Monke
     insert_tx_mock.assert_not_awaited()
 
     # Duplicate reaction raises DuplicateRecordError without incrementing join_count
-    dup_orig = SimpleNamespace(sqlstate="23505", diag=SimpleNamespace(constraint_name="uq_fame"))
-    insert_tx_mock.side_effect = IntegrityError("stmt", {}, dup_orig)  # type: ignore[arg-type]
+    dup_orig = FakePGError(sqlstate="23505", constraint_name="uq_fame")
+    insert_tx_mock.side_effect = IntegrityError("stmt", {}, dup_orig)
     inc_count_mock.reset_mock()
     with pytest.raises(DuplicateRecordError):
         await record_fame_message_reaction(message_id=1000, server_id=111, giver_id=777, curr_time=t0)
@@ -394,7 +411,7 @@ async def test_mention_source_auto_derives_idempotency_key_and_set_fame_checks_b
         curr_time=t0,
         source_id=999,
     )
-    assert insert_tx_mock.await_args.kwargs["transactions"][0].idempotency_key == "mention_command:999"
+    assert await_kwargs(insert_tx_mock)["transactions"][0].idempotency_key == "mention_command:999"
 
     await decrement_users_fame(
         server_id=111,
@@ -404,7 +421,7 @@ async def test_mention_source_auto_derives_idempotency_key_and_set_fame_checks_b
         curr_time=t0,
         source_id="888",
     )
-    assert insert_tx_mock.await_args.kwargs["transactions"][0].idempotency_key == "mention_command:888"
+    assert await_kwargs(insert_tx_mock)["transactions"][0].idempotency_key == "mention_command:888"
 
     await increment_users_fame(
         server_id=111,
@@ -414,7 +431,7 @@ async def test_mention_source_auto_derives_idempotency_key_and_set_fame_checks_b
         curr_time=t0,
         source_id=777,
     )
-    assert insert_tx_mock.await_args.kwargs["transactions"][0].idempotency_key is None
+    assert await_kwargs(insert_tx_mock)["transactions"][0].idempotency_key is None
 
     # Signed 64-bit BIGINT delta overflow in set_users_fame
     monkeypatch.setattr(executors, "overwrite_user_fame_totals", AsyncMock(return_value={333: MIN_BIGINT}))
@@ -487,8 +504,8 @@ async def test_fame_validation_curr_time_and_error_translation(monkeypatch: pyte
         source=FameSource.FAME_RAISE_COMMAND,
         curr_time=naive,
     )
-    assert insert_tx_mock.await_args.kwargs["transactions"][0].timestamp == expected_utc
-    assert inc_mock.await_args.kwargs["curr_time"] == expected_utc
+    assert await_kwargs(insert_tx_mock)["transactions"][0].timestamp == expected_utc
+    assert await_kwargs(inc_mock)["curr_time"] == expected_utc
 
     created_msg = await create_fame_message(
         message_id=999,
@@ -509,8 +526,8 @@ async def test_fame_validation_curr_time_and_error_translation(monkeypatch: pyte
         curr_time=pst,
     )
     assert reaction_res is not None
-    assert insert_tx_mock.await_args.kwargs["transactions"][0].timestamp == expected_utc
-    assert inc_mock.await_args.kwargs["curr_time"] == expected_utc
+    assert await_kwargs(insert_tx_mock)["transactions"][0].timestamp == expected_utc
+    assert await_kwargs(inc_mock)["curr_time"] == expected_utc
 
     # Invalid curr_time raises ValidationError
     for bad_call in (
@@ -550,8 +567,8 @@ async def test_fame_validation_curr_time_and_error_translation(monkeypatch: pyte
             await bad_call()
 
     # Unique violation translations for set_users_fame and create_fame_message
-    dup_orig = SimpleNamespace(sqlstate="23505", diag=SimpleNamespace(constraint_name="uq_fame"))
-    insert_tx_mock.side_effect = IntegrityError("stmt", {}, dup_orig)  # type: ignore[arg-type]
+    dup_orig = FakePGError(sqlstate="23505", constraint_name="uq_fame")
+    insert_tx_mock.side_effect = IntegrityError("stmt", {}, dup_orig)
     with pytest.raises(DuplicateRecordError):
         await set_users_fame(
             server_id=111,
@@ -561,7 +578,7 @@ async def test_fame_validation_curr_time_and_error_translation(monkeypatch: pyte
             curr_time=expected_utc,
         )
 
-    insert_msg_mock.side_effect = IntegrityError("stmt", {}, dup_orig)  # type: ignore[arg-type]
+    insert_msg_mock.side_effect = IntegrityError("stmt", {}, dup_orig)
     with pytest.raises(DuplicateRecordError):
         await create_fame_message(
             message_id=999,

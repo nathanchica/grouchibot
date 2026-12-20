@@ -11,12 +11,11 @@ from data.availability.validators import (
     GetUsersAvailabilityInput,
 )
 from data.common.retry import run_read
-from data.common.types import SnowflakeInput
 
 
 async def handle_get_user_availability(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     use_cache: bool = True,
 ) -> UserAvailabilitySnapshot:
     """Validates inputs and returns the user's availability snapshot from cache or PostgreSQL."""
@@ -34,17 +33,19 @@ async def handle_get_user_availability(
 
 async def handle_get_users_availability(
     *,
-    user_ids: Sequence[SnowflakeInput],
+    user_ids: Sequence[int],
     override_start_date: date | None = None,
     override_end_date: date | None = None,
     include_paused: bool = False,
 ) -> list[UserAvailabilityBatchEntry]:
     """Validates inputs and batch-loads availability snapshots and timezones for `user_ids`."""
-    params = GetUsersAvailabilityInput(
-        user_ids=user_ids,  # type: ignore[arg-type]
-        override_start_date=override_start_date,
-        override_end_date=override_end_date,
-        include_paused=include_paused,
+    params = GetUsersAvailabilityInput.model_validate(
+        {
+            "user_ids": user_ids,
+            "override_start_date": override_start_date,
+            "override_end_date": override_end_date,
+            "include_paused": include_paused,
+        }
     )
     if not params.user_ids:
         return []

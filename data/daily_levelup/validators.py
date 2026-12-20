@@ -2,13 +2,13 @@ from enum import StrEnum
 from typing import Annotated
 
 from pydantic import BeforeValidator, Field
-from pydantic_core import PydanticCustomError
 
 from data.common.validators import (
     DataInputModel,
     SnowflakeId,
     UniqueSnowflakes,
     UtcDatetime,
+    build_field_error,
     normalize_multiline,
     unset_aware_before_validator,
 )
@@ -41,10 +41,10 @@ def _coerce_daily_levelup_message_value(value: object, *, clear_on_blank: bool) 
             return None
         raise ValueError("message must be a non-empty string")
     if len(cleaned) > DAILY_LEVELUP_MESSAGE_MAX_LENGTH:
-        raise PydanticCustomError(
-            DailyLevelupFieldErrorType.MESSAGE_TOO_LONG,
-            "message must be at most {max_length} characters",
-            {"max_length": DAILY_LEVELUP_MESSAGE_MAX_LENGTH},
+        raise build_field_error(
+            error_type=DailyLevelupFieldErrorType.MESSAGE_TOO_LONG,
+            message_template="message must be at most {max_length} characters",
+            context={"max_length": DAILY_LEVELUP_MESSAGE_MAX_LENGTH},
         )
     return cleaned
 

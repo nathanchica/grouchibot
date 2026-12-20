@@ -1,7 +1,6 @@
 from collections.abc import Iterable
 from datetime import datetime
 
-from data.common.types import SnowflakeInput
 from data.daily_levelup.models import ServerDailyLevelupConfig
 from data.daily_levelup.mutation_handlers import (
     handle_delete_daily_levelup_config,
@@ -12,11 +11,11 @@ from utils.types import UNSET, UnsetType
 
 async def update_daily_levelup_config(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     curr_time: datetime,
-    channel_id: SnowflakeInput | UnsetType | None = UNSET,
+    channel_id: int | UnsetType | None = UNSET,
     message: str | UnsetType | None = UNSET,
-    allowed_role_ids: Iterable[SnowflakeInput] | UnsetType = UNSET,
+    allowed_role_ids: Iterable[int] | UnsetType = UNSET,
 ) -> ServerDailyLevelupConfig:
     """Creates or partially updates a server's daily level-up configuration.
 
@@ -44,7 +43,7 @@ async def update_daily_levelup_config(
 
 async def delete_daily_levelup_config(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
 ) -> ServerDailyLevelupConfig | None:
     """Deletes a server's daily level-up configuration record.
 

@@ -3,7 +3,6 @@ from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.retry import run_read
-from data.common.types import SnowflakeInput
 from data.timeout import executors
 from data.timeout.cache import get_cached_server_timeouts, get_cached_user_timeout
 from data.timeout.models import UserTimeout
@@ -12,8 +11,8 @@ from data.timeout.validators import GetUserTimeoutInput, GetUserTimeoutsInput
 
 async def handle_get_user_timeout(
     *,
-    server_id: SnowflakeInput,
-    user_id: SnowflakeInput,
+    server_id: int,
+    user_id: int,
     curr_time: datetime,
     include_expired: bool = False,
     use_cache: bool = True,
@@ -53,7 +52,7 @@ async def handle_get_user_timeout(
 
 async def handle_get_user_timeouts(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     curr_time: datetime,
     include_expired: bool = False,
     use_cache: bool = True,

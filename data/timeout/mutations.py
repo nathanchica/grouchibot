@@ -1,6 +1,5 @@
 from datetime import datetime
 
-from data.common.types import SnowflakeInput
 from data.timeout.models import UserTimeout
 from data.timeout.mutation_handlers import (
     handle_delete_expired_user_timeouts,
@@ -11,9 +10,9 @@ from data.timeout.mutation_handlers import (
 
 async def update_user_timeout(
     *,
-    server_id: SnowflakeInput,
-    user_id: SnowflakeInput,
-    moderator_id: SnowflakeInput,
+    server_id: int,
+    user_id: int,
+    moderator_id: int,
     expires_at: datetime,
     curr_time: datetime,
 ) -> UserTimeout:
@@ -40,8 +39,8 @@ async def update_user_timeout(
 
 async def delete_user_timeout(
     *,
-    server_id: SnowflakeInput,
-    user_id: SnowflakeInput,
+    server_id: int,
+    user_id: int,
     curr_time: datetime,
     include_expired: bool = False,
 ) -> UserTimeout | None:

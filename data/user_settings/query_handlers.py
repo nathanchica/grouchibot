@@ -1,7 +1,6 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.retry import run_read
-from data.common.types import SnowflakeInput
 from data.user_settings import executors
 from data.user_settings.cache import get_cached_user_settings
 from data.user_settings.models import UserSettings
@@ -10,7 +9,7 @@ from data.user_settings.validators import GetUserSettingsInput
 
 async def handle_get_user_settings(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     use_cache: bool = True,
 ) -> UserSettings:
     """Validates inputs and returns the user's settings from cache or PostgreSQL."""

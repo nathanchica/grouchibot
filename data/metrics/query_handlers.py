@@ -3,7 +3,6 @@ from datetime import date, datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.retry import run_read
-from data.common.types import SnowflakeInput
 from data.metrics import executors
 from data.metrics.constants import MetricActorType, MetricUserType
 from data.metrics.models import UsageDailyActor, UsageDailyCounter, UsageDailySnapshot
@@ -20,8 +19,8 @@ async def handle_get_usage_counters(
     *,
     start_day: date,
     end_day: date,
-    server_id: int | str | None = None,
-    user_type: MetricUserType | str | None = None,
+    server_id: int | None = None,
+    user_type: MetricUserType | None = None,
     metric_prefix: str | None = None,
 ) -> list[UsageDailyCounter]:
     """Validates filters and reads `UsageDailyCounter` rows over `[start_day, end_day]`."""
@@ -50,8 +49,8 @@ async def handle_get_usage_actors(
     *,
     start_day: date,
     end_day: date,
-    server_id: SnowflakeInput | None = None,
-    user_type: MetricActorType | str | None = None,
+    server_id: int | None = None,
+    user_type: MetricActorType | None = None,
 ) -> list[UsageDailyActor]:
     """Validates filters and reads `UsageDailyActor` rows over `[start_day, end_day]`."""
     params = GetUsageActorsInput(
@@ -77,7 +76,7 @@ async def handle_get_usage_snapshots(
     *,
     start_day: date,
     end_day: date,
-    server_id: SnowflakeInput | None = None,
+    server_id: int | None = None,
 ) -> list[UsageDailySnapshot]:
     """Validates filters and reads `UsageDailySnapshot` rows over `[start_day, end_day]`."""
     params = GetUsageSnapshotsInput(
@@ -102,7 +101,7 @@ async def handle_get_domain_usage_totals(
     start_time: datetime,
     end_time: datetime,
     curr_time: datetime,
-    server_id: SnowflakeInput | None = None,
+    server_id: int | None = None,
 ) -> DomainUsageTotals:
     """Validates filters and aggregates fame and party domain totals."""
     params = GetDomainUsageTotalsInput(
@@ -128,9 +127,9 @@ async def handle_get_usage_counter_totals(
     *,
     start_day: date,
     end_day: date,
-    server_id: int | str | None = None,
-    user_type: MetricUserType | str | None = None,
-    exclude_user_type: MetricUserType | str | None = None,
+    server_id: int | None = None,
+    user_type: MetricUserType | None = None,
+    exclude_user_type: MetricUserType | None = None,
     metric_prefix: str | None = None,
 ) -> dict[str, int]:
     """Validates filters and aggregates `UsageDailyCounter` sums by `metric_key`."""
@@ -161,8 +160,8 @@ async def handle_get_usage_actor_days(
     *,
     start_day: date,
     end_day: date,
-    server_id: SnowflakeInput | None = None,
-    user_type: MetricActorType | str | None = None,
+    server_id: int | None = None,
+    user_type: MetricActorType | None = None,
 ) -> list[ActorDayRecord]:
     """Validates filters and reads deduplicated daily actor projections over `[start_day, end_day]`."""
     params = GetUsageActorsInput(

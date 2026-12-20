@@ -1,5 +1,5 @@
 from collections.abc import Iterable
-from typing import Annotated
+from typing import Annotated, Self
 
 from pydantic import Field, model_validator
 
@@ -62,7 +62,7 @@ class UpdateServerConfigInput(DataInputModel):
     defame_emoji_id: NormalizedEmoji | UnsetType | None = UNSET
 
     @model_validator(mode="after")
-    def _validate_distinct_fame_emojis(self) -> "UpdateServerConfigInput":
+    def _validate_distinct_fame_emojis(self) -> Self:
         if (
             not isinstance(self.fame_emoji_id, UnsetType)
             and not isinstance(self.defame_emoji_id, UnsetType)

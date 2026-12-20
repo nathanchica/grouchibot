@@ -1,7 +1,6 @@
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 
-from data.common.types import SnowflakeInput
 from data.fame.constants import (
     FameSource,
     FameTransactionType,
@@ -18,13 +17,13 @@ from data.fame.types import FameMessageReactionResult
 
 async def increment_users_fame(
     *,
-    server_id: SnowflakeInput,
-    giver_id: SnowflakeInput,
-    receiver_ids: Iterable[SnowflakeInput],
-    source: FameSource | str,
+    server_id: int,
+    giver_id: int,
+    receiver_ids: Iterable[int],
+    source: FameSource,
     curr_time: datetime,
     amount: int = 1,
-    source_id: SnowflakeInput | None = None,
+    source_id: int | str | None = None,
     idempotency_key: str | None = None,
 ) -> dict[int, int]:
     """Atomically increments fame totals for one or more users and logs audit transactions.
@@ -57,13 +56,13 @@ async def increment_users_fame(
 
 async def decrement_users_fame(
     *,
-    server_id: SnowflakeInput,
-    giver_id: SnowflakeInput,
-    receiver_ids: Iterable[SnowflakeInput],
-    source: FameSource | str,
+    server_id: int,
+    giver_id: int,
+    receiver_ids: Iterable[int],
+    source: FameSource,
     curr_time: datetime,
     amount: int = 1,
-    source_id: SnowflakeInput | None = None,
+    source_id: int | str | None = None,
     idempotency_key: str | None = None,
 ) -> dict[int, int]:
     """Atomically decrements fame totals for one or more users and logs audit transactions.
@@ -96,13 +95,13 @@ async def decrement_users_fame(
 
 async def set_users_fame(
     *,
-    server_id: SnowflakeInput,
-    giver_id: SnowflakeInput,
-    fame_by_user_id: Mapping[SnowflakeInput, int],
-    source: FameSource | str,
+    server_id: int,
+    giver_id: int,
+    fame_by_user_id: Mapping[int, int],
+    source: FameSource,
     curr_time: datetime,
-    transaction_type: FameTransactionType | str = FameTransactionType.ADMIN_OVERRIDE,
-    source_id: SnowflakeInput | None = None,
+    transaction_type: FameTransactionType = FameTransactionType.ADMIN_OVERRIDE,
+    source_id: int | str | None = None,
     idempotency_key: str | None = None,
 ) -> dict[int, int]:
     """Atomically overwrites target users' fame totals and records audit delta transactions.
@@ -135,15 +134,15 @@ async def set_users_fame(
 
 async def create_fame_message(
     *,
-    message_id: SnowflakeInput,
-    server_id: SnowflakeInput,
-    channel_id: SnowflakeInput,
-    actor_id: SnowflakeInput,
-    target_ids: Iterable[SnowflakeInput],
-    reaction_emoji: SnowflakeInput,
+    message_id: int,
+    server_id: int,
+    channel_id: int,
+    actor_id: int,
+    target_ids: Iterable[int],
+    reaction_emoji: str | int,
     emoji_display: str,
     curr_time: datetime,
-    reply_message_id: SnowflakeInput | None = None,
+    reply_message_id: int | None = None,
 ) -> FameMessage:
     """Persists a tracked fame message for reaction join-in tracking across restarts.
 
@@ -176,9 +175,9 @@ async def create_fame_message(
 
 async def record_fame_message_reaction(
     *,
-    message_id: SnowflakeInput,
-    server_id: SnowflakeInput,
-    giver_id: SnowflakeInput,
+    message_id: int,
+    server_id: int,
+    giver_id: int,
     curr_time: datetime,
 ) -> FameMessageReactionResult | None:
     """Atomically applies +1 fame from a join-in reaction and increments `join_count`.

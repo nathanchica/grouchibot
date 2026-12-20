@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -25,6 +26,7 @@ from data.metrics.types import (
     DomainUsageTotals,
     GuildSnapshotInput,
 )
+from tests.data.helpers import await_kwargs
 
 
 @pytest.fixture(autouse=True)
@@ -103,11 +105,11 @@ async def test_flush_usage_metrics_merges_duplicates_skips_empty_and_uses_non_id
     assert res.actors_upserted == 1
     assert _fake_db_sessions == [False]
 
-    merged_counters = upsert_counters_mock.await_args.kwargs["rows"]
+    merged_counters = await_kwargs(upsert_counters_mock)["rows"]
     assert len(merged_counters) == 1
     assert merged_counters[0].delta == 5
 
-    merged_actors = upsert_actors_mock.await_args.kwargs["rows"]
+    merged_actors = await_kwargs(upsert_actors_mock)["rows"]
     assert len(merged_actors) == 1
     assert merged_actors[0].user_type is MetricActorType.ADMIN
     assert merged_actors[0].seen_at == curr_time
@@ -120,11 +122,12 @@ async def test_flush_and_snapshot_validation_and_idempotency(
     curr_time = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
     day = date(2026, 12, 9)
 
+    invalid_day: Any = curr_time
     with pytest.raises(ValidationError):
         await flush_usage_metrics(
             counters=[
                 CounterIncrementInput(
-                    day=curr_time,  # type: ignore[arg-type]
+                    day=invalid_day,
                     server_id=111,
                     metric_key="cmd.slash.time.ok",
                     user_type=MetricUserType.REGULAR,
@@ -165,7 +168,7 @@ async def test_flush_and_snapshot_validation_and_idempotency(
         == 1
     )
     assert _fake_db_sessions == [True]
-    assert snapshot_mock.await_args.kwargs["guilds"] == [GuildSnapshotInput(server_id=111, member_count=15)]
+    assert await_kwargs(snapshot_mock)["guilds"] == [GuildSnapshotInput(server_id=111, member_count=15)]
 
 
 async def test_query_handlers_validate_ranges_and_delegate(monkeypatch: pytest.MonkeyPatch):
@@ -190,7 +193,7 @@ async def test_query_handlers_validate_ranges_and_delegate(monkeypatch: pytest.M
     monkeypatch.setattr(executors, "select_domain_usage_totals", domain_mock)
 
     assert await get_usage_counters(start_day=start_day, end_day=end_day, server_id=0) == []
-    assert await get_usage_actors(start_day=start_day, end_day=end_day, server_id="111") == []
+    assert await get_usage_actors(start_day=start_day, end_day=end_day, server_id=111) == []
     assert await get_usage_snapshots(start_day=start_day, end_day=end_day) == []
     assert (
         await get_domain_usage_totals(
@@ -250,7 +253,7 @@ async def test_flush_preserves_earliest_first_seen_at_and_normalizes_metric_pref
         ],
         curr_time=t_late,
     )
-    merged_actors = upsert_actors_mock.await_args.kwargs["rows"]
+    merged_actors = await_kwargs(upsert_actors_mock)["rows"]
     assert len(merged_actors) == 1
     assert merged_actors[0].first_seen_at == t_early
     assert merged_actors[0].seen_at == t_late
@@ -274,7 +277,7 @@ async def test_flush_preserves_earliest_first_seen_at_and_normalizes_metric_pref
     select_counters_mock = AsyncMock(return_value=[])
     monkeypatch.setattr(executors, "select_usage_counters", select_counters_mock)
     await get_usage_counters(start_day=day, end_day=day, metric_prefix="  CMD.SLASH.  ")
-    assert select_counters_mock.await_args.kwargs["metric_prefix"] == "cmd.slash."
+    assert await_kwargs(select_counters_mock)["metric_prefix"] == "cmd.slash."
 
     totals_mock = AsyncMock(return_value={"cmd.slash.time.ok": 3})
     actor_days_mock = AsyncMock(return_value=[ActorDayRecord(day=day, user_id=222, user_type=MetricActorType.REGULAR)])
@@ -286,7 +289,7 @@ async def test_flush_preserves_earliest_first_seen_at_and_normalizes_metric_pref
         exclude_user_type=MetricUserType.SYSTEM,
         metric_prefix="CMD.",
     ) == {"cmd.slash.time.ok": 3}
-    assert totals_mock.await_args.kwargs["exclude_user_type"] is MetricUserType.SYSTEM
-    assert totals_mock.await_args.kwargs["metric_prefix"] == "cmd."
-    assert len(await get_usage_actor_days(start_day=day, end_day=day, server_id="111")) == 1
-    assert actor_days_mock.await_args.kwargs["server_id"] == 111
+    assert await_kwargs(totals_mock)["exclude_user_type"] is MetricUserType.SYSTEM
+    assert await_kwargs(totals_mock)["metric_prefix"] == "cmd."
+    assert len(await get_usage_actor_days(start_day=day, end_day=day, server_id=111)) == 1
+    assert await_kwargs(actor_days_mock)["server_id"] == 111

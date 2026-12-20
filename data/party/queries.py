@@ -1,7 +1,7 @@
 from collections.abc import Iterable, Sequence
 from datetime import datetime
+from uuid import UUID
 
-from data.common.types import SnowflakeInput, UUIDInput
 from data.party.constants import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     DEFAULT_PARTY_PAGE_SIZE,
@@ -24,8 +24,8 @@ from data.party.types import PartyListPage, PartyMembersPage, PartyRoleSnapshot,
 async def get_party(
     *,
     curr_time: datetime,
-    server_id: SnowflakeInput | None = None,
-    party_id: UUIDInput | None = None,
+    server_id: int | None = None,
+    party_id: UUID | None = None,
     alias: str | None = None,
     include_expired: bool = False,
 ) -> Party | None:
@@ -53,16 +53,16 @@ async def get_party(
 
 async def get_parties(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     curr_time: datetime,
     page: int = 0,
     page_size: int = DEFAULT_PARTY_PAGE_SIZE,
     categories: Sequence[PartyCategory | str] | None = None,
     alias_prefix: str = "",
     exclude_alias: str | None = None,
-    member_user_id: SnowflakeInput | None = None,
-    leader_user_id: SnowflakeInput | None = None,
-    party_kind: PartyKind | str | None = PartyKind.STANDARD,
+    member_user_id: int | None = None,
+    leader_user_id: int | None = None,
+    party_kind: PartyKind | None = PartyKind.STANDARD,
 ) -> PartyListPage:
     """Loads a paginated, filtered list of parties for a server sorted by alias.
 
@@ -99,9 +99,9 @@ async def get_parties(
 
 async def get_party_summary(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     curr_time: datetime,
-    party_id: UUIDInput | None = None,
+    party_id: UUID | None = None,
     alias: str | None = None,
 ) -> PartySummary | None:
     """Loads compact metadata, leader IDs, and active member count for a party.
@@ -125,9 +125,9 @@ async def get_party_summary(
 
 async def get_party_members(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     curr_time: datetime,
-    party_id: UUIDInput | None = None,
+    party_id: UUID | None = None,
     alias: str | None = None,
     page: int = 0,
     page_size: int = DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
@@ -164,10 +164,10 @@ async def get_party_members(
 
 async def get_party_role_snapshot(
     *,
-    party_id: UUIDInput,
-    server_id: SnowflakeInput,
+    party_id: UUID,
+    server_id: int,
     curr_time: datetime,
-    user_ids: Sequence[SnowflakeInput] | None = None,
+    user_ids: Sequence[int] | None = None,
 ) -> PartyRoleSnapshot | None:
     """Fetches a lightweight authoritative snapshot for party role reconciliation.
 
@@ -191,8 +191,8 @@ async def get_party_role_snapshot(
 
 async def get_party_role_ids(
     *,
-    server_id: SnowflakeInput,
-    role_ids: Iterable[SnowflakeInput] | None = None,
+    server_id: int,
+    role_ids: Iterable[int] | None = None,
 ) -> list[int]:
     """Returns Discord role IDs managed by parties in a server.
 

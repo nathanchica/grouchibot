@@ -3,7 +3,6 @@ from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.client import ClientCacheScope
-from data.common.types import SnowflakeInput
 from data.common.validators import CurrTimeInput
 from data.timeout import executors
 from data.timeout.cache import (
@@ -19,9 +18,9 @@ from data.timeout.validators import DeleteUserTimeoutInput, UpdateUserTimeoutInp
 
 async def handle_update_user_timeout(
     *,
-    server_id: SnowflakeInput,
-    user_id: SnowflakeInput,
-    moderator_id: SnowflakeInput,
+    server_id: int,
+    user_id: int,
+    moderator_id: int,
     expires_at: datetime,
     curr_time: datetime,
 ) -> UserTimeout:
@@ -54,8 +53,8 @@ async def handle_update_user_timeout(
 
 async def handle_delete_user_timeout(
     *,
-    server_id: SnowflakeInput,
-    user_id: SnowflakeInput,
+    server_id: int,
+    user_id: int,
     curr_time: datetime,
     include_expired: bool = False,
 ) -> UserTimeout | None:

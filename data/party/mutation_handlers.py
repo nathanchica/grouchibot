@@ -16,7 +16,6 @@ from data.common.errors import (
     is_unique_violation,
 )
 from data.common.retry import run_transaction
-from data.common.types import SnowflakeInput, UUIDInput
 from data.common.validators import ensure_utc_datetime
 from data.party import executors
 from data.party.constants import (
@@ -58,6 +57,7 @@ from data.rotation.cache import (
     sync_cached_party_channel_binding,
 )
 from utils.types import UNSET, UnsetType
+from utils.validation import is_strict_int
 
 
 def _translate_party_unique_error(
@@ -75,7 +75,7 @@ def _translate_party_unique_error(
         role_label = "" if isinstance(role_id, UnsetType) else role_id
         return DuplicateRecordError(f"Party role_id '{role_label}' is already assigned in server '{server_id}'")
     if is_unique_violation(exc=err, constraint_name="uq_parties_server_channel_id"):
-        if isinstance(channel_id, int) and not isinstance(channel_id, bool):
+        if is_strict_int(channel_id):
             return PartyChannelAlreadyAssignedError(channel_id=channel_id, owner_alias=None)
         return DuplicateRecordError(f"Party channel_id is already assigned in server '{server_id}'")
     if is_unique_violation(exc=err):
@@ -134,7 +134,7 @@ async def _run_locked_party_tx[T](
     server_id: int,
     curr_time: datetime,
     operation: Callable[[_LockedPartyContext], Awaitable[T]],
-    channel_cache_on_commit: Callable[[T | None, ClientCacheScope], None] | None = None,
+    channel_cache_on_commit: Callable[[T | None, ClientCacheScope], object] | None = None,
 ) -> T | None:
     async def _write(session: AsyncSession) -> T | None:
         locked = await executors.lock_party_for_update(
@@ -164,7 +164,8 @@ async def _run_locked_party_tx[T](
         return await operation(ctx)
 
     op_qualname = getattr(operation, "__qualname__", "").split(".<locals>.", maxsplit=1)[0]
-    op_name = f"{operation.__module__}.{op_qualname}" if op_qualname else None
+    op_module = getattr(operation, "__module__", "")
+    op_name = f"{op_module}.{op_qualname}" if op_module and op_qualname else None
     if channel_cache_on_commit is not None:
         return await run_rotation_channel_mutation(
             server_id=server_id,
@@ -197,17 +198,17 @@ async def _reload_party_after_write(
 
 async def handle_create_party(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     name: str,
     alias: str,
-    category: PartyCategory | str,
-    creator_id: SnowflakeInput,
+    category: PartyCategory,
+    creator_id: int,
     curr_time: datetime,
-    access: PartyAccess | str = PartyAccess.PUBLIC,
+    access: PartyAccess = PartyAccess.PUBLIC,
     description: str | None = None,
     creator_bio: str | None = None,
-    role_id: SnowflakeInput | None = None,
-    channel_id: SnowflakeInput | None = None,
+    role_id: int | None = None,
+    channel_id: int | None = None,
 ) -> Party:
     """Validates party inputs and inserts a new party with the creator as initial leader and member."""
     params = CreatePartyInput(
@@ -284,16 +285,16 @@ async def handle_create_party(
 
 async def handle_update_party(
     *,
-    party_id: UUIDInput,
-    server_id: SnowflakeInput,
+    party_id: UUID,
+    server_id: int,
     curr_time: datetime,
     name: str | UnsetType = UNSET,
     alias: str | UnsetType = UNSET,
-    category: PartyCategory | str | UnsetType = UNSET,
-    access: PartyAccess | str | UnsetType = UNSET,
+    category: PartyCategory | UnsetType = UNSET,
+    access: PartyAccess | UnsetType = UNSET,
     description: str | UnsetType | None = UNSET,
-    role_id: SnowflakeInput | UnsetType | None = UNSET,
-    channel_id: SnowflakeInput | UnsetType | None = UNSET,
+    role_id: int | UnsetType | None = UNSET,
+    channel_id: int | UnsetType | None = UNSET,
 ) -> UpdatePartyResult | None:
     """Validates partial party edits, prunes expired members, and updates the party transactionally."""
     params = UpdatePartyInput(
@@ -378,8 +379,8 @@ async def handle_update_party(
 
 async def handle_delete_party(
     *,
-    party_id: UUIDInput,
-    server_id: SnowflakeInput,
+    party_id: UUID,
+    server_id: int,
 ) -> Party | None:
     """Validates IDs and deletes a party transactionally."""
     params = DeletePartyInput(party_id=party_id, server_id=server_id)
@@ -409,17 +410,20 @@ async def handle_delete_party(
 
 async def handle_create_party_members(
     *,
-    party_id: UUIDInput,
-    server_id: SnowflakeInput,
+    party_id: UUID,
+    server_id: int,
     members: Sequence[CreatePartyMemberInput],
     curr_time: datetime,
 ) -> CreatePartyMembersResult | None:
     """Validates member inputs, enforces party capacity, and inserts new members transactionally."""
-    params = CreatePartyMembersInput(
-        party_id=party_id,
-        server_id=server_id,
-        members=members,
-        curr_time=curr_time,
+    # Validate via model_validate so Pydantic coerces CreatePartyMemberInput entries and rejects non-sequences.
+    params = CreatePartyMembersInput.model_validate(
+        {
+            "party_id": party_id,
+            "server_id": server_id,
+            "members": members,
+            "curr_time": curr_time,
+        }
     )
 
     async def _operation(ctx: _LockedPartyContext) -> CreatePartyMembersResult:
@@ -486,9 +490,9 @@ async def handle_create_party_members(
 
 async def handle_update_party_member(
     *,
-    party_id: UUIDInput,
-    server_id: SnowflakeInput,
-    user_id: SnowflakeInput,
+    party_id: UUID,
+    server_id: int,
+    user_id: int,
     curr_time: datetime,
     membership: PartyMembershipUpdate | UnsetType = UNSET,
     bio: str | UnsetType | None = UNSET,
@@ -508,11 +512,7 @@ async def handle_update_party_member(
         found = params.user_id in ctx.active_ids
         if found and isinstance(next_expires_at, datetime):
             existing_member = next((m for m in ctx.party.members if m.user_id == params.user_id), None)
-            if (
-                existing_member is not None
-                and existing_member.joined_at is not None
-                and next_expires_at <= ensure_utc_datetime(existing_member.joined_at)
-            ):
+            if existing_member is not None and next_expires_at <= ensure_utc_datetime(existing_member.joined_at):
                 raise ValueError("expires_at must be after joined_at")
 
         if (not found or not params.has_changes) and not ctx.expired_ids:
@@ -565,9 +565,9 @@ async def handle_update_party_member(
 
 async def handle_delete_party_member(
     *,
-    party_id: UUIDInput,
-    server_id: SnowflakeInput,
-    user_id: SnowflakeInput,
+    party_id: UUID,
+    server_id: int,
+    user_id: int,
     curr_time: datetime,
 ) -> DeletePartyMemberResult | None:
     """Validates IDs and removes a member from a party while preserving party leaders."""
@@ -610,13 +610,20 @@ async def handle_delete_party_member(
 
 async def handle_create_party_leaders(
     *,
-    party_id: UUIDInput,
-    server_id: SnowflakeInput,
-    user_ids: Iterable[SnowflakeInput],
+    party_id: UUID,
+    server_id: int,
+    user_ids: Iterable[int],
     curr_time: datetime,
 ) -> CreatePartyLeadersResult | None:
     """Validates leader IDs, enforces `PARTY_MAX_LEADERS`, and inserts new leader rows."""
-    params = PartyLeadersInput(party_id=party_id, server_id=server_id, user_ids=user_ids, curr_time=curr_time)
+    params = PartyLeadersInput.model_validate(
+        {
+            "party_id": party_id,
+            "server_id": server_id,
+            "user_ids": user_ids,
+            "curr_time": curr_time,
+        }
+    )
 
     async def _operation(ctx: _LockedPartyContext) -> CreatePartyLeadersResult:
         existing_leader_ids = set(ctx.party.leader_ids)
@@ -678,13 +685,20 @@ async def handle_create_party_leaders(
 
 async def handle_delete_party_leaders(
     *,
-    party_id: UUIDInput,
-    server_id: SnowflakeInput,
-    user_ids: Iterable[SnowflakeInput],
+    party_id: UUID,
+    server_id: int,
+    user_ids: Iterable[int],
     curr_time: datetime,
 ) -> DeletePartyLeadersResult | None:
     """Validates leader IDs and deletes matching leader rows from a party."""
-    params = PartyLeadersInput(party_id=party_id, server_id=server_id, user_ids=user_ids, curr_time=curr_time)
+    params = PartyLeadersInput.model_validate(
+        {
+            "party_id": party_id,
+            "server_id": server_id,
+            "user_ids": user_ids,
+            "curr_time": curr_time,
+        }
+    )
 
     async def _operation(ctx: _LockedPartyContext) -> DeletePartyLeadersResult:
         existing_leader_ids = set(ctx.party.leader_ids)
@@ -748,8 +762,8 @@ async def handle_delete_party_leaders(
 async def handle_delete_expired_party_members(
     *,
     curr_time: datetime,
-    server_id: SnowflakeInput | None = None,
-    party_id: UUIDInput | None = None,
+    server_id: int | None = None,
+    party_id: UUID | None = None,
 ) -> DeleteExpiredPartyMembersResult:
     """Validates optional scope filters and deletes expired temporary party members."""
     params = DeleteExpiredPartyMembersInput(curr_time=curr_time, server_id=server_id, party_id=party_id)
@@ -772,10 +786,10 @@ async def handle_delete_expired_party_members(
 
 async def handle_move_party_member(
     *,
-    from_party_id: UUIDInput,
-    to_party_id: UUIDInput,
-    server_id: SnowflakeInput,
-    user_id: SnowflakeInput,
+    from_party_id: UUID,
+    to_party_id: UUID,
+    server_id: int,
+    user_id: int,
     curr_time: datetime,
 ) -> MovePartyMemberResult | None:
     """Atomically moves a member between two parties in `server_id` within one transaction."""

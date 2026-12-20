@@ -2,13 +2,13 @@ from enum import StrEnum
 from typing import Annotated
 
 from pydantic import BeforeValidator
-from pydantic_core import PydanticCustomError
 
 from data.common.validators import (
     DataInputModel,
     SnowflakeId,
     UniqueSnowflakes,
     UtcDatetime,
+    build_field_error,
     normalize_nfc_name,
     normalize_nfc_name_key,
 )
@@ -40,19 +40,19 @@ def _coerce_character_name(value: object) -> str:
         raise ValueError("name must be a string")
     normalized = normalize_character_name(name=value)
     if normalized is None:
-        raise PydanticCustomError(
-            UserCharacterFieldErrorType.NAME_MISSING,
-            "name must be between 1 and {max_length} characters",
-            {"max_length": USER_CHARACTER_NAME_MAX_LENGTH},
+        raise build_field_error(
+            error_type=UserCharacterFieldErrorType.NAME_MISSING,
+            message_template="name must be between 1 and {max_length} characters",
+            context={"max_length": USER_CHARACTER_NAME_MAX_LENGTH},
         )
     if (
         len(normalized) > USER_CHARACTER_NAME_MAX_LENGTH
         or len(normalize_character_name_key(name=normalized)) > USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH
     ):
-        raise PydanticCustomError(
-            UserCharacterFieldErrorType.NAME_TOO_LONG,
-            "name must be at most {max_length} characters",
-            {"name": normalized, "max_length": USER_CHARACTER_NAME_MAX_LENGTH},
+        raise build_field_error(
+            error_type=UserCharacterFieldErrorType.NAME_TOO_LONG,
+            message_template="name must be at most {max_length} characters",
+            context={"name": normalized, "max_length": USER_CHARACTER_NAME_MAX_LENGTH},
         )
     return normalized
 

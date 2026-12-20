@@ -2,7 +2,6 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.user_settings.executors import (
@@ -13,12 +12,8 @@ from data.user_settings.executors import (
     upsert_user_settings_row,
 )
 from data.user_settings.models import UserSettings
+from tests.data.helpers import compile_pg
 from utils.types import UNSET
-
-
-def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:
-    compiled = statement.compile(dialect=postgresql.dialect())  # type: ignore[attr-defined]
-    return " ".join(str(compiled).split()), dict(compiled.params)
 
 
 def _mock_session() -> MagicMock:
@@ -40,7 +35,7 @@ async def test_select_user_settings_compiles_pg_sql_and_options():
     assert result is expected
 
     statement = session.scalar.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "FROM user_settings WHERE user_settings.user_id =" in sql
     assert list(params.values()) == [222]
     assert statement._execution_options.get("populate_existing") is True
@@ -61,7 +56,7 @@ async def test_upsert_user_settings_row_handles_unset_explicit_timezone_and_clea
     assert result is saved_default
 
     statement = session.execute.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "INSERT INTO user_settings (user_id, updated_at, created_at)" in sql
     assert "ON CONFLICT (user_id) DO UPDATE SET updated_at = excluded.updated_at" in sql
     assert "created_at = excluded.created_at" not in sql
@@ -87,7 +82,7 @@ async def test_upsert_user_settings_row_handles_unset_explicit_timezone_and_clea
     assert result_tz is saved_tz
 
     tz_statement = session.execute.await_args.args[0]
-    sql_tz, params_tz = _compile_pg(tz_statement)
+    sql_tz, params_tz = compile_pg(tz_statement)
     assert "INSERT INTO user_settings (user_id, timezone, updated_at, created_at)" in sql_tz
     assert "ON CONFLICT (user_id) DO UPDATE SET" in sql_tz
     assert "updated_at = excluded.updated_at" in sql_tz
@@ -111,7 +106,7 @@ async def test_upsert_user_settings_row_handles_unset_explicit_timezone_and_clea
     assert result_cleared is cleared_tz
 
     cleared_statement = session.execute.await_args.args[0]
-    sql_cleared, params_cleared = _compile_pg(cleared_statement)
+    sql_cleared, params_cleared = compile_pg(cleared_statement)
     assert "timezone = excluded.timezone" in sql_cleared
     assert params_cleared["timezone"] is None
 
@@ -143,7 +138,7 @@ async def test_delete_user_settings_row_returns_deleted_or_none():
     assert deleted.updated_at == curr_time
 
     delete_statement = session.execute.await_args.args[0]
-    del_sql, del_params = _compile_pg(delete_statement)
+    del_sql, del_params = compile_pg(delete_statement)
     assert "DELETE FROM user_settings WHERE user_settings.user_id =" in del_sql
     assert (
         "RETURNING user_settings.user_id, user_settings.timezone, user_settings.created_at, user_settings.updated_at"
@@ -162,7 +157,7 @@ async def test_lock_user_settings_for_update_compiles_pg_sql_and_options():
     assert result is expected
 
     statement = session.scalar.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "FROM user_settings WHERE user_settings.user_id =" in sql
     assert sql.endswith("FOR UPDATE")
     assert list(params.values()) == [222]
@@ -182,7 +177,7 @@ async def test_lock_user_settings_rows_for_update_dedupes_sorts_and_short_circui
     assert locked == [111, 222]
 
     statement = session.scalars.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "FROM user_settings WHERE user_settings.user_id IN" in sql
     assert "ORDER BY user_settings.user_id ASC FOR UPDATE" in sql
     assert list(params.values()) == [[111, 222]]

@@ -18,12 +18,11 @@ from data.availability.types import (
     SetUserAvailabilityPausedResult,
     WeeklyAvailabilityWindow,
 )
-from data.common.types import SnowflakeInput
 
 
 async def replace_weekly_availability(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     windows: Sequence[WeeklyAvailabilityWindow],
     curr_time: datetime,
 ) -> ReplaceWeeklyAvailabilityResult:
@@ -46,7 +45,7 @@ async def replace_weekly_availability(
 
 async def replace_availability_overrides(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     overrides: Sequence[AvailabilityOverride],
     curr_time: datetime,
 ) -> ReplaceAvailabilityOverridesResult:
@@ -69,9 +68,9 @@ async def replace_availability_overrides(
 
 async def clear_user_availability(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     curr_time: datetime,
-    scope: AvailabilityClearScope | str = AvailabilityClearScope.ALL,
+    scope: AvailabilityClearScope = AvailabilityClearScope.ALL,
 ) -> ClearUserAvailabilityResult:
     """Clears weekly, special, or all saved availability for a user.
 
@@ -107,7 +106,7 @@ async def delete_expired_availability_overrides(
 
 async def set_user_availability_paused(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     is_paused: bool,
     curr_time: datetime,
 ) -> SetUserAvailabilityPausedResult:

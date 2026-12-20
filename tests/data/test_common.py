@@ -67,12 +67,15 @@ from data.common.validators import (
 from data.party.constants import PartyKind
 from data.rotation.constants import RotationStatus
 from data.server_config.constants import EmbedColor
+from tests.data.helpers import FakePGError
 from utils.constants import MAX_BIGINT, MIN_BIGINT
+
+_EmbedColorField = Annotated[EmbedColor, str_enum_validator(EmbedColor)]
 
 
 def test_pg_error_inspection_and_database_error_detection():
-    orig_unique = SimpleNamespace(sqlstate="23505", diag=SimpleNamespace(constraint_name="uq_parties_server_id_alias"))
-    integrity_unique = IntegrityError("stmt", {}, orig_unique)  # type: ignore[arg-type]
+    orig_unique = FakePGError(sqlstate="23505", constraint_name="uq_parties_server_id_alias")
+    integrity_unique = IntegrityError("stmt", {}, orig_unique)
 
     assert get_pg_sqlstate(exc=integrity_unique) == "23505"
     assert get_pg_constraint_name(exc=integrity_unique) == "uq_parties_server_id_alias"
@@ -288,12 +291,14 @@ def test_pydantic_snowflake_and_uuid_types():
         opt_uid: NormalizedUUID | None = None
 
     uid = uuid4()
-    parsed = _Model(
-        sf=" 67890 ",
-        opt_sf="42",
-        sfs=[111, "111", 222, "333", 222],
-        uid=f"  {uid}  ",
-        opt_uid=uid.hex,
+    parsed = _Model.model_validate(
+        {
+            "sf": " 67890 ",
+            "opt_sf": "42",
+            "sfs": [111, "111", 222, "333", 222],
+            "uid": f"  {uid}  ",
+            "opt_uid": uid.hex,
+        }
     )
     assert parsed.sf == 67890
     assert parsed.opt_sf == 42
@@ -325,13 +330,11 @@ def test_pydantic_snowflake_and_uuid_types():
 
 
 def test_pydantic_string_enum_number_timedelta_and_datetime_types():
-    ColorField = Annotated[EmbedColor, str_enum_validator(EmbedColor)]
-
     class _Model(DataInputModel):
         name: NonEmptyStr
         opt_name: NonEmptyStr | None = None
         source_id: SourceId | None = None
-        color: ColorField
+        color: _EmbedColorField
         amount: BigInt
         pos_amount: PositiveBigInt
         flag: bool
@@ -339,16 +342,18 @@ def test_pydantic_string_enum_number_timedelta_and_datetime_types():
         dt: UtcDatetime
 
     pst = timezone(timedelta(hours=-8))
-    parsed = _Model(
-        name="  hello  ",
-        opt_name="  ok ",
-        source_id=999,
-        color=" BLURPLE ",
-        amount=MIN_BIGINT,
-        pos_amount=1,
-        flag=True,
-        ttl=timedelta(seconds=1),
-        dt=datetime(2026, 12, 7, 4, 0, 0, tzinfo=pst),
+    parsed = _Model.model_validate(
+        {
+            "name": "  hello  ",
+            "opt_name": "  ok ",
+            "source_id": 999,
+            "color": " BLURPLE ",
+            "amount": MIN_BIGINT,
+            "pos_amount": 1,
+            "flag": True,
+            "ttl": timedelta(seconds=1),
+            "dt": datetime(2026, 12, 7, 4, 0, 0, tzinfo=pst),
+        }
     )
     assert parsed.name == "hello"
     assert parsed.opt_name == "ok"
@@ -395,7 +400,7 @@ def test_pydantic_string_enum_number_timedelta_and_datetime_types():
     assert normalize_single_line(text="  hello\n\t world  ") == "hello world"
     assert normalize_single_line(text="\u200b   \u200d") is None
 
-    color_adapter = TypeAdapter(ColorField)
+    color_adapter = TypeAdapter(_EmbedColorField)
     with pytest.raises(ValidationError):
         color_adapter.validate_python("magenta")
 

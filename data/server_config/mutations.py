@@ -1,7 +1,6 @@
 from collections.abc import Iterable
 from datetime import datetime
 
-from data.common.types import SnowflakeInput
 from data.server_config.constants import EmbedColor
 from data.server_config.models import ServerConfig
 from data.server_config.mutation_handlers import handle_delete_server_config, handle_update_server_config
@@ -10,14 +9,14 @@ from utils.types import UNSET, UnsetType
 
 async def update_server_config(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     curr_time: datetime,
     embed_color: EmbedColor | str | UnsetType = UNSET,
-    admin_role_ids: Iterable[SnowflakeInput] | UnsetType = UNSET,
-    blocked_role_ids: Iterable[SnowflakeInput] | UnsetType = UNSET,
-    party_divider_role_id: SnowflakeInput | UnsetType | None = UNSET,
-    fame_emoji_id: SnowflakeInput | UnsetType | None = UNSET,
-    defame_emoji_id: SnowflakeInput | UnsetType | None = UNSET,
+    admin_role_ids: Iterable[int] | UnsetType = UNSET,
+    blocked_role_ids: Iterable[int] | UnsetType = UNSET,
+    party_divider_role_id: int | UnsetType | None = UNSET,
+    fame_emoji_id: str | int | UnsetType | None = UNSET,
+    defame_emoji_id: str | int | UnsetType | None = UNSET,
 ) -> ServerConfig:
     """Creates or partially updates a server's configuration.
 
@@ -53,7 +52,7 @@ async def update_server_config(
 
 async def delete_server_config(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
 ) -> ServerConfig | None:
     """Deletes a server's configuration record.
 

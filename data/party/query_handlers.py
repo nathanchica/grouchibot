@@ -1,11 +1,11 @@
 from collections.abc import Iterable, Sequence
 from datetime import datetime
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.pagination import compute_page_bounds
 from data.common.retry import run_read
-from data.common.types import SnowflakeInput, UUIDInput
 from data.party import executors
 from data.party.constants import DEFAULT_PARTY_MEMBERS_PAGE_SIZE, DEFAULT_PARTY_PAGE_SIZE, PartyCategory, PartyKind
 from data.party.models import Party
@@ -23,8 +23,8 @@ from data.party.validators import (
 async def handle_get_party(
     *,
     curr_time: datetime,
-    server_id: SnowflakeInput | None = None,
-    party_id: UUIDInput | None = None,
+    server_id: int | None = None,
+    party_id: UUID | None = None,
     alias: str | None = None,
     include_expired: bool = False,
 ) -> Party | None:
@@ -52,32 +52,36 @@ async def handle_get_party(
 
 async def handle_get_parties(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     curr_time: datetime,
     page: int = 0,
     page_size: int = DEFAULT_PARTY_PAGE_SIZE,
     categories: Sequence[PartyCategory | str] | None = None,
     alias_prefix: str = "",
     exclude_alias: str | None = None,
-    member_user_id: SnowflakeInput | None = None,
-    leader_user_id: SnowflakeInput | None = None,
-    party_kind: PartyKind | str | None = PartyKind.STANDARD,
+    member_user_id: int | None = None,
+    leader_user_id: int | None = None,
+    party_kind: PartyKind | None = PartyKind.STANDARD,
 ) -> PartyListPage:
     """Validates list filters and loads a paginated slice of parties ordered by `alias`."""
-    params = GetPartiesInput(
-        server_id=server_id,
-        curr_time=curr_time,
-        page=page,
-        page_size=page_size,
-        categories=categories,
-        alias_prefix=alias_prefix,
-        exclude_alias=exclude_alias,
-        member_user_id=member_user_id,
-        leader_user_id=leader_user_id,
-        party_kind=party_kind,
+    # Validate via model_validate so Sequence[PartyCategory | str] coerces cleanly without ignores.
+    params = GetPartiesInput.model_validate(
+        {
+            "server_id": server_id,
+            "curr_time": curr_time,
+            "page": page,
+            "page_size": page_size,
+            "categories": categories,
+            "alias_prefix": alias_prefix,
+            "exclude_alias": exclude_alias,
+            "member_user_id": member_user_id,
+            "leader_user_id": leader_user_id,
+            "party_kind": party_kind,
+        }
     )
 
-    if params.alias_prefix is None or params.categories == []:
+    alias_prefix_filter = params.alias_prefix
+    if alias_prefix_filter is None or params.categories == []:
         return PartyListPage(
             entries=(),
             page=0,
@@ -92,7 +96,7 @@ async def handle_get_parties(
             server_id=params.server_id,
             curr_time=params.curr_time,
             categories=params.categories,
-            alias_prefix=params.alias_prefix,
+            alias_prefix=alias_prefix_filter,
             exclude_alias=params.exclude_alias,
             member_user_id=params.member_user_id,
             leader_user_id=params.leader_user_id,
@@ -119,7 +123,7 @@ async def handle_get_parties(
             limit=bounds.page_size,
             curr_time=params.curr_time,
             categories=params.categories,
-            alias_prefix=params.alias_prefix,
+            alias_prefix=alias_prefix_filter,
             exclude_alias=params.exclude_alias,
             member_user_id=params.member_user_id,
             leader_user_id=params.leader_user_id,
@@ -138,9 +142,9 @@ async def handle_get_parties(
 
 async def handle_get_party_summary(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     curr_time: datetime,
-    party_id: UUIDInput | None = None,
+    party_id: UUID | None = None,
     alias: str | None = None,
 ) -> PartySummary | None:
     """Validates lookup args and returns compact party metadata and active member count."""
@@ -165,9 +169,9 @@ async def handle_get_party_summary(
 
 async def handle_get_party_members(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     curr_time: datetime,
-    party_id: UUIDInput | None = None,
+    party_id: UUID | None = None,
     alias: str | None = None,
     page: int = 0,
     page_size: int = DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
@@ -238,17 +242,19 @@ async def handle_get_party_members(
 
 async def handle_get_party_role_snapshot(
     *,
-    party_id: UUIDInput,
-    server_id: SnowflakeInput,
+    party_id: UUID,
+    server_id: int,
     curr_time: datetime,
-    user_ids: Sequence[SnowflakeInput] | None = None,
+    user_ids: Sequence[int] | None = None,
 ) -> PartyRoleSnapshot | None:
     """Validates inputs and returns an authoritative snapshot for party role reconciliation."""
-    params = GetPartyRoleSnapshotInput(
-        party_id=party_id,
-        server_id=server_id,
-        curr_time=curr_time,
-        user_ids=user_ids,
+    params = GetPartyRoleSnapshotInput.model_validate(
+        {
+            "party_id": party_id,
+            "server_id": server_id,
+            "curr_time": curr_time,
+            "user_ids": user_ids,
+        }
     )
 
     async def _read(session: AsyncSession) -> PartyRoleSnapshot | None:
@@ -265,11 +271,11 @@ async def handle_get_party_role_snapshot(
 
 async def handle_get_party_role_ids(
     *,
-    server_id: SnowflakeInput,
-    role_ids: Iterable[SnowflakeInput] | None = None,
+    server_id: int,
+    role_ids: Iterable[int] | None = None,
 ) -> list[int]:
     """Validates inputs and returns managed party role IDs in `server_id`."""
-    params = GetPartyRoleIdsInput(server_id=server_id, role_ids=role_ids)
+    params = GetPartyRoleIdsInput.model_validate({"server_id": server_id, "role_ids": role_ids})
     if params.role_ids == []:
         return []
 

@@ -1,4 +1,3 @@
-from data.common.types import SnowflakeInput
 from data.daily_levelup.models import ServerDailyLevelupConfig
 from data.daily_levelup.query_handlers import (
     handle_get_active_daily_levelup_configs,
@@ -8,7 +7,7 @@ from data.daily_levelup.query_handlers import (
 
 async def get_daily_levelup_config(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
 ) -> ServerDailyLevelupConfig | None:
     """Returns the daily level-up configuration for a server, or `None` when unconfigured.
 

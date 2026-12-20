@@ -1,7 +1,6 @@
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
-from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.daily_levelup.executors import (
@@ -12,12 +11,8 @@ from data.daily_levelup.executors import (
     upsert_daily_levelup_config_row,
 )
 from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevelupRole
+from tests.data.helpers import compile_pg
 from utils.types import UNSET
-
-
-def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:
-    compiled = statement.compile(dialect=postgresql.dialect())  # type: ignore[attr-defined]
-    return " ".join(str(compiled).split()), dict(compiled.params)
 
 
 def _mock_session() -> MagicMock:
@@ -39,7 +34,7 @@ async def test_select_daily_levelup_config_compiles_pg_sql_and_options():
     assert result is expected
 
     statement = session.scalar.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "FROM server_daily_levelup_configs WHERE server_daily_levelup_configs.server_id =" in sql
     assert list(params.values()) == [111]
     assert statement._execution_options.get("populate_existing") is True
@@ -64,7 +59,7 @@ async def test_select_active_daily_levelup_configs_requires_channel_and_roles():
     assert loaded == [cfg]
 
     statement = session.scalars.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "FROM server_daily_levelup_configs WHERE server_daily_levelup_configs.channel_id IS NOT NULL" in sql
     assert "EXISTS (SELECT 1 FROM server_daily_levelup_roles" in sql
     assert "server_daily_levelup_configs.server_id = server_daily_levelup_roles.server_id" in sql
@@ -86,7 +81,7 @@ async def test_upsert_daily_levelup_config_row_handles_unset_and_explicit_none_f
     assert result is saved_empty
 
     statement = session.execute.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "INSERT INTO server_daily_levelup_configs (server_id, updated_at, created_at)" in sql
     assert "ON CONFLICT (server_id) DO UPDATE SET updated_at = excluded.updated_at" in sql
     assert "created_at = excluded.created_at" not in sql
@@ -114,7 +109,7 @@ async def test_upsert_daily_levelup_config_row_handles_unset_and_explicit_none_f
     assert result_partial is updated
 
     partial_statement = session.execute.await_args.args[0]
-    sql_partial, params_partial = _compile_pg(partial_statement)
+    sql_partial, params_partial = compile_pg(partial_statement)
     assert "ON CONFLICT (server_id) DO UPDATE SET" in sql_partial
     for col in ("updated_at", "channel_id", "message"):
         assert f"{col} = excluded.{col}" in sql_partial
@@ -139,8 +134,8 @@ async def test_sync_daily_levelup_roles_replaces_in_order_and_short_circuits_whe
     assert session.execute.await_count == 2
     delete_statement = session.execute.await_args_list[0].args[0]
     insert_statement = session.execute.await_args_list[1].args[0]
-    del_sql, del_params = _compile_pg(delete_statement)
-    ins_sql, ins_params = _compile_pg(insert_statement)
+    del_sql, del_params = compile_pg(delete_statement)
+    ins_sql, ins_params = compile_pg(insert_statement)
     assert "DELETE FROM server_daily_levelup_roles WHERE server_daily_levelup_roles.server_id =" in del_sql
     assert delete_statement._execution_options.get("synchronize_session") is False
     assert list(del_params.values()) == [111]
@@ -158,7 +153,7 @@ async def test_sync_daily_levelup_roles_replaces_in_order_and_short_circuits_whe
     )
     assert session.execute.await_count == 1
     clear_statement = session.execute.await_args_list[0].args[0]
-    clear_sql, clear_params = _compile_pg(clear_statement)
+    clear_sql, clear_params = compile_pg(clear_statement)
     assert "DELETE FROM server_daily_levelup_roles WHERE server_daily_levelup_roles.server_id =" in clear_sql
     assert list(clear_params.values()) == [111]
 
@@ -198,12 +193,13 @@ async def test_delete_daily_levelup_config_row_locks_expunges_and_deletes():
     session.execute.side_effect = _record_execute
 
     deleted = await delete_daily_levelup_config_row(session=session, server_id=111)
+    assert deleted is not None
     assert deleted is existing
     assert deleted.allowed_role_ids == [10]
     assert events == ["expunge:111", "execute"]
 
     select_statement = session.scalar.await_args.args[0]
-    select_sql, select_params = _compile_pg(select_statement)
+    select_sql, select_params = compile_pg(select_statement)
     assert "FROM server_daily_levelup_configs WHERE server_daily_levelup_configs.server_id =" in select_sql
     assert select_sql.endswith("FOR UPDATE")
     assert select_statement._execution_options.get("populate_existing") is True
@@ -211,7 +207,7 @@ async def test_delete_daily_levelup_config_row_locks_expunges_and_deletes():
     assert list(select_params.values()) == [111]
 
     delete_statement = session.execute.await_args.args[0]
-    del_sql, del_params = _compile_pg(delete_statement)
+    del_sql, del_params = compile_pg(delete_statement)
     assert "DELETE FROM server_daily_levelup_configs WHERE server_daily_levelup_configs.server_id =" in del_sql
     assert delete_statement._execution_options.get("synchronize_session") is False
     assert list(del_params.values()) == [111]

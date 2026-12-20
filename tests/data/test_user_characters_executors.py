@@ -2,7 +2,6 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.user_characters.executors import (
@@ -15,11 +14,7 @@ from data.user_characters.executors import (
     select_user_characters,
 )
 from data.user_characters.models import UserCharacter
-
-
-def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:
-    compiled = statement.compile(dialect=postgresql.dialect())  # type: ignore[attr-defined]
-    return " ".join(str(compiled).split()), dict(compiled.params)
+from tests.data.helpers import compile_pg
 
 
 def _mock_session() -> MagicMock:
@@ -47,7 +42,7 @@ async def test_select_user_characters_compiles_pg_sql_order_and_options():
     assert result == expected
 
     statement = session.scalars.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "FROM user_characters WHERE user_characters.user_id =" in sql
     assert "ORDER BY user_characters.created_at ASC, user_characters.id ASC" in sql
     assert list(params.values()) == [222]
@@ -67,7 +62,7 @@ async def test_select_user_character_by_normalized_name_compiles_pg_sql_and_opti
     assert result is expected
 
     statement = session.scalar.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "FROM user_characters WHERE user_characters.normalized_name =" in sql
     assert list(params.values()) == ["hero"]
     assert statement._execution_options.get("populate_existing") is True
@@ -79,7 +74,7 @@ async def test_lock_user_characters_for_update_compiles_advisory_lock():
     await lock_user_characters_for_update(session=session, user_id=222)
 
     statement = session.execute.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "pg_advisory_xact_lock(hashtextextended(" in sql
     assert "user_characters:222" in params.values()
     assert 0 in params.values()
@@ -103,7 +98,7 @@ async def test_insert_user_character_row_compiles_pg_insert_returning():
     assert result is saved
 
     statement = session.execute.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "INSERT INTO user_characters (user_id, name, normalized_name, created_at)" in sql
     assert "RETURNING user_characters.id, user_characters.user_id" in sql
     assert params["user_id"] == 222
@@ -142,7 +137,7 @@ async def test_delete_user_character_row_returns_deleted_or_none():
     assert deleted.created_at == curr_time
 
     delete_statement = session.execute.await_args.args[0]
-    del_sql, del_params = _compile_pg(delete_statement)
+    del_sql, del_params = compile_pg(delete_statement)
     assert "DELETE FROM user_characters WHERE user_characters.user_id =" in del_sql
     assert "AND user_characters.normalized_name =" in del_sql
     assert (
@@ -170,7 +165,7 @@ async def test_select_first_user_characters_compiles_distinct_on_and_short_circu
     assert result == {222: char_222, 333: char_333}
 
     statement = session.scalars.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "SELECT DISTINCT ON (user_characters.user_id)" in sql
     assert "FROM user_characters WHERE user_characters.user_id IN" in sql
     assert "ORDER BY user_characters.user_id ASC, user_characters.created_at ASC, user_characters.id ASC" in sql
@@ -193,7 +188,7 @@ async def test_select_all_user_characters_compiles_pg_sql_order_and_options():
     assert result == expected
 
     statement = session.scalars.await_args.args[0]
-    sql, params = _compile_pg(statement)
+    sql, params = compile_pg(statement)
     assert "FROM user_characters ORDER BY user_characters.user_id ASC" in sql
     assert "user_characters.created_at ASC, user_characters.id ASC" in sql
     assert params == {}

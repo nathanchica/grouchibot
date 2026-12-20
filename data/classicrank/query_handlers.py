@@ -70,7 +70,14 @@ async def handle_get_classicrank_characters(
     Returns:
         List of matching `ClassicRankCharacterRecord` rows ordered by `normalized_name` ascending.
     """
-    params = GetClassicRankCharactersInput(world=world, names=names, use_cache=use_cache)
+    # Validate through model_validate so raw strings still fail the sequence check in _coerce_names_iterable.
+    params = GetClassicRankCharactersInput.model_validate(
+        {
+            "world": world,
+            "names": names,
+            "use_cache": use_cache,
+        }
+    )
     unique_keys = params.normalized_names
     if not unique_keys:
         return []
@@ -98,10 +105,12 @@ async def handle_get_classicrank_daily_history_for_day(
     world: str = CLASSICRANK_DEFAULT_WORLD,
 ) -> dict[str, ClassicRankDailyHistoryRecord]:
     """Validates inputs and reads daily character snapshots for `utc_day`."""
-    params = GetClassicRankDailyHistoryForDayInput(
-        world=world,
-        normalized_names=normalized_names,  # type: ignore[arg-type]
-        utc_day=utc_day,
+    params = GetClassicRankDailyHistoryForDayInput.model_validate(
+        {
+            "world": world,
+            "normalized_names": normalized_names,
+            "utc_day": utc_day,
+        }
     )
     if not params.normalized_names:
         return {}
@@ -124,10 +133,12 @@ async def handle_get_latest_prior_classicrank_history(
     world: str = CLASSICRANK_DEFAULT_WORLD,
 ) -> dict[str, ClassicRankDailyHistoryRecord]:
     """Validates inputs and reads each character's latest daily snapshot before `before_day`."""
-    params = GetLatestPriorClassicRankHistoryInput(
-        world=world,
-        normalized_names=normalized_names,  # type: ignore[arg-type]
-        before_day=before_day,
+    params = GetLatestPriorClassicRankHistoryInput.model_validate(
+        {
+            "world": world,
+            "normalized_names": normalized_names,
+            "before_day": before_day,
+        }
     )
     if not params.normalized_names:
         return {}

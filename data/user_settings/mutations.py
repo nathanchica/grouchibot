@@ -1,6 +1,5 @@
 from datetime import datetime
 
-from data.common.types import SnowflakeInput
 from data.user_settings.models import UserSettings
 from data.user_settings.mutation_handlers import handle_delete_user_settings, handle_update_user_settings
 from utils.types import UNSET, UnsetType
@@ -8,7 +7,7 @@ from utils.types import UNSET, UnsetType
 
 async def update_user_settings(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     curr_time: datetime,
     timezone: str | UnsetType | None = UNSET,
 ) -> UserSettings:
@@ -33,7 +32,7 @@ async def update_user_settings(
 
 async def delete_user_settings(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
 ) -> UserSettings | None:
     """Deletes a user's settings record.
 

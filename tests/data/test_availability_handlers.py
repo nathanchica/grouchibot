@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta, timezone
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -48,6 +49,7 @@ from data.common.errors import (
 )
 from data.user_settings import executors as user_settings_executors
 from data.user_settings.models import UserSettings
+from tests.data.helpers import await_args, await_kwargs
 
 
 @pytest.fixture(autouse=True)
@@ -122,7 +124,7 @@ async def test_get_user_availability_caching_bypass_and_generation_scope(monkeyp
 
     assert peek_cached_user_availability(user_id=222) is None
 
-    first = await get_user_availability(user_id="222")
+    first = await get_user_availability(user_id=222)
     second = await get_user_availability(user_id=222)
     assert first.user_id == 222
     assert first.is_empty is True
@@ -179,7 +181,7 @@ async def test_get_user_availability_records_cache_hit_and_miss_metrics(monkeypa
     await get_user_availability(user_id=222)
 
     await collector.flush_once()
-    counters, _, _ = flush_mock.await_args.args
+    counters, _, _ = await_args(flush_mock)
     counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
     assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CACHE_USER_AVAILABILITY_MISS)] == (1, MetricUserType.SYSTEM)
     assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CACHE_USER_AVAILABILITY_HIT)] == (1, MetricUserType.SYSTEM)
@@ -203,24 +205,25 @@ async def test_get_users_availability_validation_and_batch_execution(monkeypatch
     d1 = date(2026, 12, 10)
     d2 = date(2026, 12, 17)
     res = await get_users_availability(
-        user_ids=["222", 222],
+        user_ids=[222, 222],
         override_start_date=d1,
         override_end_date=d2,
     )
     assert len(res) == 1
-    assert batch_mock.await_args.kwargs["user_ids"] == [222]
-    assert batch_mock.await_args.kwargs["override_start_date"] == d1
-    assert batch_mock.await_args.kwargs["override_end_date"] == d2
-    assert batch_mock.await_args.kwargs["include_paused"] is False
+    assert await_kwargs(batch_mock)["user_ids"] == [222]
+    assert await_kwargs(batch_mock)["override_start_date"] == d1
+    assert await_kwargs(batch_mock)["override_end_date"] == d2
+    assert await_kwargs(batch_mock)["include_paused"] is False
 
     await get_users_availability(user_ids=[222], include_paused=True)
-    assert batch_mock.await_args.kwargs["include_paused"] is True
+    assert await_kwargs(batch_mock)["include_paused"] is True
 
-    for bad_include_paused in (1, "true", None):
+    bad_include_paused_values: tuple[Any, ...] = (1, "true", None)
+    for bad_include_paused in bad_include_paused_values:
         with pytest.raises(ValidationError):
             await get_users_availability(
                 user_ids=[222],
-                include_paused=bad_include_paused,  # type: ignore[arg-type]
+                include_paused=bad_include_paused,
             )
 
     with pytest.raises(ValidationError):
@@ -229,10 +232,11 @@ async def test_get_users_availability_validation_and_batch_execution(monkeypatch
             override_start_date=d2,
             override_end_date=d1,
         )
+    invalid_start_date: Any = datetime(2026, 12, 10, tzinfo=UTC)
     with pytest.raises(ValidationError):
         await get_users_availability(
             user_ids=[222],
-            override_start_date=datetime(2026, 12, 10, tzinfo=UTC),  # type: ignore[arg-type]
+            override_start_date=invalid_start_date,
         )
 
 
@@ -275,7 +279,7 @@ async def test_replace_weekly_availability_lifecycle_coalescing_and_errors(monke
 
     # First-time save skips delete_user_availability_window_rows and coalesces adjacent/overlapping windows
     res = await replace_weekly_availability(
-        user_id="222",
+        user_id=222,
         windows=[
             WeeklyAvailabilityWindow(day_of_week=2, start_minute=600, end_minute=720),
             WeeklyAvailabilityWindow(day_of_week=0, start_minute=1140, end_minute=1380),
@@ -290,9 +294,9 @@ async def test_replace_weekly_availability_lifecycle_coalescing_and_errors(monke
         WeeklyAvailabilityWindow(day_of_week=2, start_minute=600, end_minute=720),
     )
     assert res.availability.weekly_windows == expected_windows
-    assert upsert_prof_mock.await_args.kwargs["curr_time"] == t0
+    assert await_kwargs(upsert_prof_mock)["curr_time"] == t0
     del_win_mock.assert_not_awaited()
-    assert ins_win_mock.await_args.kwargs["windows"] == expected_windows
+    assert await_kwargs(ins_win_mock)["windows"] == expected_windows
     assert peek_cached_user_availability(user_id=222) is None
 
     # No-op when existing windows match
@@ -447,12 +451,12 @@ async def test_replace_availability_overrides_and_capacity(monkeypatch: pytest.M
     assert edited.changed is True
     assert edited.availability.overrides == (saved.availability.overrides[0], new_d3)
     del_ovr_mock.assert_awaited_once_with(
-        session=del_ovr_mock.await_args.kwargs["session"],
+        session=await_kwargs(del_ovr_mock)["session"],
         user_id=222,
         override_dates=[d2],
     )
     upsert_ovr_mock.assert_awaited_once_with(
-        session=upsert_ovr_mock.await_args.kwargs["session"],
+        session=await_kwargs(upsert_ovr_mock)["session"],
         user_id=222,
         overrides=[new_d3],
     )
@@ -505,7 +509,7 @@ async def test_replace_availability_overrides_and_capacity(monkeypatch: pytest.M
     monkeypatch.setattr(
         executors,
         "select_user_availability_profile",
-        AsyncMock(return_value=_make_profile(curr_time=t0, windows=(), overrides=[new_d3], is_paused=True)),
+        AsyncMock(return_value=_make_profile(curr_time=t0, windows=(), overrides=(new_d3,), is_paused=True)),
     )
     paused_ovr_deleted = await replace_availability_overrides(user_id=222, overrides=[], curr_time=t0)
     assert paused_ovr_deleted.profile_deleted is True
@@ -565,7 +569,7 @@ async def test_clear_user_availability_all_scopes(monkeypatch: pytest.MonkeyPatc
     del_prof_mock.assert_not_awaited()
 
     # Scope SPECIAL when weekly remains keeps profile
-    res_special = await clear_user_availability(user_id=222, curr_time=t0, scope="special")
+    res_special = await clear_user_availability(user_id=222, curr_time=t0, scope=AvailabilityClearScope.SPECIAL)
     assert res_special.cleared_anything is True
     assert res_special.overrides_deleted == 1
     assert res_special.profile_deleted is False
@@ -722,22 +726,24 @@ async def test_validators_reject_invalid_windows_and_overrides(monkeypatch: pyte
         AsyncMock(return_value=UserSettings(user_id=222, timezone="UTC")),
     )
 
-    for bad_weekly in (
+    bad_weekly_cases: tuple[Any, ...] = (
         [WeeklyAvailabilityWindow(day_of_week=-1, start_minute=0, end_minute=60)],
         [WeeklyAvailabilityWindow(day_of_week=7, start_minute=0, end_minute=60)],
-        [WeeklyAvailabilityWindow(day_of_week=True, start_minute=0, end_minute=60)],  # type: ignore[arg-type]
+        [WeeklyAvailabilityWindow(day_of_week=True, start_minute=0, end_minute=60)],
         [WeeklyAvailabilityWindow(day_of_week=0, start_minute=15, end_minute=60)],
         [WeeklyAvailabilityWindow(day_of_week=0, start_minute=60, end_minute=60)],
         [WeeklyAvailabilityWindow(day_of_week=0, start_minute=120, end_minute=60)],
         [WeeklyAvailabilityWindow(day_of_week=0, start_minute=0, end_minute=1470)],
         "not-a-list",
         {"day_of_week": 0},
-    ):
+    )
+    for bad_weekly in bad_weekly_cases:
         with pytest.raises(ValidationError):
-            await replace_weekly_availability(user_id=222, windows=bad_weekly, curr_time=t0)  # type: ignore[arg-type]
+            await replace_weekly_availability(user_id=222, windows=bad_weekly, curr_time=t0)
 
     d1 = date(2026, 12, 18)
-    for bad_overrides in (
+    invalid_override_date: Any = datetime(2026, 12, 18, tzinfo=UTC)
+    bad_override_cases: tuple[Any, ...] = (
         [AvailabilityOverride(override_date=d1, override_mode=AvailabilityOverrideMode.ADD, windows=())],
         [
             AvailabilityOverride(
@@ -759,29 +765,33 @@ async def test_validators_reject_invalid_windows_and_overrides(monkeypatch: pyte
         ],
         [
             AvailabilityOverride(
-                override_date=datetime(2026, 12, 18, tzinfo=UTC),  # type: ignore[arg-type]
+                override_date=invalid_override_date,
                 override_mode=AvailabilityOverrideMode.REPLACE,
                 windows=(),
             )
         ],
-    ):
+    )
+    for bad_overrides in bad_override_cases:
         with pytest.raises(ValidationError):
             await replace_availability_overrides(
                 user_id=222,
-                overrides=bad_overrides,  # type: ignore[arg-type]
+                overrides=bad_overrides,
                 curr_time=t0,
             )
 
+    invalid_overrides_mapping: Any = {d1: "bad"}
     with pytest.raises(ValidationError):
         await replace_availability_overrides(
             user_id=222,
-            overrides={d1: "bad"},  # type: ignore[arg-type]
+            overrides=invalid_overrides_mapping,
             curr_time=t0,
         )
+    invalid_scope: Any = "invalid"
     with pytest.raises(ValidationError):
-        await clear_user_availability(user_id=222, curr_time=t0, scope="invalid")
+        await clear_user_availability(user_id=222, curr_time=t0, scope=invalid_scope)
+    invalid_cutoff_date: Any = t0
     with pytest.raises(ValidationError):
-        await delete_expired_availability_overrides(cutoff_date=t0)  # type: ignore[arg-type]
+        await delete_expired_availability_overrides(cutoff_date=invalid_cutoff_date)
 
 
 async def test_set_user_availability_paused_lifecycle_validation_and_cache(monkeypatch: pytest.MonkeyPatch):
@@ -797,14 +807,17 @@ async def test_set_user_availability_paused_lifecycle_validation_and_cache(monke
     )
 
     # Validation rejects invalid user_id, non-bool is_paused, and non-datetime curr_time
-    for bad_user_id in (0, -1, True, "abc", None):
+    bad_user_ids: tuple[Any, ...] = (0, -1, True, "abc", None)
+    for bad_user_id in bad_user_ids:
         with pytest.raises(ValidationError):
-            await set_user_availability_paused(user_id=bad_user_id, is_paused=True, curr_time=t0)  # type: ignore[arg-type]
-    for bad_paused in (1, 0, "true", None):
+            await set_user_availability_paused(user_id=bad_user_id, is_paused=True, curr_time=t0)
+    bad_paused_values: tuple[Any, ...] = (1, 0, "true", None)
+    for bad_paused in bad_paused_values:
         with pytest.raises(ValidationError):
-            await set_user_availability_paused(user_id=222, is_paused=bad_paused, curr_time=t0)  # type: ignore[arg-type]
+            await set_user_availability_paused(user_id=222, is_paused=bad_paused, curr_time=t0)
+    invalid_curr_time: Any = "2026-12-11T12:00:00Z"
     with pytest.raises(ValidationError):
-        await set_user_availability_paused(user_id=222, is_paused=True, curr_time="2026-12-11T12:00:00Z")  # type: ignore[arg-type]
+        await set_user_availability_paused(user_id=222, is_paused=True, curr_time=invalid_curr_time)
 
     # Missing user_settings row
     monkeypatch.setattr(user_settings_executors, "lock_user_settings_for_update", AsyncMock(return_value=None))
@@ -841,16 +854,16 @@ async def test_set_user_availability_paused_lifecycle_validation_and_cache(monke
     monkeypatch.setattr(executors, "update_user_availability_profile_row", update_mock)
 
     pst_t1 = datetime(2026, 12, 11, 5, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
-    paused_res = await set_user_availability_paused(user_id="222", is_paused=True, curr_time=pst_t1)
+    paused_res = await set_user_availability_paused(user_id=222, is_paused=True, curr_time=pst_t1)
     assert paused_res.changed is True
     assert paused_res.has_profile is True
     assert paused_res.availability.is_paused is True
     assert paused_res.availability.weekly_windows == weekly
     assert paused_res.availability.overrides == overrides
     assert paused_res.availability.updated_at == t1
-    assert update_mock.await_args.kwargs["user_id"] == 222
-    assert update_mock.await_args.kwargs["is_paused"] is True
-    assert update_mock.await_args.kwargs["curr_time"] == t1
+    assert await_kwargs(update_mock)["user_id"] == 222
+    assert await_kwargs(update_mock)["is_paused"] is True
+    assert await_kwargs(update_mock)["curr_time"] == t1
     assert peek_cached_user_availability(user_id=222) is None
 
     # Already paused -> pause is a no-op and still invalidates cache

@@ -1,7 +1,7 @@
 from collections.abc import Iterable, Sequence
 from datetime import datetime
+from uuid import UUID
 
-from data.common.types import SnowflakeInput, UUIDInput
 from data.party.constants import PartyAccess, PartyCategory
 from data.party.models import Party
 from data.party.mutation_handlers import (
@@ -33,17 +33,17 @@ from utils.types import UNSET, UnsetType
 
 async def create_party(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     name: str,
     alias: str,
-    category: PartyCategory | str,
-    creator_id: SnowflakeInput,
+    category: PartyCategory,
+    creator_id: int,
     curr_time: datetime,
-    access: PartyAccess | str = PartyAccess.PUBLIC,
+    access: PartyAccess = PartyAccess.PUBLIC,
     description: str | None = None,
     creator_bio: str | None = None,
-    role_id: SnowflakeInput | None = None,
-    channel_id: SnowflakeInput | None = None,
+    role_id: int | None = None,
+    channel_id: int | None = None,
 ) -> Party:
     """Creates a new server party with the creator as its initial leader and permanent member.
 
@@ -80,16 +80,16 @@ async def create_party(
 
 async def update_party(
     *,
-    party_id: UUIDInput,
-    server_id: SnowflakeInput,
+    party_id: UUID,
+    server_id: int,
     curr_time: datetime,
     name: str | UnsetType = UNSET,
     alias: str | UnsetType = UNSET,
-    category: PartyCategory | str | UnsetType = UNSET,
-    access: PartyAccess | str | UnsetType = UNSET,
+    category: PartyCategory | UnsetType = UNSET,
+    access: PartyAccess | UnsetType = UNSET,
     description: str | UnsetType | None = UNSET,
-    role_id: SnowflakeInput | UnsetType | None = UNSET,
-    channel_id: SnowflakeInput | UnsetType | None = UNSET,
+    role_id: int | UnsetType | None = UNSET,
+    channel_id: int | UnsetType | None = UNSET,
 ) -> UpdatePartyResult | None:
     """Partially updates editable metadata on an existing party.
 
@@ -125,8 +125,8 @@ async def update_party(
 
 async def delete_party(
     *,
-    party_id: UUIDInput,
-    server_id: SnowflakeInput,
+    party_id: UUID,
+    server_id: int,
 ) -> Party | None:
     """Deletes a party and cascades to its leader and member rows.
 
@@ -142,8 +142,8 @@ async def delete_party(
 
 async def create_party_members(
     *,
-    party_id: UUIDInput,
-    server_id: SnowflakeInput,
+    party_id: UUID,
+    server_id: int,
     members: Sequence[CreatePartyMemberInput],
     curr_time: datetime,
 ) -> CreatePartyMembersResult | None:
@@ -169,9 +169,9 @@ async def create_party_members(
 
 async def update_party_member(
     *,
-    party_id: UUIDInput,
-    server_id: SnowflakeInput,
-    user_id: SnowflakeInput,
+    party_id: UUID,
+    server_id: int,
+    user_id: int,
     curr_time: datetime,
     membership: PartyMembershipUpdate | UnsetType = UNSET,
     bio: str | UnsetType | None = UNSET,
@@ -204,9 +204,9 @@ async def update_party_member(
 
 async def delete_party_member(
     *,
-    party_id: UUIDInput,
-    server_id: SnowflakeInput,
-    user_id: SnowflakeInput,
+    party_id: UUID,
+    server_id: int,
+    user_id: int,
     curr_time: datetime,
 ) -> DeletePartyMemberResult | None:
     """Deletes a member row from a party while leaving party leaders untouched.
@@ -231,9 +231,9 @@ async def delete_party_member(
 
 async def create_party_leaders(
     *,
-    party_id: UUIDInput,
-    server_id: SnowflakeInput,
-    user_ids: Iterable[SnowflakeInput],
+    party_id: UUID,
+    server_id: int,
+    user_ids: Iterable[int],
     curr_time: datetime,
 ) -> CreatePartyLeadersResult | None:
     """Adds one or more leader rows to a party without requiring membership.
@@ -258,9 +258,9 @@ async def create_party_leaders(
 
 async def delete_party_leaders(
     *,
-    party_id: UUIDInput,
-    server_id: SnowflakeInput,
-    user_ids: Iterable[SnowflakeInput],
+    party_id: UUID,
+    server_id: int,
+    user_ids: Iterable[int],
     curr_time: datetime,
 ) -> DeletePartyLeadersResult | None:
     """Removes one or more leader rows from a party.
@@ -286,8 +286,8 @@ async def delete_party_leaders(
 async def delete_expired_party_members(
     *,
     curr_time: datetime,
-    server_id: SnowflakeInput | None = None,
-    party_id: UUIDInput | None = None,
+    server_id: int | None = None,
+    party_id: UUID | None = None,
 ) -> DeleteExpiredPartyMembersResult:
     """Deletes expired temporary party members across all parties or a scoped target.
 
@@ -309,10 +309,10 @@ async def delete_expired_party_members(
 
 async def move_party_member(
     *,
-    from_party_id: UUIDInput,
-    to_party_id: UUIDInput,
-    server_id: SnowflakeInput,
-    user_id: SnowflakeInput,
+    from_party_id: UUID,
+    to_party_id: UUID,
+    server_id: int,
+    user_id: int,
     curr_time: datetime,
 ) -> MovePartyMemberResult | None:
     """Atomically moves a member from one party to another inside a single transaction.

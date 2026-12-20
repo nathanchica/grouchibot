@@ -246,7 +246,7 @@ async def run_user_timeout_mutation[R](
     *,
     server_id: int,
     operation: Callable[[AsyncSession], Awaitable[R]],
-    on_commit: Callable[[R, ClientCacheScope], None],
+    on_commit: Callable[[R, ClientCacheScope], object],
     idempotent: bool = False,
 ) -> R:
     """Serializes a `server_id` timeout transaction and writes through or invalidates on commit ambiguity."""

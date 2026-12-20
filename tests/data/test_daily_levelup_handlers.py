@@ -16,6 +16,7 @@ from data.daily_levelup.constants import (
 from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevelupRole
 from data.daily_levelup.mutations import delete_daily_levelup_config, update_daily_levelup_config
 from data.daily_levelup.queries import get_active_daily_levelup_configs, get_daily_levelup_config
+from tests.data.helpers import await_kwargs
 from utils.types import UNSET
 
 
@@ -44,7 +45,8 @@ async def test_get_daily_levelup_config_returns_row_or_none_and_validates_server
     select_mock = AsyncMock(side_effect=[stored, None])
     monkeypatch.setattr(executors, "select_daily_levelup_config", select_mock)
 
-    loaded = await get_daily_levelup_config(server_id="111")
+    loaded = await get_daily_levelup_config(server_id=111)
+    assert loaded is not None
     assert loaded is stored
     assert loaded.allowed_role_ids == [10]
     assert select_mock.await_args_list[0].kwargs["server_id"] == 111
@@ -102,21 +104,21 @@ async def test_update_daily_levelup_config_validates_and_syncs_roles(
 
     # Full update trims message, preserves internal newlines, and deduplicates roles in order
     saved = await update_daily_levelup_config(
-        server_id="111",
+        server_id=111,
         curr_time=t0,
-        channel_id="555",
+        channel_id=555,
         message="  Gz <:star:123>!\r\nKeep grinding  ",
-        allowed_role_ids=["10", 20, 10],
+        allowed_role_ids=[10, 20, 10],
     )
     assert saved is saved_with_roles
-    assert upsert_mock.await_args.kwargs == {
+    assert await_kwargs(upsert_mock) == {
         "session": _fake_db_sessions,
         "server_id": 111,
         "curr_time": t0,
         "channel_id": 555,
         "message": "Gz <:star:123>!\nKeep grinding",
     }
-    assert sync_mock.await_args.kwargs == {
+    assert await_kwargs(sync_mock) == {
         "session": _fake_db_sessions,
         "server_id": 111,
         "curr_time": t0,
@@ -141,8 +143,8 @@ async def test_update_daily_levelup_config_validates_and_syncs_roles(
         message=None,
     )
     assert res_partial is partial_saved
-    assert upsert_mock.await_args.kwargs["channel_id"] is None
-    assert upsert_mock.await_args.kwargs["message"] is None
+    assert await_kwargs(upsert_mock)["channel_id"] is None
+    assert await_kwargs(upsert_mock)["message"] is None
     sync_mock.assert_not_awaited()
     _fake_db_sessions.expire_all.assert_not_called()
     select_mock.assert_not_awaited()
@@ -150,9 +152,9 @@ async def test_update_daily_levelup_config_validates_and_syncs_roles(
     # Passing UNSET for optional fields forwards UNSET to executor
     upsert_mock.reset_mock()
     await update_daily_levelup_config(server_id=111, curr_time=t0, allowed_role_ids=[])
-    assert upsert_mock.await_args.kwargs["channel_id"] is UNSET
-    assert upsert_mock.await_args.kwargs["message"] is UNSET
-    assert sync_mock.await_args.kwargs["allowed_role_ids"] == []
+    assert await_kwargs(upsert_mock)["channel_id"] is UNSET
+    assert await_kwargs(upsert_mock)["message"] is UNSET
+    assert await_kwargs(sync_mock)["allowed_role_ids"] == []
 
 
 async def test_update_daily_levelup_config_normalizes_curr_time_and_rejects_invalid_inputs(
@@ -166,11 +168,11 @@ async def test_update_daily_levelup_config_normalizes_curr_time_and_rejects_inva
     pst = datetime(2026, 12, 15, 4, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
 
     await update_daily_levelup_config(server_id=111, curr_time=naive)
-    assert upsert_mock.await_args.kwargs["curr_time"] == t0
-    assert upsert_mock.await_args.kwargs["curr_time"].tzinfo == UTC
+    assert await_kwargs(upsert_mock)["curr_time"] == t0
+    assert await_kwargs(upsert_mock)["curr_time"].tzinfo == UTC
 
     await update_daily_levelup_config(server_id=111, curr_time=pst)
-    assert upsert_mock.await_args.kwargs["curr_time"] == t0
+    assert await_kwargs(upsert_mock)["curr_time"] == t0
 
     with pytest.raises(ValidationError):
         await update_daily_levelup_config(server_id=111, curr_time="2026-12-15T12:00:00Z")  # type: ignore[arg-type]
@@ -239,7 +241,7 @@ async def test_delete_daily_levelup_config_returns_deleted_or_none_and_validates
     delete_mock = AsyncMock(side_effect=[existing, None])
     monkeypatch.setattr(executors, "delete_daily_levelup_config_row", delete_mock)
 
-    deleted = await delete_daily_levelup_config(server_id="111")
+    deleted = await delete_daily_levelup_config(server_id=111)
     assert deleted is existing
     delete_mock.assert_awaited_with(session=_fake_db_sessions, server_id=111)
 

@@ -1,5 +1,5 @@
 from collections.abc import Mapping
-from typing import Annotated, Literal
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import BeforeValidator, Field, TypeAdapter, model_validator
 
@@ -27,10 +27,10 @@ from data.fame.constants import (
 FameSourceField = Annotated[FameSource, str_enum_validator(FameSource)]
 FameTransactionTypeField = Annotated[FameTransactionType, str_enum_validator(FameTransactionType)]
 
-_SNOWFLAKE_ADAPTER = TypeAdapter(SnowflakeId)
+_SNOWFLAKE_ADAPTER: Final[TypeAdapter[int]] = TypeAdapter(SnowflakeId)
 
 
-def build_mention_idempotency_key(*, message_id: int | str) -> str:
+def build_mention_idempotency_key(*, message_id: int) -> str:
     """Returns the action-independent idempotency key shared by mention commands for a message."""
     normalized_message_id = _SNOWFLAKE_ADAPTER.validate_python(message_id)
     return f"mention_command:{normalized_message_id}"
@@ -108,7 +108,7 @@ class AdjustUsersFameInput(DataInputModel):
     idempotency_key: NonEmptyStr | None = None
 
     @model_validator(mode="after")
-    def _validate_no_self_fame(self) -> "AdjustUsersFameInput":
+    def _validate_no_self_fame(self) -> Self:
         if self.giver_id in self.receiver_ids:
             raise ValueError("giver_id cannot be included in receiver_ids")
         return self
@@ -141,7 +141,7 @@ class SetUsersFameInput(DataInputModel):
     idempotency_key: NonEmptyStr | None = None
 
     @model_validator(mode="after")
-    def _validate_standard_no_self_fame(self) -> "SetUsersFameInput":
+    def _validate_standard_no_self_fame(self) -> Self:
         if self.transaction_type == FameTransactionType.STANDARD and self.giver_id in self.fame_by_user_id:
             raise ValueError("giver_id cannot be included in fame_by_user_id for standard transactions")
         return self
@@ -170,7 +170,7 @@ class CreateFameMessageInput(DataInputModel):
     reply_message_id: SnowflakeId | None = None
 
     @model_validator(mode="after")
-    def _validate_has_non_actor_target(self) -> "CreateFameMessageInput":
+    def _validate_has_non_actor_target(self) -> Self:
         if not any(target_id != self.actor_id for target_id in self.target_ids):
             raise ValueError("target_ids must contain at least one target other than actor_id")
         return self

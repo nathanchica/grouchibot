@@ -24,10 +24,13 @@ async def handle_flush_usage_metrics(
     curr_time: datetime,
 ) -> FlushUsageMetricsResult:
     """Validates/merges a batch of daily counters and actors and persists them atomically."""
-    params = FlushUsageMetricsInput(
-        counters=tuple(counters),  # type: ignore[arg-type]
-        actors=tuple(actors),  # type: ignore[arg-type]
-        curr_time=curr_time,
+    # Validate dataclass inputs via model_validate so Pydantic converts items using from_attributes in one pass.
+    params = FlushUsageMetricsInput.model_validate(
+        {
+            "counters": tuple(counters),
+            "actors": tuple(actors),
+            "curr_time": curr_time,
+        }
     )
     merged_counters = params.merged_counters()
     merged_actors = params.merged_actors()
@@ -60,10 +63,12 @@ async def handle_record_daily_guild_snapshots(
     curr_time: datetime,
 ) -> int:
     """Validates guild reach entries and persists daily server snapshots transactionally."""
-    params = RecordDailySnapshotsInput(
-        day=day,
-        guilds=tuple(guilds),  # type: ignore[arg-type]
-        curr_time=curr_time,
+    params = RecordDailySnapshotsInput.model_validate(
+        {
+            "day": day,
+            "guilds": tuple(guilds),
+            "curr_time": curr_time,
+        }
     )
     merged_guilds = params.merged_guilds()
     if not merged_guilds:

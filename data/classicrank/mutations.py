@@ -18,7 +18,6 @@ from data.classicrank.mutation_handlers import (
     handle_upsert_classicrank_daily_history,
 )
 from data.classicrank.types import ClassicRankCharacter
-from data.common.types import SnowflakeInput
 
 
 async def upsert_classicrank_character(
@@ -178,7 +177,7 @@ async def create_classicrank_daily_history(
 
 async def create_daily_levelup_post(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     utc_day: date,
     levelup_count: int,
     posted_at: datetime,

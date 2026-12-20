@@ -1,7 +1,6 @@
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -22,6 +21,7 @@ from data.user_characters.queries import (
     get_user_character_by_name,
     get_user_characters,
 )
+from tests.data.helpers import FakePGError, await_args, await_kwargs
 
 
 @pytest.fixture(autouse=True)
@@ -56,7 +56,7 @@ async def test_get_user_characters_caching_cloning_and_peek(monkeypatch: pytest.
 
     assert peek_cached_user_characters(user_id=222) is None
 
-    empty = await get_user_characters(user_id="222")
+    empty = await get_user_characters(user_id=222)
     assert empty == []
     assert await get_user_characters(user_id=222) == []
     assert select_mock.await_count == 1
@@ -100,14 +100,14 @@ async def test_get_user_character_by_name_normalizes_returns_match_and_validates
 
     matched = await get_user_character_by_name(name="  Dark\n\t Knight  ")
     assert matched is existing
-    assert select_by_name_mock.await_args.kwargs["normalized_name"] == "dark knight"
+    assert await_kwargs(select_by_name_mock)["normalized_name"] == "dark knight"
 
     missing = await get_user_character_by_name(name="Ghost")
     assert missing is None
-    assert select_by_name_mock.await_args.kwargs["normalized_name"] == "ghost"
+    assert await_kwargs(select_by_name_mock)["normalized_name"] == "ghost"
 
     await get_user_character_by_name(name="Cafe\u0301 \u00df")
-    assert select_by_name_mock.await_args.kwargs["normalized_name"] == "caf\u00e9 ss"
+    assert await_kwargs(select_by_name_mock)["normalized_name"] == "caf\u00e9 ss"
     assert select_by_name_mock.await_count == 3
 
     for bad_name in ("", "   ", "\u200b", "\x00", "x" * (USER_CHARACTER_NAME_MAX_LENGTH + 1), 123, None):
@@ -180,14 +180,14 @@ async def test_create_user_character_normalizes_locks_and_invalidates_cache(monk
 
     # Preserves display case, collapses whitespace, normalizes Unicode NFC, and builds casefolded key
     saved = await create_user_character(
-        user_id="222",
+        user_id=222,
         name="  Dark\n\t Knight  ",
         curr_time=t0,
     )
     assert saved is created_row
     assert call_order == ["lock", "select_by_name", "select", "insert"]
-    assert insert_mock.await_args.kwargs == {
-        "session": insert_mock.await_args.kwargs["session"],
+    assert await_kwargs(insert_mock) == {
+        "session": await_kwargs(insert_mock)["session"],
         "user_id": 222,
         "name": "Dark Knight",
         "normalized_name": "dark knight",
@@ -198,8 +198,8 @@ async def test_create_user_character_normalizes_locks_and_invalidates_cache(monk
     # Combining accent NFD input normalizes to NFC and sharp-s casefolds properly
     nfd_name = "Cafe\u0301 \u00df"
     await create_user_character(user_id=222, name=nfd_name, curr_time=t0)
-    assert insert_mock.await_args.kwargs["name"] == "Caf\u00e9 \u00df"
-    assert insert_mock.await_args.kwargs["normalized_name"] == "caf\u00e9 ss"
+    assert await_kwargs(insert_mock)["name"] == "Caf\u00e9 \u00df"
+    assert await_kwargs(insert_mock)["normalized_name"] == "caf\u00e9 ss"
 
 
 async def test_create_user_character_enforces_uniqueness_and_capacity(monkeypatch: pytest.MonkeyPatch):
@@ -265,14 +265,14 @@ async def test_create_user_character_enforces_uniqueness_and_capacity(monkeypatc
 
     # Concurrent DB unique violation translates to UserCharacterAlreadyRegisteredError with owner_user_id=None
     monkeypatch.setattr(executors, "select_user_characters", AsyncMock(return_value=[]))
-    orig_unique = SimpleNamespace(
+    orig_unique = FakePGError(
         sqlstate="23505",
-        diag=SimpleNamespace(constraint_name="uq_user_characters_normalized_name"),
+        constraint_name="uq_user_characters_normalized_name",
     )
     monkeypatch.setattr(
         executors,
         "insert_user_character_row",
-        AsyncMock(side_effect=IntegrityError("stmt", {}, orig_unique)),  # type: ignore[arg-type]
+        AsyncMock(side_effect=IntegrityError("stmt", {}, orig_unique)),
     )
     with pytest.raises(UserCharacterAlreadyRegisteredError) as race_exc:
         await create_user_character(user_id=222, name="Hero", curr_time=t0)
@@ -280,14 +280,14 @@ async def test_create_user_character_enforces_uniqueness_and_capacity(monkeypatc
     assert race_exc.value.owner_user_id is None
 
     # Non-unique IntegrityError still propagates untouched
-    orig_check = SimpleNamespace(
+    orig_check = FakePGError(
         sqlstate="23514",
-        diag=SimpleNamespace(constraint_name="ck_user_characters_name_nonempty"),
+        constraint_name="ck_user_characters_name_nonempty",
     )
     monkeypatch.setattr(
         executors,
         "insert_user_character_row",
-        AsyncMock(side_effect=IntegrityError("stmt", {}, orig_check)),  # type: ignore[arg-type]
+        AsyncMock(side_effect=IntegrityError("stmt", {}, orig_check)),
     )
     with pytest.raises(IntegrityError):
         await create_user_character(user_id=222, name="Hero", curr_time=t0)
@@ -325,12 +325,12 @@ async def test_create_user_character_invalidates_cache_on_failure_and_validates_
     naive = datetime(2026, 12, 9, 12, 0, 0)
     pst = datetime(2026, 12, 9, 4, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
     await create_user_character(user_id=222, name="Hero", curr_time=naive)
-    assert insert_mock.await_args.kwargs["curr_time"] == t0
-    assert insert_mock.await_args.kwargs["curr_time"].tzinfo == UTC
+    assert await_kwargs(insert_mock)["curr_time"] == t0
+    assert await_kwargs(insert_mock)["curr_time"].tzinfo == UTC
 
     await create_user_character(user_id=222, name="Hero", curr_time=pst)
-    assert insert_mock.await_args.kwargs["curr_time"] == t0
-    assert insert_mock.await_args.kwargs["curr_time"].tzinfo == UTC
+    assert await_kwargs(insert_mock)["curr_time"] == t0
+    assert await_kwargs(insert_mock)["curr_time"].tzinfo == UTC
 
     with pytest.raises(ValidationError):
         await create_user_character(
@@ -350,10 +350,10 @@ async def test_delete_user_character_normalizes_invalidates_and_handles_missing(
     await get_user_characters(user_id=222)
     assert peek_cached_user_characters(user_id=222) is not None
 
-    deleted = await delete_user_character(user_id="222", name="  DARK   knight ")
+    deleted = await delete_user_character(user_id=222, name="  DARK   knight ")
     assert deleted is existing
-    assert delete_mock.await_args.kwargs["user_id"] == 222
-    assert delete_mock.await_args.kwargs["normalized_name"] == "dark knight"
+    assert await_kwargs(delete_mock)["user_id"] == 222
+    assert await_kwargs(delete_mock)["normalized_name"] == "dark knight"
     assert peek_cached_user_characters(user_id=222) is None
 
     delete_mock.return_value = None
@@ -387,7 +387,7 @@ async def test_get_user_characters_records_cache_hit_and_miss_metrics(monkeypatc
     await get_user_characters(user_id=222)
 
     await collector.flush_once()
-    counters, _, _ = flush_mock.await_args.args
+    counters, _, _ = await_args(flush_mock)
     counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
     assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CACHE_USER_CHARACTERS_MISS)] == (1, MetricUserType.SYSTEM)
     assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CACHE_USER_CHARACTERS_HIT)] == (1, MetricUserType.SYSTEM)
@@ -404,10 +404,10 @@ async def test_get_first_user_characters_validation_and_execution(monkeypatch: p
     assert await get_first_user_characters(user_ids=[]) == {}
     select_mock.assert_not_awaited()
 
-    result = await get_first_user_characters(user_ids=["333", 222, "222", 333])
+    result = await get_first_user_characters(user_ids=[333, 222, 222, 333])
     assert result == expected
     assert select_mock.await_count == 1
-    assert select_mock.await_args.kwargs["user_ids"] == [333, 222]
+    assert await_kwargs(select_mock)["user_ids"] == [333, 222]
 
     for bad_input in ([0], [-1], [True], ["abc"], "222"):
         with pytest.raises(ValidationError):

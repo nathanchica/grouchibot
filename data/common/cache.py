@@ -352,10 +352,10 @@ class AuthoritativeCache[K: Hashable, V]:
         key: K,
         *,
         operation: Callable[[AsyncSession], Awaitable[R]],
-        on_commit: Callable[[R, ClientCacheScope], None],
+        on_commit: Callable[[R, ClientCacheScope], object],
         idempotent: bool = False,
         operation_name: str | None = None,
-        on_ambiguous_error: Callable[[ClientCacheScope], None] | None = None,
+        on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
     ) -> R:
         """Serializes a transactional mutation under `key`'s lock and writes through or invalidates safely."""
         async with self._locks.acquire(key):
@@ -387,7 +387,7 @@ class AuthoritativeCache[K: Hashable, V]:
         *,
         operation: Callable[[AsyncSession], Awaitable[R]],
         on_commit: Callable[[R, ClientCacheScope], bool],
-        on_ambiguous_error: Callable[[ClientCacheScope], None] | None = None,
+        on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
         idempotent: bool = False,
     ) -> R:
         """Runs a cross-key transaction, invalidating keys with concurrent mutations when `on_commit` mutates cache."""

@@ -1,6 +1,5 @@
 from collections.abc import Sequence
 
-from data.common.types import SnowflakeInput
 from data.user_characters.models import UserCharacter
 from data.user_characters.query_handlers import (
     handle_get_all_user_characters,
@@ -12,7 +11,7 @@ from data.user_characters.query_handlers import (
 
 async def get_user_characters(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     use_cache: bool = True,
 ) -> list[UserCharacter]:
     """Returns a user's registered characters ordered oldest-first.
@@ -41,7 +40,7 @@ async def get_user_character_by_name(*, name: str) -> UserCharacter | None:
 
 async def get_first_user_characters(
     *,
-    user_ids: Sequence[SnowflakeInput],
+    user_ids: Sequence[int],
 ) -> dict[int, UserCharacter]:
     """Returns each user's oldest registered character keyed by `user_id`.
 

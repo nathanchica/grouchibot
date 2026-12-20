@@ -1,7 +1,6 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.retry import run_read
-from data.common.types import SnowflakeInput
 from data.server_config import executors
 from data.server_config.cache import default_server_config, get_cached_server_config
 from data.server_config.models import ServerConfig
@@ -10,7 +9,7 @@ from data.server_config.validators import GetServerConfigInput
 
 async def handle_get_server_config(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     use_cache: bool = True,
 ) -> ServerConfig:
     """Validates inputs and returns the server's configuration from cache or PostgreSQL."""

@@ -1,7 +1,9 @@
 from datetime import datetime
+from typing import Any, cast
 
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.timeout.models import UserTimeout
@@ -196,5 +198,6 @@ async def delete_expired_user_timeout_rows(
     statement = (
         delete(UserTimeout).where(UserTimeout.expires_at <= curr_time).execution_options(synchronize_session=False)
     )
-    result = await session.execute(statement)
+    # AsyncSession.execute is typed as Result, while DELETE returns a CursorResult carrying rowcount.
+    result = cast(CursorResult[Any], await session.execute(statement))
     return int(result.rowcount or 0)

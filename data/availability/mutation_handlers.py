@@ -32,7 +32,6 @@ from data.common.errors import (
     UserTimezoneRequiredError,
 )
 from data.common.retry import run_transaction
-from data.common.types import SnowflakeInput
 from data.user_settings import executors as user_settings_executors
 from data.user_settings.models import UserSettings
 
@@ -69,15 +68,18 @@ def _snapshot_from_profile(
 
 async def handle_replace_weekly_availability(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     windows: Sequence[WeeklyAvailabilityWindow],
     curr_time: datetime,
 ) -> ReplaceWeeklyAvailabilityResult:
     """Validates weekly windows, enforces timezone prerequisite, replaces weekly rows, and invalidates cache."""
-    params = ReplaceWeeklyAvailabilityInput(
-        user_id=user_id,
-        windows=windows,  # type: ignore[arg-type]
-        curr_time=curr_time,
+    # Pass raw windows through model_validate so Pydantic rejects strings/mappings via coerce_non_string_iterable.
+    params = ReplaceWeeklyAvailabilityInput.model_validate(
+        {
+            "user_id": user_id,
+            "windows": windows,
+            "curr_time": curr_time,
+        }
     )
 
     async def _write(session: AsyncSession) -> ReplaceWeeklyAvailabilityResult:
@@ -128,15 +130,17 @@ async def handle_replace_weekly_availability(
 
 async def handle_replace_availability_overrides(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     overrides: Sequence[AvailabilityOverride],
     curr_time: datetime,
 ) -> ReplaceAvailabilityOverridesResult:
     """Validates special-date overrides, enforces timezone & capacity, replaces override rows, and invalidates cache."""
-    params = ReplaceAvailabilityOverridesInput(
-        user_id=user_id,
-        overrides=overrides,  # type: ignore[arg-type]
-        curr_time=curr_time,
+    params = ReplaceAvailabilityOverridesInput.model_validate(
+        {
+            "user_id": user_id,
+            "overrides": overrides,
+            "curr_time": curr_time,
+        }
     )
 
     async def _write(session: AsyncSession) -> ReplaceAvailabilityOverridesResult:
@@ -212,15 +216,15 @@ async def handle_replace_availability_overrides(
 
 async def handle_clear_user_availability(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     curr_time: datetime,
-    scope: AvailabilityClearScope | str = AvailabilityClearScope.ALL,
+    scope: AvailabilityClearScope = AvailabilityClearScope.ALL,
 ) -> ClearUserAvailabilityResult:
     """Clears weekly, special, or all saved availability for `user_id` and invalidates cache."""
     params = ClearUserAvailabilityInput(
         user_id=user_id,
         curr_time=curr_time,
-        scope=scope,  # type: ignore[arg-type]
+        scope=scope,
     )
 
     async def _write(session: AsyncSession) -> ClearUserAvailabilityResult:
@@ -365,7 +369,7 @@ async def handle_delete_expired_availability_overrides(
 
 async def handle_set_user_availability_paused(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     is_paused: bool,
     curr_time: datetime,
 ) -> SetUserAvailabilityPausedResult:

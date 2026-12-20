@@ -1,6 +1,5 @@
 from datetime import datetime, timedelta
 
-from data.common.types import SnowflakeInput
 from data.fame.constants import DEFAULT_FAME_BOARD_LOOKBACK, DEFAULT_FAME_BOARD_PAGE_SIZE
 from data.fame.models import FameMessage, UserFameTotal
 from data.fame.query_handlers import (
@@ -14,8 +13,8 @@ from data.fame.types import UserFameTotalsPage
 
 async def get_user_fame_total(
     *,
-    server_id: SnowflakeInput,
-    user_id: SnowflakeInput,
+    server_id: int,
+    user_id: int,
 ) -> UserFameTotal | None:
     """Fetches a user's running net fame total record for a server.
 
@@ -31,7 +30,7 @@ async def get_user_fame_total(
 
 async def get_user_fame_totals(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     curr_time: datetime,
     page: int = 0,
     page_size: int = DEFAULT_FAME_BOARD_PAGE_SIZE,
@@ -61,7 +60,7 @@ async def get_user_fame_totals(
 
 async def has_fame_transaction(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     idempotency_key: str,
 ) -> bool:
     """Checks whether a fame transaction has already been recorded for an idempotency key.
@@ -78,7 +77,7 @@ async def has_fame_transaction(
 
 async def get_fame_message(
     *,
-    message_id: SnowflakeInput,
+    message_id: int,
 ) -> FameMessage | None:
     """Fetches a tracked fame message by its Discord message ID.
 

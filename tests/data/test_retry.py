@@ -39,6 +39,7 @@ from data.timeout.mutation_handlers import (
     handle_update_user_timeout,
 )
 from data.timeout.query_handlers import handle_get_user_timeout
+from tests.data.helpers import await_args
 
 
 def _pg_operational_error(sqlstate: str | None = None, message: str = "transient") -> OperationalError:
@@ -737,7 +738,7 @@ async def test_run_with_retry_records_operations_attempts_recovered_and_exhauste
         )
 
     await collector.flush_once()
-    counters, _, _ = flush_mock.await_args.args
+    counters, _, _ = await_args(flush_mock)
     counter_map = {c.metric_key: (c.delta, c.user_type) for c in counters}
     assert counter_map[MetricName.DB_RETRY_OPERATIONS] == (2, MetricUserType.SYSTEM)
     assert counter_map[MetricName.DB_RETRY_ATTEMPTED] == (3, MetricUserType.SYSTEM)
@@ -781,7 +782,7 @@ async def test_run_with_retry_skips_exhausted_on_early_or_final_non_retryable_an
             )
 
     await collector.flush_once()
-    counters, _, _ = flush_mock.await_args.args
+    counters, _, _ = await_args(flush_mock)
     counter_map = {c.metric_key: (c.delta, c.user_type) for c in counters}
     assert counter_map[MetricName.DB_RETRY_OPERATIONS] == (2, MetricUserType.SYSTEM)
     assert counter_map[MetricName.DB_RETRY_ATTEMPTED] == (2, MetricUserType.SYSTEM)

@@ -3,11 +3,10 @@
 import re
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Final, Literal, LiteralString, Self, cast
+from typing import Annotated, Final, Literal, Self
 from uuid import UUID
 
 from pydantic import AfterValidator, BeforeValidator, Field, model_validator
-from pydantic_core import PydanticCustomError
 
 from data.common.validators import (
     DataInputModel,
@@ -20,6 +19,7 @@ from data.common.validators import (
     UnsetOrSnowflakeId,
     UnsetOrUniqueSnowflakeTuple,
     UtcDatetime,
+    build_field_error,
     coerce_non_string_iterable,
     ensure_utc_datetime,
     normalize_single_line,
@@ -69,17 +69,6 @@ class RotationFieldErrorType(StrEnum):
     SEED_BLOCK_COUNT_INVALID = "rotation_seed_block_count_invalid"
 
 
-def _field_error(
-    *,
-    error_type: RotationFieldErrorType,
-    message_template: LiteralString,
-    context: dict[str, object] | None = None,
-) -> PydanticCustomError:
-    """Builds a `PydanticCustomError` from a structured error enum and literal message template."""
-    # Pyright expects LiteralString for PydanticCustomError's error_type, while StrEnum.value is typed as str.
-    return PydanticCustomError(cast(LiteralString, error_type.value), message_template, context)
-
-
 def _coerce_single_line_name(
     value: object,
     *,
@@ -92,13 +81,13 @@ def _coerce_single_line_name(
         raise ValueError(f"{field_name} must be a string")
     normalized = normalize_single_line(text=value)
     if normalized is None:
-        raise _field_error(
+        raise build_field_error(
             error_type=missing_error_type,
             message_template="{field_name} must be between 1 and {max_length} characters",
             context={"field_name": field_name, "max_length": max_length},
         )
     if len(normalized) > max_length:
-        raise _field_error(
+        raise build_field_error(
             error_type=too_long_error_type,
             message_template="{field_name} must be at most {max_length} characters",
             context={"field_name": field_name, "max_length": max_length},
@@ -121,7 +110,7 @@ def _coerce_rotation_alias(value: object) -> str:
         raise ValueError("alias must be a string")
     normalized = value.strip().lower()
     if not normalized:
-        raise _field_error(
+        raise build_field_error(
             error_type=RotationFieldErrorType.ALIAS_MISSING,
             message_template=(
                 "alias must be 1 to {max_length} characters using only letters, numbers, hyphens, and underscores"
@@ -129,7 +118,7 @@ def _coerce_rotation_alias(value: object) -> str:
             context={"max_length": ROTATION_ALIAS_MAX_LENGTH},
         )
     if not _ROTATION_ALIAS_RE.fullmatch(normalized):
-        raise _field_error(
+        raise build_field_error(
             error_type=RotationFieldErrorType.ALIAS_INVALID_FORMAT,
             message_template=(
                 "alias must be 1 to {max_length} characters using only letters, numbers, hyphens, and underscores"
@@ -159,7 +148,7 @@ def _coerce_optional_description(value: object) -> str | None:
     if normalized is None:
         return None
     if len(normalized) > ROTATION_DESCRIPTION_MAX_LENGTH:
-        raise _field_error(
+        raise build_field_error(
             error_type=RotationFieldErrorType.DESCRIPTION_TOO_LONG,
             message_template="description must be at most {max_length} characters",
             context={"max_length": ROTATION_DESCRIPTION_MAX_LENGTH},
@@ -192,7 +181,7 @@ def _coerce_grid_30m_utc(value: object) -> datetime:
         raise ValueError("must be a datetime")
     utc = ensure_utc_datetime(value)
     if not is_on_30m_grid(ts=utc):
-        raise _field_error(
+        raise build_field_error(
             error_type=RotationFieldErrorType.BLOCK_NOT_ALIGNED,
             message_template="timestamp must align to a UTC :00 or :30 boundary",
             context={"value": utc.isoformat()},
@@ -211,7 +200,7 @@ def _coerce_optional_utc_datetime(value: object) -> datetime | None:
 def _coerce_seed_block_count(value: object) -> int:
     # Enforce PostgreSQL SMALLINT bounds here; the 36-block shift policy cap lives in services.
     if isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= MAX_SMALLINT):
-        raise _field_error(
+        raise build_field_error(
             error_type=RotationFieldErrorType.SEED_BLOCK_COUNT_INVALID,
             message_template="block_count must be an integer between 1 and {max_value}",
             context={"max_value": MAX_SMALLINT},

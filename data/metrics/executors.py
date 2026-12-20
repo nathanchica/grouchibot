@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Final
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import ColumnElement, case, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -457,10 +457,16 @@ async def select_domain_usage_totals(
     Returns:
         A `DomainUsageTotals` summary dataclass.
     """
-    tx_filters = [FameTransaction.timestamp >= start_time, FameTransaction.timestamp < end_time]
-    msg_filters = [FameMessage.created_at >= start_time, FameMessage.created_at < end_time]
+    tx_filters: list[ColumnElement[bool]] = [
+        FameTransaction.timestamp >= start_time,
+        FameTransaction.timestamp < end_time,
+    ]
+    msg_filters: list[ColumnElement[bool]] = [
+        FameMessage.created_at >= start_time,
+        FameMessage.created_at < end_time,
+    ]
     # Only standard parties count toward standard party domain totals.
-    party_filters = [Party.party_kind == PartyKind.STANDARD]
+    party_filters: list[ColumnElement[bool]] = [Party.party_kind == PartyKind.STANDARD]
     if server_id is not None:
         tx_filters.append(FameTransaction.server_id == server_id)
         msg_filters.append(FameMessage.server_id == server_id)
@@ -506,7 +512,7 @@ async def select_domain_usage_totals(
         (str(cat.value if hasattr(cat, "value") else cat), int(cnt)) for cat, cnt in party_cat_rows
     )
 
-    member_filters = [
+    member_filters: list[ColumnElement[bool]] = [
         Party.party_kind == PartyKind.STANDARD,
         or_(PartyMember.expires_at.is_(None), PartyMember.expires_at > curr_time),
     ]

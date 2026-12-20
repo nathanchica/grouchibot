@@ -1,11 +1,10 @@
-from data.common.types import SnowflakeInput
 from data.user_settings.models import UserSettings
 from data.user_settings.query_handlers import handle_get_user_settings
 
 
 async def get_user_settings(
     *,
-    user_id: SnowflakeInput,
+    user_id: int,
     use_cache: bool = True,
 ) -> UserSettings:
     """Returns settings for a user, falling back to default settings if unset.

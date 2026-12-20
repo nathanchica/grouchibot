@@ -30,7 +30,6 @@ from data.classicrank.validators import (
 )
 from data.client import ClientCacheScope
 from data.common.retry import run_transaction
-from data.common.types import SnowflakeInput
 
 
 def _invalidate_for_characters(
@@ -53,7 +52,14 @@ async def handle_upsert_classicrank_character(
     source_as_of: datetime | None = None,
 ) -> ClassicRankCharacterRecord:
     """Validates and upserts a single ClassicRank character snapshot and updates the L1 cache."""
-    params = UpsertClassicRankCharacterInput(character=character, curr_time=curr_time, source_as_of=source_as_of)
+    # Validate via model_validate so Pydantic coerces ClassicRankCharacter into ValidatedClassicRankCharacterUpsert.
+    params = UpsertClassicRankCharacterInput.model_validate(
+        {
+            "character": character,
+            "curr_time": curr_time,
+            "source_as_of": source_as_of,
+        }
+    )
     scope, cache_generation = get_classicrank_cache_token()
 
     async def _write(session: AsyncSession) -> ClassicRankCharacterRecord:
@@ -81,7 +87,13 @@ async def handle_upsert_classicrank_characters(
     source_as_of: datetime | None = None,
 ) -> list[ClassicRankCharacterRecord]:
     """Validates, deduplicates, and bulk-upserts ClassicRank character snapshots and updates the L1 cache."""
-    params = UpsertClassicRankCharactersInput(characters=characters, curr_time=curr_time, source_as_of=source_as_of)
+    params = UpsertClassicRankCharactersInput.model_validate(
+        {
+            "characters": characters,
+            "curr_time": curr_time,
+            "source_as_of": source_as_of,
+        }
+    )
     if not params.characters:
         return []
     scope, cache_generation = get_classicrank_cache_token()
@@ -139,7 +151,7 @@ async def handle_delete_classicrank_characters(
     world: str = CLASSICRANK_DEFAULT_WORLD,
 ) -> int:
     """Validates inputs, bulk-deletes persisted ClassicRank character snapshots, and invalidates the L1 cache."""
-    params = DeleteClassicRankCharactersInput(world=world, names=names)
+    params = DeleteClassicRankCharactersInput.model_validate({"world": world, "names": names})
     unique_keys = params.normalized_names
     if not unique_keys:
         return 0
@@ -200,10 +212,12 @@ async def handle_upsert_classicrank_daily_history(
     recorded_at: datetime,
 ) -> list[ClassicRankDailyHistoryRecord]:
     """Validates, deduplicates, and bulk-upserts daily character history rows for `utc_day`."""
-    params = UpsertClassicRankDailyHistoryInput(
-        snapshots=snapshots,  # type: ignore[arg-type]
-        utc_day=utc_day,
-        recorded_at=recorded_at,
+    params = UpsertClassicRankDailyHistoryInput.model_validate(
+        {
+            "snapshots": snapshots,
+            "utc_day": utc_day,
+            "recorded_at": recorded_at,
+        }
     )
     return await _run_daily_history_batch_write(
         params=params,
@@ -218,10 +232,12 @@ async def handle_create_classicrank_daily_histories(
     recorded_at: datetime,
 ) -> list[ClassicRankDailyHistoryRecord]:
     """Validates, deduplicates, and bulk-inserts missing daily character history rows for `utc_day`."""
-    params = CreateClassicRankDailyHistoriesInput(
-        snapshots=snapshots,  # type: ignore[arg-type]
-        utc_day=utc_day,
-        recorded_at=recorded_at,
+    params = CreateClassicRankDailyHistoriesInput.model_validate(
+        {
+            "snapshots": snapshots,
+            "utc_day": utc_day,
+            "recorded_at": recorded_at,
+        }
     )
     return await _run_daily_history_batch_write(
         params=params,
@@ -236,7 +252,13 @@ async def handle_create_classicrank_daily_history(
     recorded_at: datetime,
 ) -> ClassicRankDailyHistoryRecord | None:
     """Validates and inserts an initial daily character history row if not yet recorded for `utc_day`."""
-    params = CreateClassicRankDailyHistoryInput(snapshot=snapshot, utc_day=utc_day, recorded_at=recorded_at)
+    params = CreateClassicRankDailyHistoryInput.model_validate(
+        {
+            "snapshot": snapshot,
+            "utc_day": utc_day,
+            "recorded_at": recorded_at,
+        }
+    )
 
     async def _write(session: AsyncSession) -> ClassicRankDailyHistoryRecord | None:
         return await executors.insert_classicrank_daily_history_row(
@@ -251,14 +273,14 @@ async def handle_create_classicrank_daily_history(
 
 async def handle_create_daily_levelup_post(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     utc_day: date,
     levelup_count: int,
     posted_at: datetime,
 ) -> DailyLevelupPostRecord | None:
     """Validates and idempotently inserts a per-server daily level-up completion entry."""
     params = CreateDailyLevelupPostInput(
-        server_id=server_id,  # type: ignore[arg-type]
+        server_id=server_id,
         utc_day=utc_day,
         levelup_count=levelup_count,
         posted_at=posted_at,

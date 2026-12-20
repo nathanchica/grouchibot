@@ -24,7 +24,7 @@ from services.errors import (
     TimeoutLookupError,
 )
 from utils.perms import has_member_role_data, is_role_blocked, is_server_admin
-from utils.validation import is_strict_int, is_strict_int_or_str
+from utils.validation import is_strict_int
 
 logger = logging.getLogger(__name__)
 
@@ -149,40 +149,36 @@ type UserRestriction = BlockedRoleRestriction | TimeoutRestriction
 async def _resolve_guild_member_for_blocklist(
     *,
     guild: discord.Guild | None,
-    user_id: int | str,
+    user_id: int,
     timeout: float | None = None,
 ) -> discord.Member:
     """Fetches a fresh guild member when checking a configured role blocklist."""
-    # Accept strict integers or ASCII digit strings; reject booleans and malformed IDs fail-closed.
-    if is_strict_int(user_id):
-        fetch_id = user_id
-    elif isinstance(user_id, str) and user_id.isascii() and user_id.isdigit():
-        fetch_id = int(user_id)
-    else:
+    # Reject booleans or non-int IDs fail-closed before calling fetch_member.
+    if not is_strict_int(user_id):
         raise RestrictionVerificationError("Failed to verify member roles for role blocklist.")
 
     if guild is None or not callable(getattr(guild, "fetch_member", None)):
         logger.warning(
             "Cannot verify blocked roles for user %s without a guild member fetcher",
-            fetch_id,
+            user_id,
         )
         raise RestrictionVerificationError("Failed to verify member roles for role blocklist.")
 
     if timeout is not None and timeout <= 0:
         logger.warning(
             "Timed out before fetching guild member %s in guild %s for role blocklist verification",
-            fetch_id,
+            user_id,
             getattr(guild, "id", None),
         )
         raise RestrictionVerificationError("Failed to verify member roles for role blocklist.")
 
     try:
-        fetch_coro = guild.fetch_member(fetch_id)
+        fetch_coro = guild.fetch_member(user_id)
         member = await (asyncio.wait_for(fetch_coro, timeout=timeout) if timeout is not None else fetch_coro)
     except (TimeoutError, discord.NotFound, discord.HTTPException) as err:
         logger.warning(
             "Failed to fetch guild member %s in guild %s for role blocklist verification",
-            fetch_id,
+            user_id,
             getattr(guild, "id", None),
             exc_info=None if isinstance(err, TimeoutError) else True,
         )
@@ -191,7 +187,7 @@ async def _resolve_guild_member_for_blocklist(
     if not has_member_role_data(user=member):
         logger.warning(
             "Fetched guild member %s in guild %s without role data for role blocklist verification",
-            fetch_id,
+            user_id,
             getattr(guild, "id", None),
         )
         raise RestrictionVerificationError("Failed to verify member roles for role blocklist.")
@@ -200,7 +196,7 @@ async def _resolve_guild_member_for_blocklist(
 
 async def _fetch_server_config_for_restriction(
     *,
-    guild_id: int | str | None,
+    guild_id: int | None,
     timeout: float = DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS,
     log_timeout_as_warning: bool = False,
 ) -> ServerConfig | None:
@@ -224,8 +220,8 @@ async def _fetch_server_config_for_restriction(
 
 async def _fetch_active_timeout_for_restriction(
     *,
-    guild_id: int | str | None,
-    user_id: int | str,
+    guild_id: int | None,
+    user_id: int,
     timeout: float = DEFAULT_TIMEOUT_LOOKUP_SECONDS,
     log_timeout_as_warning: bool = False,
 ) -> UserTimeout | None:
@@ -259,7 +255,7 @@ async def _fetch_active_timeout_for_restriction(
         raise TimeoutLookupError("Failed to verify active timeout status.") from err
 
 
-def _extract_restriction_user_id(*, user: object) -> int | str:
+def _extract_restriction_user_id(*, user: object) -> int:
     # Accept a raw integer user ID directly, while rejecting booleans and objects missing an ID.
     if is_strict_int(user):
         return user
@@ -268,15 +264,15 @@ def _extract_restriction_user_id(*, user: object) -> int | str:
     user_id: object = getattr(user, "id", None)
     if user_id is None or isinstance(user_id, bool):
         raise ValueError("user must provide an id")
-    # Fail closed when an object exposes a non-(int | str) .id attribute (e.g. a float or unconfigured mock).
-    if is_strict_int_or_str(user_id):
+    # Fail closed when an object exposes a non-int .id attribute (e.g. a string, float, or unconfigured mock).
+    if is_strict_int(user_id):
         return user_id
     raise RestrictionVerificationError("Failed to verify member roles for role blocklist.")
 
 
 async def check_user_restriction(
     *,
-    guild_id: int | str | None,
+    guild_id: int | None,
     user: object,
     config: ServerConfig | None = None,
     guild: discord.Guild | None = None,

@@ -2,7 +2,6 @@ import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -18,6 +17,7 @@ from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor, Server
 from data.server_config.models import ServerConfig, ServerConfigRole
 from data.server_config.mutations import delete_server_config, update_server_config
 from data.server_config.queries import get_server_config
+from tests.data.helpers import FakePGError, await_args, await_kwargs
 
 
 @pytest.fixture(autouse=True)
@@ -39,7 +39,7 @@ async def test_get_server_config_defaults_and_cache_cloning(monkeypatch: pytest.
     select_mock = AsyncMock(return_value=None)
     monkeypatch.setattr(executors, "select_server_config", select_mock)
 
-    first = await get_server_config(server_id="111")
+    first = await get_server_config(server_id=111)
     second = await get_server_config(server_id=111)
     assert first.server_id == 111
     assert first.embed_color == DEFAULT_EMBED_COLOR
@@ -115,10 +115,10 @@ async def test_update_server_config_validates_syncs_roles_and_invalidates_cache(
 
     t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     saved = await update_server_config(
-        server_id="111",
+        server_id=111,
         curr_time=t0,
         embed_color="gold",
-        admin_role_ids=["10", 10],
+        admin_role_ids=[10, 10],
         blocked_role_ids=[20],
         fame_emoji_id="<:star:00012345>",
         defame_emoji_id="💀",
@@ -127,13 +127,13 @@ async def test_update_server_config_validates_syncs_roles_and_invalidates_cache(
     assert saved.admin_role_ids == [10]
     assert saved.blocked_role_ids == [20]
     upsert_mock.assert_awaited_once()
-    assert upsert_mock.await_args.kwargs["curr_time"] == t0
-    assert upsert_mock.await_args.kwargs["fame_emoji_id"] == "12345"
-    assert upsert_mock.await_args.kwargs["defame_emoji_id"] == "💀"
+    assert await_kwargs(upsert_mock)["curr_time"] == t0
+    assert await_kwargs(upsert_mock)["fame_emoji_id"] == "12345"
+    assert await_kwargs(upsert_mock)["defame_emoji_id"] == "💀"
     sync_mock.assert_awaited_once()
-    assert sync_mock.await_args.kwargs["curr_time"] == t0
-    assert sync_mock.await_args.kwargs["admin_role_ids"] == [10]
-    assert sync_mock.await_args.kwargs["blocked_role_ids"] == [20]
+    assert await_kwargs(sync_mock)["curr_time"] == t0
+    assert await_kwargs(sync_mock)["admin_role_ids"] == [10]
+    assert await_kwargs(sync_mock)["blocked_role_ids"] == [20]
     fake_session.expire_all.assert_called_once_with()
 
     # Also test int and leading-zero string emoji normalization
@@ -144,8 +144,8 @@ async def test_update_server_config_validates_syncs_roles_and_invalidates_cache(
         defame_emoji_id="00042",
     )
     assert saved_int.embed_color == EmbedColor.GOLD
-    assert upsert_mock.await_args.kwargs["fame_emoji_id"] == "98765"
-    assert upsert_mock.await_args.kwargs["defame_emoji_id"] == "42"
+    assert await_kwargs(upsert_mock)["fame_emoji_id"] == "98765"
+    assert await_kwargs(upsert_mock)["defame_emoji_id"] == "42"
 
     # Write-through keeps cache warm with updated config (no extra DB read)
     refetched = await get_server_config(server_id=111)
@@ -158,7 +158,7 @@ async def test_update_server_config_rejects_invalid_inputs_and_translates_pg_err
 ):
     t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     with pytest.raises(RoleOverlapError):
-        await update_server_config(server_id=111, curr_time=t0, admin_role_ids=[10], blocked_role_ids=["10"])
+        await update_server_config(server_id=111, curr_time=t0, admin_role_ids=[10], blocked_role_ids=[10])
 
     with pytest.raises(ValueError, match="must be different"):
         await update_server_config(server_id=111, curr_time=t0, fame_emoji_id="⭐", defame_emoji_id="⭐️")
@@ -170,13 +170,11 @@ async def test_update_server_config_rejects_invalid_inputs_and_translates_pg_err
         await update_server_config(server_id=111, curr_time=t0, fame_emoji_id="<:zero:000>")
 
     # Translates DB check violation for distinct emojis when only one was supplied
-    check_orig = SimpleNamespace(
-        sqlstate="23514", diag=SimpleNamespace(constraint_name="ck_server_configs_distinct_fame_emojis")
-    )
+    check_orig = FakePGError(sqlstate="23514", constraint_name="ck_server_configs_distinct_fame_emojis")
     monkeypatch.setattr(
         executors,
         "upsert_server_config_row",
-        AsyncMock(side_effect=IntegrityError("stmt", {}, check_orig)),  # type: ignore[arg-type]
+        AsyncMock(side_effect=IntegrityError("stmt", {}, check_orig)),
     )
     with pytest.raises(ValueError, match="must be different"):
         await update_server_config(server_id=111, curr_time=t0, fame_emoji_id="⭐")
@@ -187,11 +185,11 @@ async def test_update_server_config_rejects_invalid_inputs_and_translates_pg_err
         "upsert_server_config_row",
         AsyncMock(return_value=ServerConfig(server_id=111, embed_color=EmbedColor.AQUA, roles=[])),
     )
-    pk_orig = SimpleNamespace(sqlstate="23505", diag=SimpleNamespace(constraint_name="pk_server_config_roles"))
+    pk_orig = FakePGError(sqlstate="23505", constraint_name="pk_server_config_roles")
     monkeypatch.setattr(
         executors,
         "sync_server_config_roles",
-        AsyncMock(side_effect=IntegrityError("stmt", {}, pk_orig)),  # type: ignore[arg-type]
+        AsyncMock(side_effect=IntegrityError("stmt", {}, pk_orig)),
     )
     with pytest.raises(RoleOverlapError):
         await update_server_config(server_id=111, curr_time=t0, admin_role_ids=[10])
@@ -209,7 +207,7 @@ async def test_delete_server_config_writes_default_through_and_invalidates_on_er
     await get_server_config(server_id=111)
     assert select_mock.await_count == 1
 
-    deleted = await delete_server_config(server_id="111")
+    deleted = await delete_server_config(server_id=111)
     assert deleted is existing
     delete_mock.assert_awaited_once()
 
@@ -251,12 +249,12 @@ async def test_update_server_config_normalizes_and_validates_curr_time(monkeypat
     pst = datetime(2026, 12, 7, 4, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
 
     await update_server_config(server_id=111, curr_time=naive, embed_color=EmbedColor.BLUE)
-    assert upsert_mock.await_args.kwargs["curr_time"] == expected_utc
-    assert upsert_mock.await_args.kwargs["curr_time"].tzinfo == UTC
+    assert await_kwargs(upsert_mock)["curr_time"] == expected_utc
+    assert await_kwargs(upsert_mock)["curr_time"].tzinfo == UTC
 
     await update_server_config(server_id=111, curr_time=pst, admin_role_ids=[10])
-    assert upsert_mock.await_args.kwargs["curr_time"] == expected_utc
-    assert sync_mock.await_args.kwargs["curr_time"] == expected_utc
+    assert await_kwargs(upsert_mock)["curr_time"] == expected_utc
+    assert await_kwargs(sync_mock)["curr_time"] == expected_utc
 
     with pytest.raises(ValidationError):
         await update_server_config(server_id=111, curr_time="2026-12-07T12:00:00Z")  # type: ignore[arg-type]
@@ -277,7 +275,7 @@ async def test_get_server_config_records_unified_hit_and_miss_metrics(monkeypatc
     await get_server_config(server_id=111)
 
     await collector.flush_once()
-    counters, _, _ = flush_mock.await_args.args
+    counters, _, _ = await_args(flush_mock)
     counter_map = {c.metric_key: (c.delta, c.user_type) for c in counters}
     assert counter_map[MetricName.CACHE_SERVER_CONFIG_MISS] == (1, MetricUserType.SYSTEM)
     assert counter_map[MetricName.CACHE_SERVER_CONFIG_HIT] == (1, MetricUserType.SYSTEM)
@@ -435,8 +433,9 @@ async def test_config_mutations_serialize_per_server_and_guard_scope_changes(
         with pytest.raises(RuntimeError, match=f"{step} failed"):
             await op_task
 
-        assert config_cache.peek_cached_server_config(server_id=111) is not None
-        assert config_cache.peek_cached_server_config(server_id=111).embed_color == EmbedColor.TEAL  # type: ignore[union-attr]
+        peeked = config_cache.peek_cached_server_config(server_id=111)
+        assert peeked is not None
+        assert peeked.embed_color == EmbedColor.TEAL
 
 
 async def test_load_server_config_cache_marks_concurrent_same_scope_mutation_dirty(

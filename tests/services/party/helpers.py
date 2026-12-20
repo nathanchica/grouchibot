@@ -14,7 +14,6 @@ from data.common.errors import (
     PartyLeaderCapacityError,
 )
 from data.common.pagination import compute_page_bounds
-from data.common.types import SnowflakeInput, UUIDInput
 from data.party.constants import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     DEFAULT_PARTY_PAGE_SIZE,
@@ -42,7 +41,6 @@ from data.party.types import (
     PartyRoleSnapshot,
     PartySummary,
     PermanentMembership,
-    TemporaryMembership,
     UpdatePartyMemberResult,
     UpdatePartyResult,
 )
@@ -64,14 +62,6 @@ USER_4_ID = 200000000000000004
 ADMIN_ID = 300000000000000001
 BOT_ID = 400000000000000001
 DEPARTED_ID = 500000000000000001
-
-
-def _to_int(value: SnowflakeInput) -> int:
-    return int(value)
-
-
-def _to_uuid(value: UUIDInput) -> UUID:
-    return value if isinstance(value, UUID) else UUID(str(value))
 
 
 def _is_expired(member: PartyMember, curr_time: datetime) -> bool:
@@ -223,22 +213,21 @@ class InMemoryPartyDataStore:
     async def get_server_config(
         self,
         *,
-        server_id: SnowflakeInput,
+        server_id: int,
         use_cache: bool = True,
     ) -> ServerConfig:
         del use_cache
-        sid = _to_int(server_id)
-        stored = self.server_configs.get(sid)
+        stored = self.server_configs.get(server_id)
         if stored is not None:
             return stored
-        return make_server_config(server_id=sid)
+        return make_server_config(server_id=server_id)
 
     async def get_party(
         self,
         *,
         curr_time: datetime,
-        server_id: SnowflakeInput | None = None,
-        party_id: UUIDInput | None = None,
+        server_id: int | None = None,
+        party_id: UUID | None = None,
         alias: str | None = None,
         include_expired: bool = False,
     ) -> Party | None:
@@ -250,9 +239,7 @@ class InMemoryPartyDataStore:
                 "include_expired": include_expired,
             }
         )
-        sid = _to_int(server_id) if server_id is not None else None
-        pid = _to_uuid(party_id) if party_id is not None else None
-        found = self._find_party(server_id=sid, party_id=pid, alias=alias)
+        found = self._find_party(server_id=server_id, party_id=party_id, alias=alias)
         if found is None:
             return None
         return _clone_party(found, include_expired=include_expired, curr_time=curr_time)
@@ -260,16 +247,16 @@ class InMemoryPartyDataStore:
     async def get_parties(
         self,
         *,
-        server_id: SnowflakeInput,
+        server_id: int,
         curr_time: datetime,
         page: int = 0,
         page_size: int = DEFAULT_PARTY_PAGE_SIZE,
         categories: Sequence[PartyCategory | str] | None = None,
         alias_prefix: str = "",
         exclude_alias: str | None = None,
-        member_user_id: SnowflakeInput | None = None,
-        leader_user_id: SnowflakeInput | None = None,
-        party_kind: PartyKind | str | None = PartyKind.STANDARD,
+        member_user_id: int | None = None,
+        leader_user_id: int | None = None,
+        party_kind: PartyKind | None = PartyKind.STANDARD,
     ) -> PartyListPage:
         self.get_parties_calls.append(
             {
@@ -284,21 +271,17 @@ class InMemoryPartyDataStore:
                 "party_kind": party_kind,
             }
         )
-        sid = _to_int(server_id)
         if categories == []:
             return PartyListPage(entries=(), page=0, page_size=page_size, total_count=0, total_pages=1)
         category_set = {PartyCategory(c) for c in categories} if categories is not None else None
-        kind_filter = PartyKind(party_kind) if party_kind is not None else None
         prefix_lower = alias_prefix.strip().lower()
         exclude_lower = exclude_alias.strip().lower() if exclude_alias is not None else None
-        member_uid = _to_int(member_user_id) if member_user_id is not None else None
-        leader_uid = _to_int(leader_user_id) if leader_user_id is not None else None
 
         matching: list[Party] = []
         for party in self.parties.values():
-            if party.server_id != sid:
+            if party.server_id != server_id:
                 continue
-            if kind_filter is not None and party.party_kind != kind_filter:
+            if party_kind is not None and party.party_kind != party_kind:
                 continue
             if category_set is not None and party.category not in category_set:
                 continue
@@ -307,9 +290,9 @@ class InMemoryPartyDataStore:
             if exclude_lower is not None and party.alias.lower() == exclude_lower:
                 continue
             active_ids = {m.user_id for m in party.members if not _is_expired(m, curr_time)}
-            if member_uid is not None and member_uid not in active_ids:
+            if member_user_id is not None and member_user_id not in active_ids:
                 continue
-            if leader_uid is not None and leader_uid not in party.leader_ids:
+            if leader_user_id is not None and leader_user_id not in party.leader_ids:
                 continue
             matching.append(party)
 
@@ -340,9 +323,9 @@ class InMemoryPartyDataStore:
     async def get_party_summary(
         self,
         *,
-        server_id: SnowflakeInput,
+        server_id: int,
         curr_time: datetime,
-        party_id: UUIDInput | None = None,
+        party_id: UUID | None = None,
         alias: str | None = None,
     ) -> PartySummary | None:
         self.get_party_summary_calls.append(
@@ -352,9 +335,7 @@ class InMemoryPartyDataStore:
                 "alias": alias,
             }
         )
-        sid = _to_int(server_id)
-        pid = _to_uuid(party_id) if party_id is not None else None
-        party = self._find_party(server_id=sid, party_id=pid, alias=alias)
+        party = self._find_party(server_id=server_id, party_id=party_id, alias=alias)
         if party is None:
             return None
         active_count = sum(1 for m in party.members if not _is_expired(m, curr_time))
@@ -376,9 +357,9 @@ class InMemoryPartyDataStore:
     async def get_party_members(
         self,
         *,
-        server_id: SnowflakeInput,
+        server_id: int,
         curr_time: datetime,
-        party_id: UUIDInput | None = None,
+        party_id: UUID | None = None,
         alias: str | None = None,
         page: int = 0,
         page_size: int = DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
@@ -396,9 +377,7 @@ class InMemoryPartyDataStore:
                 "leaders_first": leaders_first,
             }
         )
-        sid = _to_int(server_id)
-        pid = _to_uuid(party_id) if party_id is not None else None
-        party = self._find_party(server_id=sid, party_id=pid, alias=alias)
+        party = self._find_party(server_id=server_id, party_id=party_id, alias=alias)
         if party is None:
             return None
         members = [m for m in party.members if include_expired or not _is_expired(m, curr_time)]
@@ -431,20 +410,17 @@ class InMemoryPartyDataStore:
     async def get_party_role_snapshot(
         self,
         *,
-        party_id: UUIDInput,
-        server_id: SnowflakeInput,
+        party_id: UUID,
+        server_id: int,
         curr_time: datetime,
-        user_ids: Sequence[SnowflakeInput] | None = None,
+        user_ids: Sequence[int] | None = None,
     ) -> PartyRoleSnapshot | None:
-        sid = _to_int(server_id)
-        pid = _to_uuid(party_id)
-        party = self._find_party(server_id=sid, party_id=pid, alias=None)
+        party = self._find_party(server_id=server_id, party_id=party_id, alias=None)
         if party is None:
             return None
         active_ids = {m.user_id for m in party.members if not _is_expired(m, curr_time)}
         if user_ids is not None:
-            target_set = {_to_int(uid) for uid in user_ids}
-            active_ids &= target_set
+            active_ids &= set(user_ids)
         return PartyRoleSnapshot(
             alias=party.alias,
             role_id=party.role_id,
@@ -471,51 +447,48 @@ class InMemoryPartyDataStore:
     async def create_party(
         self,
         *,
-        server_id: SnowflakeInput,
+        server_id: int,
         name: str,
         alias: str,
-        category: PartyCategory | str,
-        creator_id: SnowflakeInput,
+        category: PartyCategory,
+        creator_id: int,
         curr_time: datetime,
-        access: PartyAccess | str = PartyAccess.PUBLIC,
+        access: PartyAccess = PartyAccess.PUBLIC,
         description: str | None = None,
         creator_bio: str | None = None,
-        role_id: SnowflakeInput | None = None,
-        channel_id: SnowflakeInput | None = None,
+        role_id: int | None = None,
+        channel_id: int | None = None,
     ) -> Party:
-        sid = _to_int(server_id)
-        cid = _to_int(creator_id)
         normalized_alias = alias.strip().lower()
-        if self._find_party(server_id=sid, party_id=None, alias=normalized_alias) is not None:
+        if self._find_party(server_id=server_id, party_id=None, alias=normalized_alias) is not None:
             raise DuplicateRecordError(f"Party alias {normalized_alias!r} already exists")
-        normalized_channel_id = _to_int(channel_id) if channel_id is not None else None
-        if normalized_channel_id is not None:
-            conflict = self._find_party_by_channel(server_id=sid, channel_id=normalized_channel_id)
+        if channel_id is not None:
+            conflict = self._find_party_by_channel(server_id=server_id, channel_id=channel_id)
             if conflict is not None:
                 raise PartyChannelAlreadyAssignedError(
-                    channel_id=normalized_channel_id,
+                    channel_id=channel_id,
                     owner_alias=conflict.alias,
                 )
         pid = uuid4()
         creator_member = make_party_member(
             party_id=pid,
-            user_id=cid,
+            user_id=creator_id,
             membership_type=PartyMembershipType.PERMANENT,
             bio=creator_bio,
             joined_at=curr_time,
         )
         party = make_party(
             id=pid,
-            server_id=sid,
+            server_id=server_id,
             name=name,
             alias=normalized_alias,
-            category=PartyCategory(category),
-            access=PartyAccess(access),
+            category=category,
+            access=access,
             description=description,
-            role_id=_to_int(role_id) if role_id is not None else None,
-            channel_id=normalized_channel_id,
-            created_by=cid,
-            leader_ids=(cid,),
+            role_id=role_id,
+            channel_id=channel_id,
+            created_by=creator_id,
+            leader_ids=(creator_id,),
             members=(creator_member,),
             created_at=curr_time,
             updated_at=curr_time,
@@ -526,91 +499,83 @@ class InMemoryPartyDataStore:
     async def update_party(
         self,
         *,
-        party_id: UUIDInput,
-        server_id: SnowflakeInput,
+        party_id: UUID,
+        server_id: int,
         curr_time: datetime,
         name: str | UnsetType = UNSET,
         alias: str | UnsetType = UNSET,
-        category: PartyCategory | str | UnsetType = UNSET,
-        access: PartyAccess | str | UnsetType = UNSET,
+        category: PartyCategory | UnsetType = UNSET,
+        access: PartyAccess | UnsetType = UNSET,
         description: str | UnsetType | None = UNSET,
-        role_id: SnowflakeInput | UnsetType | None = UNSET,
-        channel_id: SnowflakeInput | UnsetType | None = UNSET,
+        role_id: int | UnsetType | None = UNSET,
+        channel_id: int | UnsetType | None = UNSET,
     ) -> UpdatePartyResult | None:
-        sid = _to_int(server_id)
-        pid = _to_uuid(party_id)
-        party = self._find_party(server_id=sid, party_id=pid, alias=None)
+        party = self._find_party(server_id=server_id, party_id=party_id, alias=None)
         if party is None:
             return None
         expired = self._prune_party(party=party, curr_time=curr_time)
 
         if not isinstance(alias, UnsetType):
             normalized_alias = alias.strip().lower()
-            existing = self._find_party(server_id=sid, party_id=None, alias=normalized_alias)
+            existing = self._find_party(server_id=server_id, party_id=None, alias=normalized_alias)
             if existing is not None and existing.id != party.id:
                 raise DuplicateRecordError(f"Party alias {normalized_alias!r} already exists")
             party.alias = normalized_alias
         if not isinstance(name, UnsetType):
             party.name = name
         if not isinstance(category, UnsetType):
-            party.category = PartyCategory(category)
+            party.category = category
         if not isinstance(access, UnsetType):
-            party.access = PartyAccess(access)
+            party.access = access
         if not isinstance(description, UnsetType):
             party.description = description
         if not isinstance(role_id, UnsetType):
-            party.role_id = _to_int(role_id) if role_id is not None else None
+            party.role_id = role_id
         if not isinstance(channel_id, UnsetType):
-            normalized_channel_id = _to_int(channel_id) if channel_id is not None else None
-            if normalized_channel_id is not None:
+            if channel_id is not None:
                 conflict = self._find_party_by_channel(
-                    server_id=sid,
-                    channel_id=normalized_channel_id,
+                    server_id=server_id,
+                    channel_id=channel_id,
                     exclude_party_id=party.id,
                 )
                 if conflict is not None:
                     raise PartyChannelAlreadyAssignedError(
-                        channel_id=normalized_channel_id,
+                        channel_id=channel_id,
                         owner_alias=conflict.alias,
                     )
-            party.channel_id = normalized_channel_id
+            party.channel_id = channel_id
         party.updated_at = curr_time
         return UpdatePartyResult(party=_clone_party(party), expired_entries=expired)
 
     async def delete_party(
         self,
         *,
-        party_id: UUIDInput,
-        server_id: SnowflakeInput,
+        party_id: UUID,
+        server_id: int,
     ) -> Party | None:
-        sid = _to_int(server_id)
-        pid = _to_uuid(party_id)
-        party = self._find_party(server_id=sid, party_id=pid, alias=None)
+        party = self._find_party(server_id=server_id, party_id=party_id, alias=None)
         if party is None:
             return None
-        del self.parties[pid]
+        del self.parties[party_id]
         return _clone_party(party)
 
     async def create_party_members(
         self,
         *,
-        party_id: UUIDInput,
-        server_id: SnowflakeInput,
+        party_id: UUID,
+        server_id: int,
         members: Sequence[CreatePartyMemberInput],
         curr_time: datetime,
     ) -> CreatePartyMembersResult | None:
-        sid = _to_int(server_id)
-        pid = _to_uuid(party_id)
-        party = self._find_party(server_id=sid, party_id=pid, alias=None)
+        party = self._find_party(server_id=server_id, party_id=party_id, alias=None)
         if party is None:
             return None
         expired = self._prune_party(party=party, curr_time=curr_time)
 
         deduped_items: dict[int, CreatePartyMemberInput] = {}
         for item in members:
-            uid = _to_int(item.user_id)
-            if uid not in deduped_items:
-                deduped_items[uid] = item
+            if item.user_id not in deduped_items:
+                deduped_items[item.user_id] = item
 
         active_ids = {m.user_id for m in party.members}
         to_create = [item for uid, item in deduped_items.items() if uid not in active_ids]
@@ -625,13 +590,12 @@ class InMemoryPartyDataStore:
 
         created_ids: list[int] = []
         for item in to_create:
-            uid = _to_int(item.user_id)
-            created_ids.append(uid)
+            created_ids.append(item.user_id)
             party.members.append(
                 make_party_member(
                     party_id=party.id,
-                    user_id=uid,
-                    membership_type=PartyMembershipType(item.membership_type),
+                    user_id=item.user_id,
+                    membership_type=item.membership_type,
                     bio=item.bio,
                     joined_at=curr_time,
                     expires_at=item.expires_at,
@@ -651,22 +615,19 @@ class InMemoryPartyDataStore:
     async def update_party_member(
         self,
         *,
-        party_id: UUIDInput,
-        server_id: SnowflakeInput,
-        user_id: SnowflakeInput,
+        party_id: UUID,
+        server_id: int,
+        user_id: int,
         curr_time: datetime,
         membership: PartyMembershipUpdate | UnsetType = UNSET,
         bio: str | UnsetType | None = UNSET,
     ) -> UpdatePartyMemberResult | None:
-        sid = _to_int(server_id)
-        pid = _to_uuid(party_id)
-        uid = _to_int(user_id)
-        party = self._find_party(server_id=sid, party_id=pid, alias=None)
+        party = self._find_party(server_id=server_id, party_id=party_id, alias=None)
         if party is None:
             return None
         expired = self._prune_party(party=party, curr_time=curr_time)
 
-        target = next((m for m in party.members if m.user_id == uid), None)
+        target = next((m for m in party.members if m.user_id == user_id), None)
         if target is None:
             return UpdatePartyMemberResult(party=_clone_party(party), found=False, expired_entries=expired)
 
@@ -676,8 +637,8 @@ class InMemoryPartyDataStore:
                 target.membership_type = PartyMembershipType.PERMANENT
                 target.expires_at = None
                 changed = True
-            elif isinstance(membership, TemporaryMembership):
-                if target.joined_at is not None and membership.expires_at <= target.joined_at:
+            else:
+                if membership.expires_at <= target.joined_at:
                     raise ValueError("expires_at must be after joined_at")
                 target.membership_type = PartyMembershipType.TEMPORARY
                 target.expires_at = membership.expires_at
@@ -693,21 +654,18 @@ class InMemoryPartyDataStore:
     async def delete_party_member(
         self,
         *,
-        party_id: UUIDInput,
-        server_id: SnowflakeInput,
-        user_id: SnowflakeInput,
+        party_id: UUID,
+        server_id: int,
+        user_id: int,
         curr_time: datetime,
     ) -> DeletePartyMemberResult | None:
-        sid = _to_int(server_id)
-        pid = _to_uuid(party_id)
-        uid = _to_int(user_id)
-        party = self._find_party(server_id=sid, party_id=pid, alias=None)
+        party = self._find_party(server_id=server_id, party_id=party_id, alias=None)
         if party is None:
             return None
         expired = self._prune_party(party=party, curr_time=curr_time)
 
         before = len(party.members)
-        party.members = [m for m in party.members if m.user_id != uid]
+        party.members = [m for m in party.members if m.user_id != user_id]
         deleted = len(party.members) < before
         if deleted:
             party.updated_at = curr_time
@@ -716,19 +674,17 @@ class InMemoryPartyDataStore:
     async def create_party_leaders(
         self,
         *,
-        party_id: UUIDInput,
-        server_id: SnowflakeInput,
-        user_ids: Iterable[SnowflakeInput],
+        party_id: UUID,
+        server_id: int,
+        user_ids: Iterable[int],
         curr_time: datetime,
     ) -> CreatePartyLeadersResult | None:
-        sid = _to_int(server_id)
-        pid = _to_uuid(party_id)
-        party = self._find_party(server_id=sid, party_id=pid, alias=None)
+        party = self._find_party(server_id=server_id, party_id=party_id, alias=None)
         if party is None:
             return None
         expired = self._prune_party(party=party, curr_time=curr_time)
 
-        deduped_ids = list(dict.fromkeys(_to_int(uid) for uid in user_ids))
+        deduped_ids = list(dict.fromkeys(user_ids))
         existing_set = set(party.leader_ids)
         to_create = [uid for uid in deduped_ids if uid not in existing_set]
         skipped_ids = tuple(uid for uid in deduped_ids if uid in existing_set)
@@ -758,7 +714,7 @@ class InMemoryPartyDataStore:
                 created_at=party.created_at,
                 updated_at=curr_time,
             )
-            self.parties[pid] = rebuilt
+            self.parties[party_id] = rebuilt
             party = rebuilt
 
         return CreatePartyLeadersResult(
@@ -771,19 +727,17 @@ class InMemoryPartyDataStore:
     async def delete_party_leaders(
         self,
         *,
-        party_id: UUIDInput,
-        server_id: SnowflakeInput,
-        user_ids: Iterable[SnowflakeInput],
+        party_id: UUID,
+        server_id: int,
+        user_ids: Iterable[int],
         curr_time: datetime,
     ) -> DeletePartyLeadersResult | None:
-        sid = _to_int(server_id)
-        pid = _to_uuid(party_id)
-        party = self._find_party(server_id=sid, party_id=pid, alias=None)
+        party = self._find_party(server_id=server_id, party_id=party_id, alias=None)
         if party is None:
             return None
         expired = self._prune_party(party=party, curr_time=curr_time)
 
-        deduped_ids = list(dict.fromkeys(_to_int(uid) for uid in user_ids))
+        deduped_ids = list(dict.fromkeys(user_ids))
         existing_set = set(party.leader_ids)
         deleted_ids = tuple(uid for uid in deduped_ids if uid in existing_set)
         skipped_ids = tuple(uid for uid in deduped_ids if uid not in existing_set)
@@ -807,7 +761,7 @@ class InMemoryPartyDataStore:
                 created_at=party.created_at,
                 updated_at=curr_time,
             )
-            self.parties[pid] = rebuilt
+            self.parties[party_id] = rebuilt
             party = rebuilt
 
         return DeletePartyLeadersResult(
@@ -821,17 +775,14 @@ class InMemoryPartyDataStore:
         self,
         *,
         curr_time: datetime,
-        server_id: SnowflakeInput | None = None,
-        party_id: UUIDInput | None = None,
+        server_id: int | None = None,
+        party_id: UUID | None = None,
     ) -> DeleteExpiredPartyMembersResult:
-        sid = _to_int(server_id) if server_id is not None else None
-        pid = _to_uuid(party_id) if party_id is not None else None
-
         entries: list[ExpiredPartyMembers] = []
         for party in list(self.parties.values()):
-            if sid is not None and party.server_id != sid:
+            if server_id is not None and party.server_id != server_id:
                 continue
-            if pid is not None and party.id != pid:
+            if party_id is not None and party.id != party_id:
                 continue
             entries.extend(self._prune_party(party=party, curr_time=curr_time))
 
@@ -844,26 +795,21 @@ class InMemoryPartyDataStore:
     async def move_party_member(
         self,
         *,
-        from_party_id: UUIDInput,
-        to_party_id: UUIDInput,
-        server_id: SnowflakeInput,
-        user_id: SnowflakeInput,
+        from_party_id: UUID,
+        to_party_id: UUID,
+        server_id: int,
+        user_id: int,
         curr_time: datetime,
     ) -> MovePartyMemberResult | None:
-        sid = _to_int(server_id)
-        from_pid = _to_uuid(from_party_id)
-        to_pid = _to_uuid(to_party_id)
-        uid = _to_int(user_id)
-
-        from_party = self._find_party(server_id=sid, party_id=from_pid, alias=None)
-        to_party = self._find_party(server_id=sid, party_id=to_pid, alias=None)
+        from_party = self._find_party(server_id=server_id, party_id=from_party_id, alias=None)
+        to_party = self._find_party(server_id=server_id, party_id=to_party_id, alias=None)
         if from_party is None or to_party is None:
             return None
 
         from_active_before = {m.user_id for m in from_party.members if not _is_expired(m, curr_time)}
         to_active_before = {m.user_id for m in to_party.members if not _is_expired(m, curr_time)}
 
-        added_to_destination = uid not in to_active_before
+        added_to_destination = user_id not in to_active_before
         if added_to_destination and len(to_active_before) >= PARTY_MAX_MEMBERS:
             raise PartyCapacityError(
                 max_members=PARTY_MAX_MEMBERS,
@@ -874,16 +820,16 @@ class InMemoryPartyDataStore:
         from_expired = self._prune_party(party=from_party, curr_time=curr_time)
         to_expired = self._prune_party(party=to_party, curr_time=curr_time)
 
-        removed_from_source = uid in from_active_before
+        removed_from_source = user_id in from_active_before
         if removed_from_source:
-            from_party.members = [m for m in from_party.members if m.user_id != uid]
+            from_party.members = [m for m in from_party.members if m.user_id != user_id]
             from_party.updated_at = curr_time
 
         if added_to_destination:
             to_party.members.append(
                 make_party_member(
                     party_id=to_party.id,
-                    user_id=uid,
+                    user_id=user_id,
                     membership_type=PartyMembershipType.PERMANENT,
                     bio=None,
                     joined_at=curr_time,
@@ -896,7 +842,7 @@ class InMemoryPartyDataStore:
         expired_entries.extend(
             _filter_expired_entries(
                 entries=to_expired,
-                exclude_user_ids={uid} if added_to_destination else set(),
+                exclude_user_ids={user_id} if added_to_destination else set(),
             )
         )
         return MovePartyMemberResult(

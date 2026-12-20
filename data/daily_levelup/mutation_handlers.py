@@ -5,7 +5,6 @@ from sqlalchemy.exc import NoResultFound
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.retry import run_transaction
-from data.common.types import SnowflakeInput
 from data.daily_levelup import executors
 from data.daily_levelup.models import ServerDailyLevelupConfig
 from data.daily_levelup.validators import (
@@ -17,19 +16,22 @@ from utils.types import UNSET, UnsetType
 
 async def handle_update_daily_levelup_config(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
     curr_time: datetime,
-    channel_id: SnowflakeInput | UnsetType | None = UNSET,
+    channel_id: int | UnsetType | None = UNSET,
     message: str | UnsetType | None = UNSET,
-    allowed_role_ids: Iterable[SnowflakeInput] | UnsetType = UNSET,
+    allowed_role_ids: Iterable[int] | UnsetType = UNSET,
 ) -> ServerDailyLevelupConfig:
     """Validates daily level-up config inputs and atomically upserts config and allowed roles."""
-    params = UpdateDailyLevelupConfigInput(
-        server_id=server_id,
-        curr_time=curr_time,
-        channel_id=channel_id,
-        message=message,
-        allowed_role_ids=allowed_role_ids,
+    # Validate through model_validate so BeforeValidators reject strings for allowed_role_ids cleanly.
+    params = UpdateDailyLevelupConfigInput.model_validate(
+        {
+            "server_id": server_id,
+            "curr_time": curr_time,
+            "channel_id": channel_id,
+            "message": message,
+            "allowed_role_ids": allowed_role_ids,
+        }
     )
     sync_roles = not isinstance(params.allowed_role_ids, UnsetType)
 
@@ -64,7 +66,7 @@ async def handle_update_daily_levelup_config(
 
 async def handle_delete_daily_levelup_config(
     *,
-    server_id: SnowflakeInput,
+    server_id: int,
 ) -> ServerDailyLevelupConfig | None:
     """Validates `server_id` and deletes the server's daily level-up configuration."""
     params = DeleteDailyLevelupConfigInput(server_id=server_id)
