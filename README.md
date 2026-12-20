@@ -125,7 +125,7 @@ Automated CI checks (`ruff` + `pyright` + `pytest`) and SSH deployments to the G
 
 ## Development & Code Quality
 
-This project uses **[Ruff](https://docs.astral.sh/ruff/)** for linting/formatting, **[Pyright](https://github.com/microsoft/pyright)** for static type checking (configured in `pyproject.toml`), and **[pre-commit](https://pre-commit.com/)** to trigger checks automatically before git commits.
+This project uses **[Ruff](https://docs.astral.sh/ruff/)** for linting/formatting, **[Pyright](https://github.com/microsoft/pyright)** for static type checking (configured in `pyproject.toml`), and **[pre-commit](https://pre-commit.com/)** to trigger checks automatically before git commits and pushes (Pyright runs on `pre-push`).
 
 Whenever you want to run checks manually:
 
