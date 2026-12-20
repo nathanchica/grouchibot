@@ -6,6 +6,7 @@ import pytest
 from scripts.pr_command_gate import (
     GitHubApiError,
     GitHubContext,
+    add_comment_reaction,
     build_deploy_failure_body,
     build_docs_notification_body,
     build_tests_notification_body,
@@ -30,6 +31,54 @@ def _sample_ctx() -> GitHubContext:
         run_number="42",
         run_attempt="1",
     )
+
+
+def _extract_job_permissions(workflow_path: Path) -> dict[str, dict[str, str]]:
+    """Parse job-level `permissions:` blocks from a GitHub Actions workflow YAML file."""
+    job_permissions: dict[str, dict[str, str]] = {}
+    in_jobs = False
+    current_job: str | None = None
+    in_permissions = False
+
+    # Walk line by line using the workflow's standard 2/4/6-space indentation so we avoid external YAML deps.
+    for raw_line in workflow_path.read_text(encoding="utf-8").splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+        # Wait until we enter the top-level `jobs:` section, and stop if another top-level key begins.
+        if indent == 0:
+            in_jobs = stripped == "jobs:"
+            current_job = None
+            in_permissions = False
+            continue
+
+        if not in_jobs:
+            continue
+
+        # A 2-space-indented key under `jobs:` starts a new job block.
+        if indent == 2 and stripped.endswith(":"):
+            current_job = stripped[:-1].strip()
+            job_permissions[current_job] = {}
+            in_permissions = False
+            continue
+
+        if current_job is None:
+            continue
+
+        # A 4-space-indented key toggles whether we are reading that job's `permissions:` mapping.
+        if indent == 4:
+            in_permissions = stripped == "permissions:"
+            continue
+
+        # A 6-space-indented `scope: level` line inside `permissions:` records one permission entry.
+        if in_permissions and indent == 6 and ":" in stripped:
+            scope, level = stripped.split(":", 1)
+            job_permissions[current_job][scope.strip()] = level.strip()
+
+    return job_permissions
 
 
 @pytest.mark.parametrize(
@@ -303,20 +352,29 @@ def test_evaluate_gate_accepts_merged_pr_and_writes_github_output(tmp_path: Path
     assert calls[-1] == (
         "POST",
         "https://api.github.com/repos/nathanchica/grouchibot/issues/comments/555/reactions",
-        {"content": "eyes"},
+        {"content": "+1"},
     )
     outputs = dict(line.split("=", 1) for line in output_file.read_text(encoding="utf-8").splitlines() if "=" in line)
     assert outputs == {
         "should_run": "true",
         "sync_commands": "guild",
         "pr_number": "77",
-        "comment_id": "555",
         "target_ref": "",
         "target_sha": "",
     }
 
 
-def test_notify_deploy_failure_posts_comment_and_reaction():
+def test_add_comment_reaction_failure_is_best_effort(capsys: pytest.CaptureFixture[str]):
+    ctx = _sample_ctx()
+
+    def fake_request(*, url: str, token: str, method: str = "GET", payload: dict[str, Any] | None = None) -> Any:
+        raise GitHubApiError(message="reaction forbidden", status_code=403)
+
+    add_comment_reaction(ctx=ctx, comment_id=777, content="+1", request_fn=fake_request)
+    assert "Failed to add '+1' reaction to comment 777" in capsys.readouterr().err
+
+
+def test_notify_deploy_failure_posts_comment_only():
     ctx = _sample_ctx()
     body = build_deploy_failure_body(ctx=ctx, ci_result="success", deploy_result="failure")
     assert "### ❌ Production Deploy Failed" in body
@@ -337,23 +395,18 @@ def test_notify_deploy_failure_posts_comment_and_reaction():
     notify_deploy_failure(
         ctx=ctx,
         pr_number=42,
-        comment_id=900,
         ci_result="failure",
         deploy_result="skipped",
         request_fn=fake_request,
     )
+    assert len(calls) == 1
     assert calls[0][1].endswith("/issues/42/comments")
-    assert calls[1] == (
-        "POST",
-        "https://api.github.com/repos/nathanchica/grouchibot/issues/comments/900/reactions",
-        {"content": "-1"},
-    )
 
 
 def test_notify_docs_result_variants():
     ctx = _sample_ctx()
 
-    success_body, success_reaction = build_docs_notification_body(
+    success_body = build_docs_notification_body(
         ctx=ctx,
         docs_result="success",
         docs_configured=True,
@@ -361,27 +414,24 @@ def test_notify_docs_result_variants():
     )
     assert "### ✅ Public Docs Published" in success_body
     assert "https://grouchibot-docs.pages.dev" in success_body
-    assert success_reaction == "rocket"
     assert "—" not in success_body
 
-    skipped_body, skipped_reaction = build_docs_notification_body(
+    skipped_body = build_docs_notification_body(
         ctx=ctx,
         docs_result="success",
         docs_configured=False,
         docs_base_url="",
     )
     assert "### \u2139\ufe0f Public Docs Publish Skipped" in skipped_body
-    assert skipped_reaction is None
     assert "—" not in skipped_body
 
-    failed_body, failed_reaction = build_docs_notification_body(
+    failed_body = build_docs_notification_body(
         ctx=ctx,
         docs_result="failure",
         docs_configured=True,
         docs_base_url="https://grouchibot-docs.pages.dev",
     )
     assert "### ❌ Public Docs Publish Failed" in failed_body
-    assert failed_reaction == "-1"
     assert "—" not in failed_body
 
     calls: list[tuple[str, str, dict[str, Any] | None]] = []
@@ -393,26 +443,25 @@ def test_notify_docs_result_variants():
     notify_docs_result(
         ctx=ctx,
         pr_number=42,
-        comment_id=901,
         docs_result="success",
         docs_configured=True,
         docs_base_url="https://grouchibot-docs.pages.dev",
         request_fn=fake_request,
     )
+    assert len(calls) == 1
     assert calls[0][1].endswith("/issues/42/comments")
-    assert calls[1][2] == {"content": "rocket"}
 
     calls.clear()
     notify_docs_result(
         ctx=ctx,
         pr_number=42,
-        comment_id=902,
         docs_result="success",
         docs_configured=False,
         docs_base_url="",
         request_fn=fake_request,
     )
     assert len(calls) == 1
+    assert calls[0][1].endswith("/issues/42/comments")
 
 
 @pytest.mark.parametrize(
@@ -531,14 +580,13 @@ def test_evaluate_gate_run_tests_accepts_open_pr_and_writes_github_output(
     assert calls[-1] == (
         "POST",
         "https://api.github.com/repos/nathanchica/grouchibot/issues/comments/666/reactions",
-        {"content": "eyes"},
+        {"content": "+1"},
     )
     outputs = dict(line.split("=", 1) for line in output_file.read_text(encoding="utf-8").splitlines() if "=" in line)
     assert outputs == {
         "should_run": "true",
         "sync_commands": "none",
         "pr_number": "88",
-        "comment_id": "666",
         "target_ref": "refs/pull/88/head",
         "target_sha": head_sha_upper.lower(),
     }
@@ -548,7 +596,7 @@ def test_notify_tests_result_variants(monkeypatch: pytest.MonkeyPatch):
     ctx = _sample_ctx()
     target_sha = "1234567890abcdef1234567890abcdef12345678"
 
-    success_body, success_reaction = build_tests_notification_body(
+    success_body = build_tests_notification_body(
         ctx=ctx,
         ci_result="success",
         target_sha=target_sha,
@@ -556,10 +604,9 @@ def test_notify_tests_result_variants(monkeypatch: pytest.MonkeyPatch):
     assert "### ✅ CI Checks Passed" in success_body
     assert f"[`1234567`](https://github.com/nathanchica/grouchibot/commit/{target_sha})" in success_body
     assert ctx.sha not in success_body
-    assert success_reaction == "+1"
     assert "—" not in success_body
 
-    failure_body, failure_reaction = build_tests_notification_body(
+    failure_body = build_tests_notification_body(
         ctx=ctx,
         ci_result="failure",
         target_sha=target_sha,
@@ -567,10 +614,9 @@ def test_notify_tests_result_variants(monkeypatch: pytest.MonkeyPatch):
     assert "### ❌ CI Checks Failed" in failure_body
     assert f"[`1234567`](https://github.com/nathanchica/grouchibot/commit/{target_sha})" in failure_body
     assert "- **CI Job:** `failure`" in failure_body
-    assert failure_reaction == "-1"
     assert "—" not in failure_body
 
-    fallback_body, _ = build_tests_notification_body(ctx=ctx, ci_result="success", target_sha="")
+    fallback_body = build_tests_notification_body(ctx=ctx, ci_result="success", target_sha="")
     assert f"[`92afe8a`](https://github.com/nathanchica/grouchibot/commit/{ctx.sha})" in fallback_body
 
     calls: list[tuple[str, str, dict[str, Any] | None]] = []
@@ -582,29 +628,54 @@ def test_notify_tests_result_variants(monkeypatch: pytest.MonkeyPatch):
     notify_tests_result(
         ctx=ctx,
         pr_number=88,
-        comment_id=903,
         ci_result="success",
         target_sha=target_sha,
         request_fn=fake_request,
     )
+    assert len(calls) == 1
     assert calls[0][1].endswith("/issues/88/comments")
-    assert calls[1] == (
-        "POST",
-        "https://api.github.com/repos/nathanchica/grouchibot/issues/comments/903/reactions",
-        {"content": "+1"},
-    )
 
     calls.clear()
     monkeypatch.setenv("GITHUB_REPOSITORY", ctx.repo)
     monkeypatch.setenv("GITHUB_TOKEN", ctx.token)
     monkeypatch.setenv("GITHUB_SHA", ctx.sha)
     monkeypatch.setenv("PR_NUMBER", "88")
-    monkeypatch.setenv("COMMENT_ID", "904")
     monkeypatch.setenv("CI_RESULT", "failure")
     monkeypatch.setenv("TARGET_SHA", target_sha)
     monkeypatch.setattr("scripts.pr_command_gate.github_api_json", fake_request)
     assert main(["notify-tests"]) == 0
+    assert len(calls) == 1
     assert calls[0][2] is not None
     assert "### ❌ CI Checks Failed" in calls[0][2]["body"]
     assert target_sha in calls[0][2]["body"]
-    assert calls[1][2] == {"content": "-1"}
+
+
+@pytest.mark.parametrize(
+    ("workflow_file", "comment_jobs", "restricted_jobs"),
+    [
+        ("run-tests.yml", ("gate", "notify-pr"), ("ci",)),
+        ("deploy.yml", ("gate", "notify-pr", "notify-pr-failure"), ("ci", "deploy")),
+        ("docs.yml", ("gate", "notify-pr"), ("publish-docs",)),
+    ],
+)
+def test_pr_command_workflows_grant_pr_write_permissions(
+    workflow_file: str,
+    comment_jobs: tuple[str, ...],
+    restricted_jobs: tuple[str, ...],
+):
+    repo_root = Path(__file__).resolve().parents[2]
+    permissions_by_job = _extract_job_permissions(repo_root / ".github" / "workflows" / workflow_file)
+
+    expected_comment_perms = {
+        "contents": "read",
+        "issues": "write",
+        "pull-requests": "write",
+    }
+    for job_name in comment_jobs:
+        assert job_name in permissions_by_job
+        assert permissions_by_job[job_name] == expected_comment_perms
+
+    # Execution jobs must not declare write permissions so PR code/builds stay least-privilege.
+    for job_name in restricted_jobs:
+        assert job_name in permissions_by_job
+        assert "write" not in permissions_by_job[job_name].values()

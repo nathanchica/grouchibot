@@ -61,7 +61,6 @@ class DeployContext:
     migration_applied: tuple[str, ...] = ()
     migration_after: tuple[str, ...] = ()
     pr_number: int | None = None
-    comment_id: int | None = None
     sync_commands: str = ""
 
 
@@ -428,21 +427,6 @@ def _parse_optional_int(raw: str, *, field_name: str) -> int | None:
         raise ValueError(f"Invalid integer for {field_name}: {stripped!r}") from exc
 
 
-def add_comment_reaction(
-    *,
-    ctx: DeployContext,
-    comment_id: int,
-    content: str,
-    request_fn: Callable[..., Any] = github_api_json,
-) -> None:
-    """Adds an emoji reaction to a comment on a best-effort basis."""
-    url = f"{ctx.api_url}/repos/{ctx.repo}/issues/comments/{comment_id}/reactions"
-    try:
-        request_fn(url=url, token=ctx.token, method="POST", payload={"content": content})
-    except GitHubApiError as exc:
-        print(f"::warning::Failed to add '{content}' reaction to comment {comment_id} ({exc}).", file=sys.stderr)
-
-
 def load_deploy_context_from_env() -> DeployContext:
     """Builds `DeployContext` from standard GitHub Actions environment variables."""
     repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
@@ -480,7 +464,6 @@ def load_deploy_context_from_env() -> DeployContext:
         migration_applied=parse_revision_list(os.environ.get("MIGRATION_APPLIED", "")),
         migration_after=parse_revision_list(os.environ.get("MIGRATION_AFTER", "")),
         pr_number=_parse_optional_int(os.environ.get("PR_NUMBER", ""), field_name="PR_NUMBER"),
-        comment_id=_parse_optional_int(os.environ.get("COMMENT_ID", ""), field_name="COMMENT_ID"),
         sync_commands=os.environ.get("SYNC_COMMANDS", "").strip(),
     )
 
@@ -515,9 +498,6 @@ def notify_merged_prs(
             request_fn=request_fn,
         )
         print(f"{action.capitalize()} deploy confirmation comment on PR #{pr.number} ({pr.html_url or pr.title}).")
-
-    if not dry_run and ctx.comment_id is not None:
-        add_comment_reaction(ctx=ctx, comment_id=ctx.comment_id, content="rocket", request_fn=request_fn)
 
     return len(prs)
 

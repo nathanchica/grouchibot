@@ -27,12 +27,11 @@ jobs:
     permissions:
       contents: read
       issues: write
-      pull-requests: read
+      pull-requests: write
     outputs:
       should_run: ${{ steps.eval_dispatch.outputs.should_run || steps.eval_comment.outputs.should_run }}
       sync_commands: ${{ steps.eval_dispatch.outputs.sync_commands || steps.eval_comment.outputs.sync_commands }}
       pr_number: ${{ steps.eval_dispatch.outputs.pr_number || steps.eval_comment.outputs.pr_number }}
-      comment_id: ${{ steps.eval_dispatch.outputs.comment_id || steps.eval_comment.outputs.comment_id }}
 
     steps:
       - name: Approve manual workflow_dispatch trigger
@@ -45,7 +44,6 @@ jobs:
             echo "should_run=true"
             echo "sync_commands=${SYNC_COMMANDS}"
             echo "pr_number="
-            echo "comment_id="
           } >> "$GITHUB_OUTPUT"
 
       - name: Checkout repository
@@ -289,7 +287,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ needs.gate.outputs.pr_number || '' }}
-          COMMENT_ID: ${{ needs.gate.outputs.comment_id || '' }}
           SYNC_COMMANDS: ${{ needs.gate.outputs.sync_commands || 'none' }}
           COMMIT_MESSAGE: ${{ steps.commit.outputs.commit_subject || '' }}
           MIGRATION_STATUS: ${{ needs.deploy.outputs.migration_status || '' }}
@@ -307,6 +304,7 @@ jobs:
     permissions:
       contents: read
       issues: write
+      pull-requests: write
 
     steps:
       - name: Checkout repository
@@ -318,7 +316,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ needs.gate.outputs.pr_number || '' }}
-          COMMENT_ID: ${{ needs.gate.outputs.comment_id || '' }}
           CI_RESULT: ${{ needs.ci.result }}
           DEPLOY_RESULT: ${{ needs.deploy.result }}
         run: python3 scripts/pr_command_gate.py notify-deploy-failure

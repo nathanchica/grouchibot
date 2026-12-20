@@ -17,11 +17,10 @@ jobs:
     permissions:
       contents: read
       issues: write
-      pull-requests: read
+      pull-requests: write
     outputs:
       should_run: ${{ steps.eval_dispatch.outputs.should_run || steps.eval_comment.outputs.should_run }}
       pr_number: ${{ steps.eval_dispatch.outputs.pr_number || steps.eval_comment.outputs.pr_number }}
-      comment_id: ${{ steps.eval_dispatch.outputs.comment_id || steps.eval_comment.outputs.comment_id }}
       target_ref: ${{ steps.eval_dispatch.outputs.target_ref || steps.eval_comment.outputs.target_ref }}
       target_sha: ${{ steps.eval_dispatch.outputs.target_sha || steps.eval_comment.outputs.target_sha }}
 
@@ -33,7 +32,6 @@ jobs:
           {
             echo "should_run=true"
             echo "pr_number="
-            echo "comment_id="
             echo "target_ref="
             echo "target_sha="
           } >> "$GITHUB_OUTPUT"
@@ -73,6 +71,7 @@ jobs:
     permissions:
       contents: read
       issues: write
+      pull-requests: write
 
     steps:
       - name: Checkout repository
@@ -84,7 +83,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ needs.gate.outputs.pr_number || '' }}
-          COMMENT_ID: ${{ needs.gate.outputs.comment_id || '' }}
           CI_RESULT: ${{ needs.ci.result }}
           TARGET_SHA: ${{ needs.gate.outputs.target_sha || '' }}
         run: python3 scripts/pr_command_gate.py notify-tests
