@@ -43,7 +43,7 @@ class UserMentionParseError(ValueError):
         reason: UserMentionErrorReason,
         max_targets: int | None = None,
     ) -> None:
-        self.reason = reason
+        self.reason: UserMentionErrorReason = reason
         self.max_targets = max_targets
         super().__init__(f"Invalid user mention input ({reason})")
 
