@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 import discord
@@ -7,7 +8,6 @@ import pytest
 from pydantic import ValidationError
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
-from data.common.validators import MAX_BIGINT
 from data.party.constants import (
     DEFAULT_TEMP_PARTY_DURATION,
     MAX_TEMP_PARTY_SECONDS,
@@ -44,6 +44,7 @@ from services.party.validation import (
     validate_party_membership_type,
     validate_party_name,
 )
+from utils.constants import MAX_BIGINT
 from utils.duration import DurationErrorCode, DurationErrorContext
 
 
@@ -167,9 +168,10 @@ def test_validate_party_channel():
 
     assert validate_party_channel(channel=None, guild_id=guild_id) is None
 
-    for bad_guild_id in (0, -1, True, "111", MAX_BIGINT + 1):
+    bad_guild_ids: tuple[Any, ...] = (0, -1, True, "111", 1.5, float("nan"), MAX_BIGINT + 1)
+    for bad_guild_id in bad_guild_ids:
         with pytest.raises(ValueError, match="guild_id"):
-            validate_party_channel(channel=None, guild_id=bad_guild_id)  # type: ignore[arg-type]
+            validate_party_channel(channel=None, guild_id=bad_guild_id)
 
     # Accepts AppCommandChannel / AppCommandThread-like objects even when guild is uncached (None).
     for channel_type in (

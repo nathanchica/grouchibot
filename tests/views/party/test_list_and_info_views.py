@@ -11,7 +11,7 @@ import pytest
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party
 from data.party.types import PartyListEntry, PartyListPage, PartyMembersPage, PartySummary
-from services.common import UserRestriction
+from services.common import BlockedRoleRestriction, TimeoutRestriction
 from services.context import GuildContext
 from services.errors import DatabaseUnavailableError
 from services.party.errors import PartyError
@@ -663,7 +663,7 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     monkeypatch.setattr(
         common_views,
         "check_user_restriction",
-        AsyncMock(return_value=UserRestriction.timeout(expires_at=expires_at)),
+        AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
     )
     timed_out_ix = _make_interaction(user_id=200, message=card_msg)
     await view.join_button.callback(timed_out_ix)  # type: ignore[arg-type]
@@ -675,7 +675,7 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     monkeypatch.setattr(
         common_views,
         "check_user_restriction",
-        AsyncMock(return_value=UserRestriction.blocked_role()),
+        AsyncMock(return_value=BlockedRoleRestriction()),
     )
     blocked_ix = _make_interaction(user_id=200, message=card_msg)
     await view.join_button.callback(blocked_ix)  # type: ignore[arg-type]

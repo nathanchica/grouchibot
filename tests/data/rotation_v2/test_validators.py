@@ -7,7 +7,6 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from data.common.validators import MAX_BIGINT
 from data.rotation_v2.constants import (
     MAX_AUTOCOMPLETE_LIMIT,
     ROTATION_DESCRIPTION_MAX_LENGTH,
@@ -65,7 +64,7 @@ from data.rotation_v2.validators import (
     UpdateRotationInput,
     UpsertBlocksInput,
 )
-from utils.constants import MAX_SMALLINT
+from utils.constants import MAX_BIGINT, MAX_SMALLINT
 from utils.types import UNSET
 
 

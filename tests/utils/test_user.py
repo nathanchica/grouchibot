@@ -492,7 +492,7 @@ async def test_resolve_reaction_author_id_checks_cache_eligibility_payload_and_c
     )
     assert await resolve_reaction_author_id(bot=bot, payload=payload_with_author) == 88  # type: ignore[arg-type]
 
-    channel = MagicMock()
+    channel = MagicMock(spec=discord.PartialMessageable)
     channel.fetch_message = AsyncMock(
         return_value=SimpleNamespace(webhook_id=None, author=SimpleNamespace(id=77, bot=False, system=False))
     )

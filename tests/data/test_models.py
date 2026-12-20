@@ -1,6 +1,7 @@
 import ast
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -1513,8 +1514,15 @@ def test_all_datetime_columns_use_utc_normalization():
     assert result_proc(naive_dt) == expected_utc
     assert result_proc(None) is None
 
-    with pytest.raises(TypeError, match="Expected datetime or None"):
-        bind_proc(date(2026, 12, 7))  # type: ignore[arg-type]
+    bad_bind_values: tuple[Any, ...] = (
+        date(2026, 12, 7),
+        time(12, 0),
+        timedelta(minutes=5),
+        "2026-12-07T12:00:00Z",
+    )
+    for bad_bind in bad_bind_values:
+        with pytest.raises(TypeError, match="Expected datetime or None"):
+            bind_proc(bad_bind)
 
     # Verify Core insert and query predicate compilation run bind-time UTC normalization
     insert_stmt = insert(UserTimeout).values(

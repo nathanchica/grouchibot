@@ -22,7 +22,7 @@ from services.availability.types import (
     PreparedWeeklyAvailability,
     UserAvailabilityState,
 )
-from services.common import UserRestriction
+from services.common import BlockedRoleRestriction, TimeoutRestriction
 from services.context import GuildContext
 from services.errors import DatabaseUnavailableError
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
@@ -206,7 +206,7 @@ async def test_modal_authorization_checks_and_deduplication(monkeypatch: pytest.
     monkeypatch.setattr(
         common_views,
         "check_user_restriction",
-        AsyncMock(return_value=UserRestriction.timeout(expires_at=expires_at)),
+        AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
     )
     timed_out_ix = _make_interaction(guild_id=1, user_id=100)
     assert await modal.interaction_check(timed_out_ix) is False  # type: ignore[arg-type]
@@ -218,7 +218,7 @@ async def test_modal_authorization_checks_and_deduplication(monkeypatch: pytest.
     monkeypatch.setattr(
         common_views,
         "check_user_restriction",
-        AsyncMock(return_value=UserRestriction.blocked_role()),
+        AsyncMock(return_value=BlockedRoleRestriction()),
     )
     blocked_ix = _make_interaction(guild_id=1, user_id=100)
     await modal.on_submit(blocked_ix)  # type: ignore[arg-type]

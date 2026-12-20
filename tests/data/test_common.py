@@ -1,6 +1,6 @@
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from types import SimpleNamespace
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -45,8 +45,6 @@ from data.common.errors import (
 from data.common.models import str_enum_column
 from data.common.pagination import compute_page_bounds
 from data.common.validators import (
-    MAX_BIGINT,
-    MIN_BIGINT,
     BigInt,
     CurrTimeInput,
     DataInputModel,
@@ -69,6 +67,7 @@ from data.common.validators import (
 from data.party.constants import PartyKind
 from data.rotation.constants import RotationStatus
 from data.server_config.constants import EmbedColor
+from utils.constants import MAX_BIGINT, MIN_BIGINT
 
 
 def test_pg_error_inspection_and_database_error_detection():
@@ -487,11 +486,15 @@ def test_ensure_utc_datetime_normalizes_and_validates():
     assert ensure_utc_datetime(pst).tzinfo == UTC
     assert ensure_utc_datetime(expected) == expected
 
-    with pytest.raises(TypeError, match="Expected datetime"):
-        ensure_utc_datetime(date(2026, 12, 7))  # type: ignore[arg-type]
-
-    with pytest.raises(TypeError, match="Expected datetime"):
-        ensure_utc_datetime("2026-12-07T12:00:00Z")  # type: ignore[arg-type]
+    bad_values: tuple[Any, ...] = (
+        date(2026, 12, 7),
+        time(12, 0),
+        timedelta(minutes=5),
+        "2026-12-07T12:00:00Z",
+    )
+    for bad in bad_values:
+        with pytest.raises(TypeError, match="Expected datetime"):
+            ensure_utc_datetime(bad)
 
 
 def test_curr_time_input_normalizes_and_rejects_invalid_types():

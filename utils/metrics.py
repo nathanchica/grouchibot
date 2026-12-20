@@ -24,6 +24,7 @@ from data.metrics.types import (
     CounterIncrementInput,
     FlushUsageMetricsResult,
 )
+from utils.validation import is_strict_int
 
 logger = logging.getLogger(__name__)
 
@@ -78,8 +79,6 @@ def get_target_metric_metadata(*, target: object, key: str) -> object:
 
 def normalize_metric_segment(*, raw: str, fallback: str = "unknown") -> str:
     """Normalizes a command or feature name into a safe lowercase metric key segment."""
-    if not isinstance(raw, str):
-        return fallback
     cleaned = raw.strip().lower().replace(" ", ".").replace("/", ".")
     cleaned = _DISALLOWED_SEGMENT_CHARS_RE.sub("_", cleaned)
     cleaned = _REPEATED_DOTS_RE.sub(".", cleaned).strip("._")
@@ -119,7 +118,7 @@ class MetricsCollector:
         self._max_buffered_counters = max_buffered_counters
         self._max_buffered_actors = max_buffered_actors
         self._passive_metric_keys: frozenset[str] = frozenset(
-            key.strip().lower() for key in passive_metric_keys if isinstance(key, str) and key.strip()
+            key.strip().lower() for key in passive_metric_keys if key.strip()
         )
         self._now_fn = now_fn
 
@@ -147,15 +146,7 @@ class MetricsCollector:
         curr_time: datetime | None = None,
     ) -> None:
         """Buffers an additive counter increment in memory."""
-        if (
-            self._closed
-            or isinstance(delta, bool)
-            or not isinstance(delta, int)
-            or delta <= 0
-            or isinstance(server_id, bool)
-            or not isinstance(server_id, int)
-            or server_id < 0
-        ):
+        if self._closed or not is_strict_int(delta) or delta <= 0 or not is_strict_int(server_id) or server_id < 0:
             return
         normalized_key = metric_key.strip().lower()
         if (
@@ -186,15 +177,7 @@ class MetricsCollector:
         curr_time: datetime | None = None,
     ) -> None:
         """Buffers a deduplicated daily server actor record in memory."""
-        if (
-            self._closed
-            or isinstance(server_id, bool)
-            or not isinstance(server_id, int)
-            or isinstance(user_id, bool)
-            or not isinstance(user_id, int)
-            or server_id <= 0
-            or user_id <= 0
-        ):
+        if self._closed or not is_strict_int(server_id) or not is_strict_int(user_id) or server_id <= 0 or user_id <= 0:
             return
         curr_time = self._resolve_now(curr_time)
         key = (curr_time.date(), server_id, user_id)

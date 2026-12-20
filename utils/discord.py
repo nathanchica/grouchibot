@@ -6,6 +6,7 @@ from typing import Any, Protocol, cast
 import discord
 
 from utils.constants import MAX_BIGINT
+from utils.validation import is_strict_int
 
 
 class MessageableChannel(Protocol):
@@ -113,13 +114,13 @@ def validate_guild_channel_selection(
     allowed_types: Collection[discord.ChannelType],
 ) -> GuildChannelSelectionResult:
     """Validates a Discord channel or thread against guild ownership and allowed channel types."""
-    if isinstance(guild_id, bool) or not isinstance(guild_id, int) or guild_id <= 0 or guild_id > MAX_BIGINT:
+    if not is_strict_int(guild_id) or guild_id <= 0 or guild_id > MAX_BIGINT:
         raise ValueError(f"guild_id must be a positive Discord snowflake, got {guild_id!r}")
     if channel is None:
         return GuildChannelSelectionResult(is_valid=True, channel_id=None)
 
     channel_id = getattr(channel, "id", None)
-    if isinstance(channel_id, bool) or not isinstance(channel_id, int) or channel_id <= 0 or channel_id > MAX_BIGINT:
+    if not is_strict_int(channel_id) or channel_id <= 0 or channel_id > MAX_BIGINT:
         return GuildChannelSelectionResult(is_valid=False, channel_id=None)
 
     # Interaction payloads give `guild_id` even when `guild` is uncached; live channel objects give `guild.id`.
@@ -196,13 +197,15 @@ async def resolve_guild_channel(
 
     # Phase 2: Fall back to REST fetch (preferring bot.fetch_channel when provided, else guild.fetch_channel).
     if channel is None:
-        fetch_channel = getattr(bot, "fetch_channel", None) if bot is not None else None
-        if not callable(fetch_channel) and guild is not None:
-            fetch_channel = getattr(guild, "fetch_channel", None)
+        fetch_target: discord.Client | discord.Guild | None = None
+        if bot is not None and callable(getattr(bot, "fetch_channel", None)):
+            fetch_target = bot
+        elif guild is not None and callable(getattr(guild, "fetch_channel", None)):
+            fetch_target = guild
 
-        if callable(fetch_channel):
+        if fetch_target is not None:
             try:
-                channel = await fetch_channel(channel_id)
+                channel = await fetch_target.fetch_channel(channel_id)
             except discord.NotFound as err:
                 return GuildChannelResolution(
                     channel_id=channel_id,

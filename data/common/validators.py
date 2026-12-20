@@ -8,10 +8,10 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
-from utils.constants import MAX_BIGINT as MAX_BIGINT
-from utils.constants import MIN_BIGINT as MIN_BIGINT
+from utils.constants import MAX_BIGINT, MIN_BIGINT
 from utils.emoji import normalize_emoji
 from utils.types import UnsetType
+from utils.validation import is_datetime, is_strict_int, is_strict_number
 
 
 def ensure_utc_datetime(value: datetime) -> datetime:
@@ -23,40 +23,22 @@ def ensure_utc_datetime(value: datetime) -> datetime:
     Returns:
         Timezone-aware UTC `datetime`.
     """
-    if not isinstance(value, datetime):
+    if not is_datetime(value):
         raise TypeError(f"Expected datetime, got {type(value).__name__}")
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 def validate_positive_snowflake(*, value: int, field_name: str) -> None:
     """Checks that a Discord snowflake ID is a whole number between 1 and PostgreSQL `BIGINT` max."""
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0 or value > MAX_BIGINT:
+    if not is_strict_int(value) or value <= 0 or value > MAX_BIGINT:
         raise ValueError(f"{field_name} must be a positive integer up to {MAX_BIGINT}")
 
 
 def validate_positive_float(*, value: float, name: str) -> float:
     """Checks that `value` is a finite positive number (rejecting booleans) and returns it as `float`."""
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+    if not is_strict_number(value) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be a positive finite number")
     return float(value)
-
-
-def validate_uuid(*, value: UUID, field_name: str) -> None:
-    """Checks that `value` is a `UUID` instance."""
-    if not isinstance(value, UUID):
-        raise ValueError(f"{field_name} must be a UUID")
-
-
-def validate_visible_str(*, value: str, field_name: str) -> None:
-    """Checks that `value` is a string containing at least one non-whitespace character."""
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{field_name} must be a non-empty string with visible characters")
-
-
-def validate_non_negative_int(*, value: int, field_name: str) -> None:
-    """Checks that `value` is a whole number greater than or equal to zero (rejecting booleans)."""
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"{field_name} must be a non-negative integer")
 
 
 class DataInputModel(BaseModel):

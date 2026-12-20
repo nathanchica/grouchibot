@@ -2,7 +2,8 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Annotated
+from types import SimpleNamespace
+from typing import Annotated, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -17,8 +18,8 @@ from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS,
     DEFAULT_TIMEOUT_LOOKUP_SECONDS,
-    UserRestriction,
-    UserRestrictionKind,
+    BlockedRoleRestriction,
+    TimeoutRestriction,
     authorize_server_admin,
     check_user_restriction,
     extract_int_ctx,
@@ -116,6 +117,18 @@ def test_is_role_at_or_above_supports_mocks_and_real_role_comparison():
     assert is_role_at_or_above(role=mid, other=mid) is True
     assert is_role_at_or_above(role=low, other=mid) is False
 
+    # Exercise the TypeError fallback when role mocks do not define rich ordering (__ge__).
+    plain_low = MagicMock(spec=discord.Role, position=2, id=10)
+    plain_mid = MagicMock(spec=discord.Role, position=5, id=20)
+    assert is_role_at_or_above(role=plain_mid, other=plain_low) is True
+    assert is_role_at_or_above(role=plain_mid, other=plain_mid) is True
+    assert is_role_at_or_above(role=plain_low, other=plain_mid) is False
+
+    ns_low: Any = SimpleNamespace(position=2)
+    ns_mid: Any = SimpleNamespace(position=5)
+    assert is_role_at_or_above(role=ns_mid, other=ns_low) is True
+    assert is_role_at_or_above(role=ns_low, other=ns_mid) is False
+
 
 async def test_check_user_restriction_precedence_preloaded_config_and_errors():
     expires_at = datetime.now(UTC) + timedelta(minutes=15)
@@ -135,6 +148,31 @@ async def test_check_user_restriction_precedence_preloaded_config_and_errors():
     with pytest.raises(ValueError, match="user must provide an id"):
         await check_user_restriction(guild_id=111, user=True)
 
+    # Non-(int | str) .id attributes (e.g. floats or unconfigured MagicMock) fail closed.
+    unconfigured_user = MagicMock(spec=discord.User)
+    bad_user_guild = MagicMock(spec=discord.Guild)
+    bad_user_guild.id = 111
+    bad_user_guild.fetch_member = AsyncMock()
+    for bad_user in (SimpleNamespace(id=12.5), unconfigured_user):
+        with pytest.raises(RestrictionVerificationError):
+            await check_user_restriction(
+                guild_id=111,
+                user=bad_user,
+                config=make_server_config(server_id=111, blocked_role_ids=[777]),
+                guild=bad_user_guild,
+            )
+    bad_user_guild.fetch_member.assert_not_awaited()
+
+    # Non-ASCII digit strings also fail closed rather than raising ValueError from int().
+    with pytest.raises(RestrictionVerificationError):
+        await check_user_restriction(
+            guild_id=111,
+            user=SimpleNamespace(id="²"),
+            config=make_server_config(server_id=111, blocked_role_ids=[777]),
+            guild=bad_user_guild,
+        )
+    bad_user_guild.fetch_member.assert_not_awaited()
+
     # Unblocked, non-timed-out member returns None
     member = _make_member(roles=[555], permissions=discord.Permissions(administrator=True))
     member.id = 222
@@ -151,7 +189,7 @@ async def test_check_user_restriction_precedence_preloaded_config_and_errors():
         patch("services.common.get_user_timeout", new=AsyncMock(return_value=timeout)),
     ):
         res_to = await check_user_restriction(guild_id=111, user=member)
-    assert res_to == UserRestriction(kind=UserRestrictionKind.TIMEOUT, expires_at=expires_at)
+    assert res_to == TimeoutRestriction(expires_at=expires_at)
 
     # Blocked role takes precedence over active timeout AND overrides Discord admin permissions
     blocked_admin = _make_member(roles=[777], permissions=discord.Permissions(administrator=True))
@@ -161,7 +199,7 @@ async def test_check_user_restriction_precedence_preloaded_config_and_errors():
         patch("services.common.get_user_timeout", new=AsyncMock(return_value=timeout)),
     ):
         res_blocked = await check_user_restriction(guild_id=111, user=blocked_admin)
-    assert res_blocked == UserRestriction.blocked_role()
+    assert res_blocked == BlockedRoleRestriction()
 
     # Preloaded config skips get_server_config and short-circuits timeout lookup when role-blocked
     with (
@@ -169,7 +207,7 @@ async def test_check_user_restriction_precedence_preloaded_config_and_errors():
         patch("services.common.get_user_timeout", new=AsyncMock()) as mock_to,
     ):
         res_preloaded = await check_user_restriction(guild_id=111, user=blocked_admin, config=cfg_blocked)
-    assert res_preloaded == UserRestriction.blocked_role()
+    assert res_preloaded == BlockedRoleRestriction()
     mock_cfg.assert_not_awaited()
     mock_to.assert_not_awaited()
 
@@ -179,7 +217,7 @@ async def test_check_user_restriction_precedence_preloaded_config_and_errors():
         patch("services.common.get_user_timeout", new=AsyncMock(return_value=timeout)) as mock_to,
     ):
         res_preloaded_to = await check_user_restriction(guild_id=111, user=member, config=cfg_blocked)
-    assert res_preloaded_to == UserRestriction.timeout(expires_at=expires_at)
+    assert res_preloaded_to == TimeoutRestriction(expires_at=expires_at)
     mock_cfg.assert_not_awaited()
     mock_to.assert_awaited_once()
 
@@ -220,9 +258,7 @@ async def test_check_user_restriction_resolves_and_refreshes_member_roles_only_w
         patch("services.common.get_server_config", new=AsyncMock(return_value=cfg_blocked)),
         patch("services.common.get_user_timeout", new=AsyncMock(return_value=None)),
     ):
-        assert await check_user_restriction(guild_id=111, user=plain_user, guild=guild) == (
-            UserRestriction.blocked_role()
-        )
+        assert await check_user_restriction(guild_id=111, user=plain_user, guild=guild) == BlockedRoleRestriction()
     guild.fetch_member.assert_awaited_once_with(222)
 
     guild.fetch_member = AsyncMock(return_value=allowed_member)
@@ -245,7 +281,7 @@ async def test_check_user_restriction_resolves_and_refreshes_member_roles_only_w
             guild=guild,
             refresh_member=True,
         )
-    assert res == UserRestriction.blocked_role()
+    assert res == BlockedRoleRestriction()
     guild.fetch_member.assert_awaited_once_with(222)
 
     # Missing guild, missing fetch_member, or fetch errors fail closed with RestrictionVerificationError
@@ -437,12 +473,12 @@ def test_pydantic_ctx_extractors_and_validation_helpers():
             raise ValueError("unexpected")
         return str(val)
 
-    _Field = Annotated[str, BeforeValidator(_check_val)]
+    field_type = Annotated[str, BeforeValidator(_check_val)]
 
     class _Model(DataInputModel):
-        first: _Field
-        second: _Field
-        third: _Field
+        first: Annotated[str, BeforeValidator(_check_val)]
+        second: Annotated[str, BeforeValidator(_check_val)]
+        third: Annotated[str, BeforeValidator(_check_val)]
 
     def _map_entry(raw_type: str, err_ctx: object) -> _FakeError | None:
         detail = err_ctx.get("detail") if isinstance(err_ctx, dict) else None
@@ -462,7 +498,7 @@ def test_pydantic_ctx_extractors_and_validation_helpers():
         _Model(first="a", second="bug", third="ok")
     assert map_pydantic_validation_error(error=unmapped_exc.value, map_entry=_map_entry) is None
 
-    adapter = TypeAdapter(_Field)
+    adapter = TypeAdapter(field_type)
     assert (
         validate_field_with_adapter(
             adapter=adapter,

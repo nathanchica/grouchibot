@@ -44,10 +44,20 @@ venvPath = "."
 venv = ".venv"
 typeCheckingMode = "standard"
 include = [
+    "core/command_errors.py",
+    "data/common",
     "data/rotation_v2",
+    "services/common.py",
+    "services/context.py",
     "services/rotation_v2",
+    "utils",
+    "views/common.py",
+    "tests/data/common",
     "tests/data/rotation_v2",
     "tests/services/rotation_v2",
+    "tests/services/test_common.py",
+    "tests/services/test_context.py",
+    "tests/views/test_common.py",
 ]
 strict = [
     "data/rotation_v2",

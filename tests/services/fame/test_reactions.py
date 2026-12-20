@@ -9,7 +9,11 @@ import pytest
 from data.common.errors import DuplicateRecordError
 from data.fame.constants import FameSource
 from data.fame.types import FameMessageReactionResult
-from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, UserRestriction
+from services.common import (
+    COLD_START_RESTRICTION_LOOKUP_SECONDS,
+    BlockedRoleRestriction,
+    TimeoutRestriction,
+)
 from services.errors import RestrictionVerificationError, TimeoutLookupError
 from services.fame.errors import FameError
 from services.fame.reactions import (
@@ -141,8 +145,8 @@ async def test_resolve_fame_join_reaction_checks_message_emoji_actor_targets_and
 
     # Blocked role / timeout / verification error -> status="ineligible"
     for restriction_side_effect in (
-        [UserRestriction.blocked_role()],
-        [UserRestriction.timeout(expires_at=datetime.now(UTC) + timedelta(minutes=5))],
+        [BlockedRoleRestriction()],
+        [TimeoutRestriction(expires_at=datetime.now(UTC) + timedelta(minutes=5))],
         TimeoutLookupError("err"),
         RestrictionVerificationError("fetch failed"),
     ):
@@ -311,7 +315,7 @@ async def test_resolve_reaction_fame_delta_handles_errors_restrictions_and_match
         assert await resolve_reaction_fame_delta(server_id=111, user_id=222, reaction_emoji="777") is None
 
     expires_at = datetime.now(UTC) + timedelta(minutes=10)
-    for restriction in (UserRestriction.timeout(expires_at=expires_at), UserRestriction.blocked_role()):
+    for restriction in (TimeoutRestriction(expires_at=expires_at), BlockedRoleRestriction()):
         with (
             patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=cfg)),
             patch("services.fame.reactions.check_user_restriction", new=AsyncMock(return_value=restriction)),

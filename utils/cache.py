@@ -1,11 +1,26 @@
 import asyncio
+import math
 import time
 from collections.abc import Awaitable, Callable, Hashable, Mapping, Sequence
-from typing import Final
+from enum import Enum
+from typing import Final, Literal
 
 from cachetools import TTLCache
 
-_MISSING: Final[object] = object()
+from utils.validation import is_strict_int, is_strict_number
+
+
+class _Missing(Enum):
+    TOKEN = "missing"
+
+
+# Single-member enum sentinel lets Pyright narrow cache hits to V without type: ignore.
+_MISSING: Final[_Missing] = _Missing.TOKEN
+
+
+async def _await_value[T](awaitable: Awaitable[T]) -> T:
+    """Wraps an arbitrary `Awaitable` in a coroutine so `loop.create_task` accepts it both at runtime and in Pyright."""
+    return await awaitable
 
 
 class AsyncTTLCache[K: Hashable, V]:
@@ -18,25 +33,28 @@ class AsyncTTLCache[K: Hashable, V]:
         ttl: float,
         timer: Callable[[], float] = time.monotonic,
     ) -> None:
-        if isinstance(maxsize, bool) or not isinstance(maxsize, int) or maxsize <= 0:
+        if not is_strict_int(maxsize) or maxsize <= 0:
             raise ValueError("maxsize must be a positive integer")
-        if isinstance(ttl, bool) or not isinstance(ttl, int | float) or ttl <= 0:
+        if not is_strict_number(ttl) or not math.isfinite(ttl) or ttl <= 0:
             raise ValueError("ttl must be positive")
         self._cache: TTLCache[K, V] = TTLCache(maxsize=maxsize, ttl=ttl, timer=timer)
         self._inflight: dict[K, asyncio.Future[V]] = {}
         self._generation: int = 0
+
+    def _get_cached(self, key: K) -> V | _Missing:
+        return self._cache.get(key, _MISSING)
 
     @property
     def generation(self) -> int:
         """Monotonic counter incremented whenever `clear()` is called."""
         return self._generation
 
-    def peek(self, key: K) -> tuple[bool, V | None]:
+    def peek(self, key: K) -> tuple[Literal[True], V] | tuple[Literal[False], None]:
         """Synchronously returns `(found, value)` when `key` is cached and unexpired."""
-        value = self._cache.get(key, _MISSING)
-        if value is _MISSING:
+        value = self._get_cached(key)
+        if isinstance(value, _Missing):
             return False, None
-        return True, value  # type: ignore[return-value]
+        return True, value
 
     async def get_or_load(
         self,
@@ -47,11 +65,11 @@ class AsyncTTLCache[K: Hashable, V]:
         on_miss: Callable[[], None] | None = None,
     ) -> V:
         """Returns a cached value, joins an in-flight load, or runs `loader()` once."""
-        found, cached = self.peek(key)
-        if found:
+        cached = self._get_cached(key)
+        if not isinstance(cached, _Missing):
             if on_hit is not None:
                 on_hit()
-            return cached  # type: ignore[return-value]
+            return cached
 
         loop = asyncio.get_running_loop()
         existing = self._inflight.get(key)
@@ -65,7 +83,7 @@ class AsyncTTLCache[K: Hashable, V]:
         if on_miss is not None:
             on_miss()
 
-        task = loop.create_task(loader())
+        task = loop.create_task(_await_value(loader()))
         self._inflight[key] = task
 
         def _on_done(done_task: asyncio.Task[V]) -> None:
@@ -103,11 +121,11 @@ class AsyncTTLCache[K: Hashable, V]:
         missed_keys: list[K] = []
 
         for key in unique_keys:
-            found, cached = self.peek(key)
-            if found:
+            cached = self._get_cached(key)
+            if not isinstance(cached, _Missing):
                 if on_hit is not None:
                     on_hit()
-                results[key] = cached  # type: ignore[assignment]
+                results[key] = cached
                 continue
 
             existing = self._inflight.get(key)
@@ -129,7 +147,7 @@ class AsyncTTLCache[K: Hashable, V]:
                 self._inflight[key] = fut
 
             try:
-                batch_task = loop.create_task(loader(list(missed_keys)))
+                batch_task = loop.create_task(_await_value(loader(list(missed_keys))))
             except Exception:
                 for key, fut in pending_futures.items():
                     if self._inflight.get(key) is fut:

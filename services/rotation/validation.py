@@ -6,7 +6,6 @@ from uuid import UUID
 import discord
 from pydantic import TypeAdapter, ValidationError
 
-from data.common.validators import MAX_BIGINT
 from data.party.constants import (
     PARTY_ALIAS_MAX_LENGTH,
     PARTY_DESCRIPTION_MAX_LENGTH,
@@ -42,6 +41,7 @@ from services.errors import AdminPermissionError
 from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES
 from services.rotation.errors import RotationError, RotationShiftDurationReason
 from services.rotation.types import SlotRef, TeamRef
+from utils.constants import MAX_BIGINT
 from utils.discord import GuildChannelStatus, channel_belongs_to_guild, is_thread_channel, resolve_guild_channel
 from utils.duration import DurationErrorCode, InvalidDurationError, parse_duration
 from utils.perms import get_missing_channel_permissions, is_server_admin

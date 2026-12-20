@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from data.party.constants import PartyAccess
 from data.rotation.models import Rotation
-from services.common import UserRestriction
+from services.common import BlockedRoleRestriction
 from services.errors import AdminPermissionError, DatabaseUnavailableError
 from services.rotation.errors import RotationError
 from services.rotation.types import (
@@ -211,7 +211,7 @@ async def test_create_rotation_modal_prechecks_and_restrictions(monkeypatch: pyt
     monkeypatch.setattr(
         common_views,
         "check_user_restriction",
-        AsyncMock(return_value=UserRestriction(kind="blocked_role")),  # type: ignore[arg-type]
+        AsyncMock(return_value=BlockedRoleRestriction()),
     )
     restricted_inter = _make_interaction(guild_id=1, user_id=100)
     assert await modal.interaction_check(restricted_inter) is False  # type: ignore[arg-type]

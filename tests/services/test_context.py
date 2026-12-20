@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 import discord
@@ -36,10 +37,10 @@ def test_guild_context_validation_factories_and_with_curr_time() -> None:
     other_guild.id = 222
     t0 = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 
-    with pytest.raises(TypeError, match="guild_id must be an int"):
-        GuildContext(guild_id=True)
-    with pytest.raises(TypeError, match="guild_id must be an int"):
-        GuildContext(guild_id="111")  # type: ignore[arg-type]
+    bad_guild_ids: tuple[Any, ...] = (True, "111", 1.5, float("nan"), None)
+    for bad_guild_id in bad_guild_ids:
+        with pytest.raises(TypeError, match="guild_id must be an int"):
+            GuildContext(guild_id=bad_guild_id)
     with pytest.raises(ValueError, match="does not match guild_id"):
         GuildContext(guild_id=111, guild=other_guild)
 

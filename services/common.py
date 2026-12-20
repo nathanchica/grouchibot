@@ -4,8 +4,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from enum import StrEnum
-from typing import Any, Final, Self
+from typing import Any, Final
 
 import discord
 from pydantic import TypeAdapter, ValidationError
@@ -25,6 +24,7 @@ from services.errors import (
     TimeoutLookupError,
 )
 from utils.perms import has_member_role_data, is_role_blocked, is_server_admin
+from utils.validation import is_strict_int, is_strict_int_or_str
 
 logger = logging.getLogger(__name__)
 
@@ -95,9 +95,7 @@ def map_pydantic_validation_error[ErrT: ServiceError[Any, Any]](
     mapped: list[ErrT] = []
     seen_keys: set[tuple[object, object]] = set()
     for entry in errors:
-        raw_type = entry.get("type")
-        if not isinstance(raw_type, str):
-            return None
+        raw_type = entry["type"]
         raw_ctx = entry.get("ctx")
         ctx = raw_ctx if isinstance(raw_ctx, Mapping) else {}
         domain_error = map_entry(raw_type, ctx)
@@ -133,27 +131,19 @@ class ServiceInputModel(DataInputModel):
     """Strict, frozen Pydantic base model for validating service-layer inputs."""
 
 
-class UserRestrictionKind(StrEnum):
-    """Reasons a guild member is blocked from interacting with the bot."""
-
-    BLOCKED_ROLE = "blocked_role"
-    TIMEOUT = "timeout"
+@dataclass(frozen=True, slots=True)
+class BlockedRoleRestriction:
+    """Represents an active bot interaction restriction due to a server-blocked role."""
 
 
 @dataclass(frozen=True, slots=True)
-class UserRestriction:
-    """Represents an active bot interaction restriction for a guild member."""
+class TimeoutRestriction:
+    """Represents an active bot interaction restriction due to a timed-out user."""
 
-    kind: UserRestrictionKind
-    expires_at: datetime | None = None
+    expires_at: datetime
 
-    @classmethod
-    def blocked_role(cls) -> Self:
-        return cls(kind=UserRestrictionKind.BLOCKED_ROLE)
 
-    @classmethod
-    def timeout(cls, *, expires_at: datetime) -> Self:
-        return cls(kind=UserRestrictionKind.TIMEOUT, expires_at=expires_at)
+type UserRestriction = BlockedRoleRestriction | TimeoutRestriction
 
 
 async def _resolve_guild_member_for_blocklist(
@@ -163,17 +153,15 @@ async def _resolve_guild_member_for_blocklist(
     timeout: float | None = None,
 ) -> discord.Member:
     """Fetches a fresh guild member when checking a configured role blocklist."""
-    if isinstance(user_id, bool):
-        raise RestrictionVerificationError("Failed to verify member roles for role blocklist.")
-    if isinstance(user_id, int):
+    # Accept strict integers or ASCII digit strings; reject booleans and malformed IDs fail-closed.
+    if is_strict_int(user_id):
         fetch_id = user_id
-    elif isinstance(user_id, str) and user_id.isdigit():
+    elif isinstance(user_id, str) and user_id.isascii() and user_id.isdigit():
         fetch_id = int(user_id)
     else:
         raise RestrictionVerificationError("Failed to verify member roles for role blocklist.")
 
-    fetch_member = getattr(guild, "fetch_member", None) if guild is not None else None
-    if not callable(fetch_member):
+    if guild is None or not callable(getattr(guild, "fetch_member", None)):
         logger.warning(
             "Cannot verify blocked roles for user %s without a guild member fetcher",
             fetch_id,
@@ -189,7 +177,7 @@ async def _resolve_guild_member_for_blocklist(
         raise RestrictionVerificationError("Failed to verify member roles for role blocklist.")
 
     try:
-        fetch_coro = fetch_member(fetch_id)
+        fetch_coro = guild.fetch_member(fetch_id)
         member = await (asyncio.wait_for(fetch_coro, timeout=timeout) if timeout is not None else fetch_coro)
     except (TimeoutError, discord.NotFound, discord.HTTPException) as err:
         logger.warning(
@@ -200,7 +188,7 @@ async def _resolve_guild_member_for_blocklist(
         )
         raise RestrictionVerificationError("Failed to verify member roles for role blocklist.") from err
 
-    if member is None or not has_member_role_data(user=member):
+    if not has_member_role_data(user=member):
         logger.warning(
             "Fetched guild member %s in guild %s without role data for role blocklist verification",
             fetch_id,
@@ -272,10 +260,18 @@ async def _fetch_active_timeout_for_restriction(
 
 
 def _extract_restriction_user_id(*, user: object) -> int | str:
-    user_id = user if (isinstance(user, int) and not isinstance(user, bool)) else getattr(user, "id", None)
-    if user_id is None or isinstance(user, bool) or isinstance(user_id, bool):
+    # Accept a raw integer user ID directly, while rejecting booleans and objects missing an ID.
+    if is_strict_int(user):
+        return user
+    if isinstance(user, bool):
         raise ValueError("user must provide an id")
-    return user_id
+    user_id: object = getattr(user, "id", None)
+    if user_id is None or isinstance(user_id, bool):
+        raise ValueError("user must provide an id")
+    # Fail closed when an object exposes a non-(int | str) .id attribute (e.g. a float or unconfigured mock).
+    if is_strict_int_or_str(user_id):
+        return user_id
+    raise RestrictionVerificationError("Failed to verify member roles for role blocklist.")
 
 
 async def check_user_restriction(
@@ -316,7 +312,7 @@ async def check_user_restriction(
                     timeout=_remaining_timeout(),
                 )
             if is_role_blocked(user=role_subject, blocked_role_ids=config.blocked_role_ids):
-                return UserRestriction.blocked_role()
+                return BlockedRoleRestriction()
         remaining = _remaining_timeout()
         active_timeout = await _fetch_active_timeout_for_restriction(
             guild_id=guild_id,
@@ -347,10 +343,10 @@ async def check_user_restriction(
                     timeout=_remaining_timeout(),
                 )
             if is_role_blocked(user=role_subject, blocked_role_ids=resolved_config.blocked_role_ids):
-                return UserRestriction.blocked_role()
+                return BlockedRoleRestriction()
 
     if active_timeout is not None:
-        return UserRestriction.timeout(expires_at=active_timeout.expires_at)
+        return TimeoutRestriction(expires_at=active_timeout.expires_at)
     return None
 
 
@@ -387,6 +383,8 @@ async def authorize_server_admin(
 
 def is_role_at_or_above(*, role: discord.Role, other: discord.Role) -> bool:
     """Returns True when `role` is at or above `other` in guild role hierarchy."""
-    if isinstance(role, discord.Role) and isinstance(other, discord.Role):
+    # Fall back to .position for mock role objects that do not implement rich ordering.
+    try:
         return role >= other
-    return role.position >= other.position
+    except TypeError:
+        return role.position >= other.position

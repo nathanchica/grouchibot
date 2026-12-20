@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party
-from services.common import UserRestriction
+from services.common import BlockedRoleRestriction, TimeoutRestriction, UserRestriction
 from services.context import GuildContext
 from services.errors import AdminPermissionError, DatabaseUnavailableError
 from services.party.errors import PartyError
@@ -148,7 +148,7 @@ async def test_modal_timeout_and_guild_checks_block_timed_out_users_and_deduplic
 
     async def _timeout_after_defer(**_kwargs: object) -> UserRestriction:
         events.append("restrict")
-        return UserRestriction.timeout(expires_at=expires_at)
+        return TimeoutRestriction(expires_at=expires_at)
 
     timeout_lookup = AsyncMock(side_effect=_timeout_after_defer)
     monkeypatch.setattr(common_views, "check_user_restriction", timeout_lookup)
@@ -181,7 +181,7 @@ async def test_modal_timeout_and_guild_checks_block_timed_out_users_and_deduplic
     monkeypatch.setattr(
         common_views,
         "check_user_restriction",
-        AsyncMock(return_value=UserRestriction.blocked_role()),
+        AsyncMock(return_value=BlockedRoleRestriction()),
     )
     blocked_ix = _make_interaction(guild_id=1, user_id=100)
     assert await modal.interaction_check(blocked_ix) is False  # type: ignore[arg-type]
@@ -868,7 +868,7 @@ async def test_modal_defer_edge_cases_abort_mutation_on_defer_failure_and_skip_d
     monkeypatch.setattr(
         common_views,
         "check_user_restriction",
-        AsyncMock(return_value=UserRestriction.timeout(expires_at=expires_at)),
+        AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
     )
     restricted_slash_ix = _make_interaction()
     assert await modal.interaction_check(restricted_slash_ix) is False  # type: ignore[arg-type]

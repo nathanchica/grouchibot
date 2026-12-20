@@ -1,4 +1,5 @@
 from datetime import timedelta
+from typing import Any
 
 import pytest
 
@@ -115,11 +116,13 @@ def test_parse_duration_rejects_invalid_inputs(
 
 
 def test_parse_duration_validates_bound_arguments():
-    for bad_min in (0, -5, True, False):
+    bad_mins: tuple[Any, ...] = (0, -5, True, False, 1.5, float("nan"), float("inf"), "60")
+    for bad_min in bad_mins:
         with pytest.raises(ValueError, match="min_seconds"):
             parse_duration(raw_duration="5m", min_seconds=bad_min)
 
-    for bad_max in (0, -1, True, False):
+    bad_maxes: tuple[Any, ...] = (0, -1, True, False, 1.5, float("nan"), float("inf"), "60")
+    for bad_max in bad_maxes:
         with pytest.raises(ValueError, match="max_seconds"):
             parse_duration(raw_duration="5m", max_seconds=bad_max)
 

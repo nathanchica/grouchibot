@@ -5,6 +5,8 @@ from typing import Self
 import discord
 from discord.ext import commands
 
+from utils.validation import is_strict_int
+
 UserTarget = discord.User | discord.Member | int
 
 
@@ -30,7 +32,8 @@ class GuildContext:
     curr_time: datetime | None = None
 
     def __post_init__(self) -> None:
-        if isinstance(self.guild_id, bool) or not isinstance(self.guild_id, int):
+        # Guard against booleans (subclass of int) and non-int values passed from untyped callers.
+        if not is_strict_int(self.guild_id):
             raise TypeError("guild_id must be an int")
         if self.guild is not None:
             raw_id = getattr(self.guild, "id", None)

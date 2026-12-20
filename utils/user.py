@@ -159,8 +159,10 @@ async def _resolve_member_by_id(
     if isinstance(member, discord.Member):
         return member
 
-    mentions = getattr(getattr(context, "message", None), "mentions", ()) or ()
-    mentioned = discord.utils.get(mentions, id=user_id)
+    raw_mentions: Sequence[discord.User | discord.Member] = (
+        getattr(getattr(context, "message", None), "mentions", ()) or ()
+    )
+    mentioned = discord.utils.get(raw_mentions, id=user_id)
     if isinstance(mentioned, discord.Member):
         return mentioned
 
@@ -571,7 +573,7 @@ async def resolve_reaction_author_id(
     channel = bot.get_channel(payload.channel_id)
     if channel is None:
         channel = bot.get_partial_messageable(payload.channel_id, guild_id=payload.guild_id)
-    if not hasattr(channel, "fetch_message"):
+    if not isinstance(channel, discord.abc.Messageable):
         return None
 
     try:

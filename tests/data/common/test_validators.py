@@ -1,18 +1,16 @@
 """Unit tests for shared runtime, Pydantic, and normalization validators in `data.common.validators`."""
 
 import math
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from enum import StrEnum
 from types import SimpleNamespace
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import uuid4
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from data.common.validators import (
-    MAX_BIGINT,
-    MIN_BIGINT,
     BigInt,
     CurrTimeInput,
     DataInputModel,
@@ -43,12 +41,10 @@ from data.common.validators import (
     str_enum_validator,
     strip_unsafe_chars,
     unset_aware_before_validator,
-    validate_non_negative_int,
     validate_positive_float,
     validate_positive_snowflake,
-    validate_uuid,
-    validate_visible_str,
 )
+from utils.constants import MAX_BIGINT, MIN_BIGINT
 from utils.types import UNSET, UnsetType
 
 
@@ -68,18 +64,27 @@ def test_ensure_utc_datetime():
         assert normalized == expected
         assert normalized.tzinfo is UTC
 
-    for bad in (date(2026, 12, 19), "2026-12-19T06:30:00Z", 12345, None):
+    bad_datetimes: tuple[Any, ...] = (
+        date(2026, 12, 19),
+        time(12, 0),
+        timedelta(minutes=5),
+        "2026-12-19T06:30:00Z",
+        12345,
+        None,
+    )
+    for bad in bad_datetimes:
         with pytest.raises(TypeError, match="Expected datetime"):
-            ensure_utc_datetime(bad)  # type: ignore[arg-type]
+            ensure_utc_datetime(bad)
 
 
 def test_validate_positive_snowflake():
     validate_positive_snowflake(value=1, field_name="user_id")
     validate_positive_snowflake(value=MAX_BIGINT, field_name="user_id")
 
-    for bad in (0, -1, MAX_BIGINT + 1, True, False, 1.5, "123", None):
+    bad_snowflakes: tuple[Any, ...] = (0, -1, MAX_BIGINT + 1, True, False, 1.5, float("nan"), "123", None)
+    for bad in bad_snowflakes:
         with pytest.raises(ValueError, match="user_id must be a positive integer"):
-            validate_positive_snowflake(value=bad, field_name="user_id")  # type: ignore[arg-type]
+            validate_positive_snowflake(value=bad, field_name="user_id")
 
 
 def test_validate_positive_float():
@@ -89,36 +94,10 @@ def test_validate_positive_float():
 
     assert validate_positive_float(value=0.25, name="timeout") == 0.25
 
-    for bad in (0, 0.0, -1.5, math.nan, math.inf, -math.inf, True, False, "1.5", None):
+    bad_floats: tuple[Any, ...] = (0, 0.0, -1.5, math.nan, math.inf, -math.inf, True, False, "1.5", None)
+    for bad in bad_floats:
         with pytest.raises(ValueError, match="timeout must be a positive finite number"):
-            validate_positive_float(value=bad, name="timeout")  # type: ignore[arg-type]
-
-
-def test_validate_uuid():
-    valid_id = uuid4()
-    validate_uuid(value=valid_id, field_name="rotation_id")
-
-    for bad in (str(valid_id), 123, None, object()):
-        with pytest.raises(ValueError, match="rotation_id must be a UUID"):
-            validate_uuid(value=bad, field_name="rotation_id")  # type: ignore[arg-type]
-
-
-def test_validate_visible_str():
-    validate_visible_str(value="alias", field_name="alias")
-    validate_visible_str(value=" a ", field_name="alias")
-
-    for bad in ("", "   ", "\t\n", None, 123, b"alias"):
-        with pytest.raises(ValueError, match="alias must be a non-empty string with visible characters"):
-            validate_visible_str(value=bad, field_name="alias")  # type: ignore[arg-type]
-
-
-def test_validate_non_negative_int():
-    validate_non_negative_int(value=0, field_name="count")
-    validate_non_negative_int(value=42, field_name="count")
-
-    for bad in (-1, True, False, 1.0, "0", None):
-        with pytest.raises(ValueError, match="count must be a non-negative integer"):
-            validate_non_negative_int(value=bad, field_name="count")  # type: ignore[arg-type]
+            validate_positive_float(value=bad, name="timeout")
 
 
 def test_coerce_non_string_iterable():
@@ -226,7 +205,9 @@ def test_unset_aware_snowflake_aliases():
     assert isinstance(parsed_tuple, tuple)
     assert sfs_tuple_adapter.validate_python((3, 3, "4")) == (3, 4)
     assert sfs_tuple_adapter.validate_python(n for n in (5, 5, 6)) == (5, 6)
-    assert len(sfs_tuple_adapter.validate_python({7, 8})) == 2
+    validated_set = sfs_tuple_adapter.validate_python({7, 8})
+    assert isinstance(validated_set, tuple)
+    assert len(validated_set) == 2
     for bad_tuple in ("123", b"123", {1: 2}, 123, [1, 0]):
         with pytest.raises(ValidationError) as exc_info_tuple:
             sfs_tuple_adapter.validate_python(bad_tuple)
@@ -245,7 +226,7 @@ def test_pydantic_models_enforce_strict_frozen_extra_forbid_and_from_attributes(
     with pytest.raises(ValidationError):
         _StrictModel(value=5, extra_field=1)  # type: ignore[call-arg]
     with pytest.raises(ValidationError):
-        model.value = 6  # type: ignore[misc]
+        model.value = 6
 
     class _AttrModel(FromAttributesInputModel):
         day: PlainDate

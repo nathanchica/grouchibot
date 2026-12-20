@@ -1,12 +1,14 @@
 import asyncio
 import contextlib
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 from unittest.mock import AsyncMock
 
 from pydantic import BaseModel
 
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricActorType, MetricName, MetricUserType
 from data.metrics.types import FlushUsageMetricsResult
+from data.metrics.validators import FlushUsageMetricsInput
 from utils.metrics import (
     MetricsCollector,
     get_metrics_collector,
@@ -630,3 +632,36 @@ async def test_capture_snapshot_if_due_drains_passive_metrics_independently_with
         [MetricName.REACTION_FAST_PATH_DROPPED.value],
         [MetricName.CACHE_SERVER_CONFIG_HIT.value],
     ]
+
+
+async def test_collector_ignores_non_int_inputs_without_poisoning_flush_batch():
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    validated_batches: list[FlushUsageMetricsInput] = []
+
+    async def _validating_flush(counters, actors, curr_time):
+        validated = FlushUsageMetricsInput(counters=tuple(counters), actors=tuple(actors), curr_time=curr_time)
+        validated_batches.append(validated)
+        return FlushUsageMetricsResult(len(validated.counters), len(validated.actors))
+
+    collector = MetricsCollector(flush_fn=_validating_flush, now_fn=lambda: t0)
+    collector.increment(server_id=111, metric_key="cmd.slash.time.ok", user_type=MetricUserType.REGULAR, delta=1)
+    collector.record_actor(server_id=111, user_id=222, user_type=MetricActorType.REGULAR)
+
+    # Non-int values (floats, nan, inf, strings, bools, None) must be ignored rather than raising or poisoning flush.
+    invalid_values: tuple[Any, ...] = (1.5, 1.0, float("nan"), float("inf"), "111", True, False, None)
+    for bad in invalid_values:
+        collector.increment(server_id=bad, metric_key="cmd.slash.bad.server", user_type=MetricUserType.REGULAR)
+        collector.increment(
+            server_id=111, metric_key="cmd.slash.bad.delta", user_type=MetricUserType.REGULAR, delta=bad
+        )
+        collector.record_actor(server_id=bad, user_id=333, user_type=MetricActorType.REGULAR)
+        collector.record_actor(server_id=111, user_id=bad, user_type=MetricActorType.REGULAR)
+
+    assert collector.buffered_counter_count == 1
+    assert collector.buffered_actor_count == 1
+
+    result = await collector.flush_once()
+    assert result == FlushUsageMetricsResult(1, 1)
+    assert len(validated_batches) == 1
+    assert collector.buffered_counter_count == 0
+    assert collector.buffered_actor_count == 0

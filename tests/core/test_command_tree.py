@@ -17,7 +17,8 @@ from core.command_errors import (
 from services.common import (
     AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS,
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
-    UserRestriction,
+    BlockedRoleRestriction,
+    TimeoutRestriction,
 )
 from services.errors import (
     RestrictionVerificationError,
@@ -33,8 +34,8 @@ async def test_command_tree_interaction_check_allows_blocks_and_handles_autocomp
     bot = GrouchiBot(connect_db=False)
     guild = make_mock_guild()
     active_timeout = make_timeout()
-    timeout_restriction = UserRestriction.timeout(expires_at=active_timeout.expires_at)
-    blocked_restriction = UserRestriction.blocked_role()
+    timeout_restriction = TimeoutRestriction(expires_at=active_timeout.expires_at)
+    blocked_restriction = BlockedRoleRestriction()
 
     # Allowed when unrestricted
     app_interaction = make_mock_interaction(bot=bot, guild=guild, user_id=222)
@@ -113,7 +114,7 @@ async def test_command_tree_on_error_routes_restrictions_db_errors_and_other_err
     bot = GrouchiBot(connect_db=False)
     guild = make_mock_guild()
     expires_at = datetime(2026, 12, 1, 15, 30, 0, tzinfo=UTC)
-    timeout_restriction = UserRestriction.timeout(expires_at=expires_at)
+    timeout_restriction = TimeoutRestriction(expires_at=expires_at)
 
     # Timeout error before response.is_done() -> ephemeral response
     interaction = make_mock_interaction(bot=bot, guild=guild, response_done=False)
@@ -125,7 +126,7 @@ async def test_command_tree_on_error_routes_restrictions_db_errors_and_other_err
 
     # Blocked role error before response.is_done() -> generic ephemeral denial
     blocked_interaction = make_mock_interaction(bot=bot, guild=guild, response_done=False)
-    await bot.tree.on_error(blocked_interaction, UserRestrictedCheckFailure(restriction=UserRestriction.blocked_role()))
+    await bot.tree.on_error(blocked_interaction, UserRestrictedCheckFailure(restriction=BlockedRoleRestriction()))
     blocked_interaction.response.send_message.assert_awaited_once_with(
         BOT_ACCESS_DENIED_ERROR,
         ephemeral=True,
@@ -211,7 +212,7 @@ async def test_tree_on_error_records_autocomplete_metrics_without_double_countin
 
     # 1. UserRestrictedCheckFailure on autocomplete -> cmd.autocomplete.party.join.restricted + empty autocomplete
     restricted_ix = _make_ac_ix()
-    await bot.tree.on_error(restricted_ix, UserRestrictedCheckFailure(restriction=UserRestriction.blocked_role()))
+    await bot.tree.on_error(restricted_ix, UserRestrictedCheckFailure(restriction=BlockedRoleRestriction()))
     restricted_ix.response.autocomplete.assert_awaited_once_with([])
     restricted_ix.response.send_message.assert_not_awaited()
 
@@ -301,7 +302,7 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
 
     async def _restrict_restricted(**_k):
         events.append("restrict")
-        return UserRestriction.blocked_role()
+        return BlockedRoleRestriction()
 
     with (
         patch("core.command_tree.check_user_restriction", side_effect=_restrict_restricted),

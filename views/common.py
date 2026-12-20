@@ -13,8 +13,9 @@ from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.server_config.models import ServerConfig
 from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
+    BlockedRoleRestriction,
+    TimeoutRestriction,
     UserRestriction,
-    UserRestrictionKind,
     authorize_server_admin,
     check_user_restriction,
 )
@@ -39,10 +40,7 @@ from utils.duration import (
     DurationErrorCode,
     DurationErrorContext,
 )
-from utils.interactions import DeferredNoticeMode
-from utils.interactions import (
-    send_deferred_ephemeral_notice as send_deferred_ephemeral_notice,
-)
+from utils.interactions import DeferredNoticeMode, send_deferred_ephemeral_notice
 from utils.metrics import (
     get_target_metric_metadata,
     increment_metric,
@@ -55,6 +53,7 @@ from utils.text import (
     format_discord_timestamp,
     normalize_single_line,
 )
+from utils.validation import is_strict_int
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +77,8 @@ class ViewContext:
     bot: discord.Client | None = None
 
     def __post_init__(self) -> None:
-        if isinstance(self.author_id, bool) or not isinstance(self.author_id, int):
+        # Guard against booleans (subclass of int) and non-int values passed from untyped callers.
+        if not is_strict_int(self.author_id):
             raise TypeError("author_id must be an int")
 
     @classmethod
@@ -184,15 +184,13 @@ def format_timeout_notice(*, expires_at: datetime) -> str:
 
 def format_user_restriction_notice(*, restriction: UserRestriction) -> str:
     """Formats the user-facing message shown when a restricted user attempts an action."""
-    match restriction.kind:
-        case UserRestrictionKind.BLOCKED_ROLE:
+    match restriction:
+        case BlockedRoleRestriction():
             return BOT_ACCESS_DENIED_ERROR
-        case UserRestrictionKind.TIMEOUT:
-            if restriction.expires_at is None:
-                raise ValueError("Timeout restriction requires expires_at")
-            return format_timeout_notice(expires_at=restriction.expires_at)
-        case _:
-            assert_never(restriction.kind)
+        case TimeoutRestriction(expires_at=expires_at):
+            return format_timeout_notice(expires_at=expires_at)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _format_duration_bound(*, seconds: int) -> str:
@@ -747,9 +745,9 @@ def build_default_role_values(
     return defaults
 
 
-def require_positive_int(*, value: object, name: str) -> int:
+def require_positive_int(*, value: int, name: str) -> int:
     """Validates that `value` is a non-boolean positive `int` (`> 0`) and returns it."""
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+    if not is_strict_int(value) or value <= 0:
         raise ValueError(f"{name} must be positive (expected integer > 0)")
     return value
 
