@@ -32,9 +32,6 @@ def format_timeout_not_active_message(*, user_id: str | int) -> str:
 
 def format_timeout_error_message(*, error: TimeoutServiceError) -> str:
     """Formats a user-facing error message for expected timeout domain and validation rejections."""
-    if not isinstance(error, TimeoutServiceError):
-        raise TypeError(f"Unsupported timeout error: {type(error).__name__}")
-
     if isinstance(error.code, DurationErrorCode):
         if not isinstance(error.context, DurationErrorContext):
             raise TypeError(f"Unsupported timeout error: {type(error).__name__} ({error.code!r})")
@@ -45,7 +42,7 @@ def format_timeout_error_message(*, error: TimeoutServiceError) -> str:
             examples="`15mins` or `3 days`",
         )
 
-    if not isinstance(error.code, TimeoutErrorCode) or not isinstance(error.context, TimeoutErrorContext):
+    if not isinstance(error.context, TimeoutErrorContext):
         raise TypeError(f"Unsupported timeout error: {type(error).__name__} ({error.code!r})")
 
     ctx = error.context

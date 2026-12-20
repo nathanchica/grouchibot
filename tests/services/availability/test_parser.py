@@ -664,7 +664,7 @@ def test_parse_reports_exact_rule_count_and_validates_bounds():
     with pytest.raises(ValueError, match="integer"):
         parse_availability_schedule(raw_text="Mon 6-7pm", max_rules=True)
     with pytest.raises(ValueError, match="minute"):
-        format_minute_12h(minute=True)  # type: ignore[arg-type]
+        format_minute_12h(minute=True)
     with pytest.raises(ValueError, match="minute"):
         format_minute_12h(minute=1441)
     with pytest.raises(ValueError, match="days"):
@@ -672,4 +672,4 @@ def test_parse_reports_exact_rule_count_and_validates_bounds():
     with pytest.raises(ValueError, match="day"):
         format_day_group_label(days=[7])
     with pytest.raises(ValueError, match="integer"):
-        format_day_group_label(days=[True])  # type: ignore[list-item]
+        format_day_group_label(days=[True])

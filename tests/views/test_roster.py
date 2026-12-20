@@ -221,19 +221,19 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             format_character_roster_row(
                 user_id=100,
                 character_name="Hero",
-                index=bad_index,  # type: ignore[arg-type]
+                index=bad_index,
             )
         with pytest.raises(ValueError, match="index_width must be positive"):
             format_character_roster_row(
                 user_id=100,
                 character_name="Hero",
-                index_width=bad_index,  # type: ignore[arg-type]
+                index_width=bad_index,
             )
         with pytest.raises(ValueError, match="start_index must be positive"):
             format_character_roster_entries(
                 entries=(),
                 empty_text="*Empty*",
-                start_index=bad_index,  # type: ignore[arg-type]
+                start_index=bad_index,
             )
 
     # Single-digit pages still pad to minimum width 2; 2-digit and 3-digit pages pad to 2 and 3.
@@ -320,7 +320,7 @@ def test_roster_select_option_and_builder() -> None:
         with pytest.raises(ValueError, match="row_index must be positive"):
             format_character_roster_select_option(
                 entry=CharacterRosterEntry(user_id=1, display_name="Alice", character_name="CharA"),
-                row_index=bad_row_index,  # type: ignore[arg-type]
+                row_index=bad_row_index,
             )
 
     # Builder skips entries with None/blank character_name while keeping #row_index aligned.
@@ -355,7 +355,7 @@ async def test_character_roster_view_validation_empty_single_and_worst_case() ->
                 header_text="## Server Characters",
                 entries=(),
                 empty_text="Empty",
-                page_size=bad_size,  # type: ignore[arg-type]
+                page_size=bad_size,
             )
 
     empty_view = CharacterRosterView(

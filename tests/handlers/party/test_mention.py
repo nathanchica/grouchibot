@@ -26,12 +26,12 @@ from services.party.types import (
     MovePartyMemberOutcome,
     PartyAddContext,
     PartyAvailabilityResult,
+    PartyByAlias,
     PartyDeleteContext,
     PartyEditContext,
     PartyInfoCardData,
     PartyJoinContext,
     PartyListViewData,
-    PartyRef,
     PartySelfInfoResult,
     PromotePartyLeadersOutcome,
     RemovePartyMemberResult,
@@ -217,7 +217,7 @@ async def test_handle_mention_party_create_view_join_edit_self_delete_views():
         await handle_mention_party(bot=bot, context=view_ctx, args="zak")
     mock_load_info.assert_awaited_once_with(
         ctx=GuildContext(guild_id=111, guild=view_ctx.guild, bot=bot),
-        party=PartyRef.by_alias("zak"),
+        party=PartyByAlias("zak"),
     )
     assert view_ctx.reply.await_count == 2
     info_view = view_ctx.reply.await_args_list[0].kwargs["view"]
@@ -440,7 +440,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     mock_remove.assert_awaited_once_with(
         ctx=GuildContext(guild_id=111, guild=remove_ctx.guild, bot=bot),
         actor=remove_ctx.author,
-        party=PartyRef.by_alias("zak"),
+        party=PartyByAlias("zak"),
         target=departed_id,
     )
     assert f"Removed <@{departed_id}>" in remove_ctx.reply.await_args.kwargs["embed"].description
@@ -496,7 +496,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     mock_dem.assert_awaited_once_with(
         ctx=GuildContext(guild_id=111, guild=demote_ctx.guild, bot=bot),
         actor=demote_ctx.author,
-        party=PartyRef.by_alias("zak"),
+        party=PartyByAlias("zak"),
         targets=(departed_id,),
     )
     assert f"Demoted <@{departed_id}> from leader" in demote_ctx.reply.await_args.kwargs["embed"].description
@@ -557,8 +557,8 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     mock_mv.assert_awaited_once_with(
         ctx=GuildContext(guild_id=111, guild=move_ctx.guild, bot=bot),
         actor=move_ctx.author,
-        from_party=PartyRef.by_alias("zak"),
-        to_party=PartyRef.by_alias("ht"),
+        from_party=PartyByAlias("zak"),
+        to_party=PartyByAlias("ht"),
         target=target_member,
     )
     assert f"Moved <@{target_id}> from **Zakum Run** (`zak`) to **Horntail Run** (`ht`)" in (
@@ -735,7 +735,7 @@ async def test_handle_mention_party_availability_success_warnings_and_errors():
     mock_load.assert_awaited_once_with(
         ctx=GuildContext(guild_id=111, guild=ok_ctx.guild, bot=bot),
         requester=ok_ctx.author,
-        party=PartyRef.by_alias("zak"),
+        party=PartyByAlias("zak"),
         raw_when="in 2hrs",
     )
     assert get_mention_metric_command(context=ok_ctx) == "party.availability"
@@ -757,7 +757,7 @@ async def test_handle_mention_party_availability_success_warnings_and_errors():
     mock_now.assert_awaited_once_with(
         ctx=GuildContext(guild_id=111, guild=now_ctx.guild, bot=bot),
         requester=now_ctx.author,
-        party=PartyRef.by_alias("zak"),
+        party=PartyByAlias("zak"),
         raw_when=None,
     )
     assert now_ctx.reply.await_count == 1

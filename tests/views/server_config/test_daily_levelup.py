@@ -1,4 +1,4 @@
-from types import SimpleNamespace
+from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -79,6 +79,13 @@ def _make_view_ctx(*, guild: discord.Guild | None = None, author_id: int = 222) 
     )
 
 
+def _awaited_message(mock: AsyncMock) -> str:
+    assert mock.await_args is not None
+    msg = mock.await_args.kwargs["message"]
+    assert isinstance(msg, str)
+    return msg
+
+
 def _rendered_texts(*, view: DailyLevelupConfigEditView) -> str:
     parts: list[str] = []
     for child in view.container.children:
@@ -119,7 +126,8 @@ def test_daily_levelup_formatting_helpers_and_embeds() -> None:
         embed_color=EmbedColor.GOLD.hex_value,
         missing_permissions=("embed_links",),
     )
-    fields = {field.name: field.value for field in embed.fields}
+    assert all(field.value is not None for field in embed.fields)
+    fields = {field.name: field.value or "" for field in embed.fields}
     assert "Incomplete" in fields["Status"]
     assert fields["Announcement Channel"] == "<#777>"
     assert "None" in fields["Allowed Roles"]
@@ -290,7 +298,7 @@ async def test_preview_button_renders_ephemeral_pages_without_recording() -> Non
     page_2 = RenderedLevelupPage(embed=discord.Embed(title="Happy Daily Reset!"), file=MagicMock(spec=discord.File))
     preview = DailyLevelupPreview(
         server_id=111,
-        utc_day=SimpleNamespace(),  # type: ignore[arg-type]
+        utc_day=date(2026, 12, 16),
         is_sample=False,
         rows=(
             DailyLevelUpRow(
@@ -333,7 +341,7 @@ async def test_preview_button_renders_ephemeral_pages_without_recording() -> Non
 
     sample_preview = DailyLevelupPreview(
         server_id=111,
-        utc_day=SimpleNamespace(),  # type: ignore[arg-type]
+        utc_day=date(2026, 12, 16),
         is_sample=True,
         rows=preview.rows,
         pages=(page_1,),
@@ -385,7 +393,7 @@ async def test_reset_button_confirm_done_and_timeout_flows() -> None:
     mock_reset.assert_awaited_once()
     assert view.config is None
     assert "Disabled" in _rendered_texts(view=view)
-    view.message.edit.assert_awaited_once()
+    reset_interaction.message.edit.assert_awaited_once()
 
     done_interaction = _make_interaction(guild=guild)
     with patch.object(controls_mod, "authorize_caller_interaction", new=AsyncMock(return_value=True)):
@@ -422,7 +430,7 @@ async def test_daily_levelup_controls_and_reset_error_cancel_and_timeout_paths()
         ),
     ):
         await view.channel_select.callback(_make_interaction(guild=guild, is_done=True))
-    assert "text channel" in notice_mock.await_args.kwargs["message"]
+    assert "text channel" in _awaited_message(notice_mock)
 
     notice_mock.reset_mock()
     with (
@@ -435,7 +443,7 @@ async def test_daily_levelup_controls_and_reset_error_cancel_and_timeout_paths()
         ),
     ):
         await view.channel_select.callback(_make_interaction(guild=guild, is_done=True))
-    assert notice_mock.await_args.kwargs["message"] == GENERIC_ERROR
+    assert _awaited_message(notice_mock) == GENERIC_ERROR
 
     notice_mock.reset_mock()
     with (
@@ -448,7 +456,7 @@ async def test_daily_levelup_controls_and_reset_error_cancel_and_timeout_paths()
         ),
     ):
         await view.roles_select.callback(_make_interaction(guild=guild, is_done=True))
-    assert "at most 25" in notice_mock.await_args.kwargs["message"]
+    assert "at most 25" in _awaited_message(notice_mock)
 
     notice_mock.reset_mock()
     with (
@@ -461,7 +469,7 @@ async def test_daily_levelup_controls_and_reset_error_cancel_and_timeout_paths()
         ),
     ):
         await view.roles_select.callback(_make_interaction(guild=guild, is_done=True))
-    assert notice_mock.await_args.kwargs["message"] == DAILY_LEVELUP_SAVE_ERROR
+    assert _awaited_message(notice_mock) == DAILY_LEVELUP_SAVE_ERROR
 
     modal = controls_mod.EditDailyLevelupMessageModal(editor_view=view, current_message="Old")
     modal.message_input._value = "x" * 600
@@ -475,7 +483,7 @@ async def test_daily_levelup_controls_and_reset_error_cancel_and_timeout_paths()
         ),
     ):
         await modal.on_submit(_make_interaction(guild=guild, is_done=True))
-    assert "at most 500" in deferred_notice_mock.await_args.kwargs["message"]
+    assert "at most 500" in _awaited_message(deferred_notice_mock)
 
     deferred_notice_mock.reset_mock()
     with (
@@ -488,7 +496,7 @@ async def test_daily_levelup_controls_and_reset_error_cancel_and_timeout_paths()
         ),
     ):
         await modal.on_submit(_make_interaction(guild=guild, is_done=True))
-    assert deferred_notice_mock.await_args.kwargs["message"] == GENERIC_ERROR
+    assert _awaited_message(deferred_notice_mock) == GENERIC_ERROR
 
     deferred_notice_mock.reset_mock()
     with (
@@ -501,7 +509,7 @@ async def test_daily_levelup_controls_and_reset_error_cancel_and_timeout_paths()
         patch.object(controls_mod, "preview_daily_levelup_config", new=AsyncMock(return_value=None)),
     ):
         await view.preview_button.callback(_make_interaction(guild=guild, is_done=True))
-    assert deferred_notice_mock.await_args.kwargs["message"] == DAILY_LEVELUP_PREVIEW_ERROR
+    assert _awaited_message(deferred_notice_mock) == DAILY_LEVELUP_PREVIEW_ERROR
 
     deferred_notice_mock.reset_mock()
     with (
@@ -518,7 +526,7 @@ async def test_daily_levelup_controls_and_reset_error_cancel_and_timeout_paths()
         ),
     ):
         await view.preview_button.callback(_make_interaction(guild=guild, is_done=True))
-    assert deferred_notice_mock.await_args.kwargs["message"] == GENERIC_ERROR
+    assert _awaited_message(deferred_notice_mock) == GENERIC_ERROR
 
     deferred_notice_mock.reset_mock()
     with (
@@ -535,7 +543,7 @@ async def test_daily_levelup_controls_and_reset_error_cancel_and_timeout_paths()
         ),
     ):
         await view.reset_button.callback(_make_interaction(guild=guild, is_done=True))
-    assert deferred_notice_mock.await_args.kwargs["message"] == GENERIC_ERROR
+    assert _awaited_message(deferred_notice_mock) == GENERIC_ERROR
 
     deferred_notice_mock.reset_mock()
     with (
@@ -552,7 +560,7 @@ async def test_daily_levelup_controls_and_reset_error_cancel_and_timeout_paths()
         ),
     ):
         await view.reset_button.callback(_make_interaction(guild=guild, is_done=True))
-    assert deferred_notice_mock.await_args.kwargs["message"] == SERVER_CONFIG_LOAD_ERROR
+    assert _awaited_message(deferred_notice_mock) == SERVER_CONFIG_LOAD_ERROR
 
     # DailyLevelupResetConfirmView: DB error, cancel (unauthorized + authorized), and timeout.
     confirm_view = DailyLevelupResetConfirmView(view_ctx=_make_view_ctx(guild=guild))
@@ -567,7 +575,7 @@ async def test_daily_levelup_controls_and_reset_error_cancel_and_timeout_paths()
         ),
     ):
         await confirm_view.confirm_button.callback(_make_interaction(guild=guild, is_done=True))
-    assert notice_mock.await_args.kwargs["message"] == GENERIC_ERROR
+    assert _awaited_message(notice_mock) == GENERIC_ERROR
     assert not confirm_view.is_finished()
 
     denied_cancel = _make_interaction(guild=guild)
@@ -592,6 +600,6 @@ async def test_daily_levelup_controls_and_reset_error_cancel_and_timeout_paths()
     await timeout_confirm_msg.on_timeout()
     assert timeout_confirm_msg.message.edit.await_args.kwargs["embed"].title == "Reset Timed Out"
 
-    not_found = discord.NotFound(response=SimpleNamespace(status=404, reason="Not Found"), message="gone")  # type: ignore[arg-type]
+    not_found = discord.NotFound(response=MagicMock(status=404, reason="Not Found"), message="gone")
     timeout_confirm_msg.message.edit = AsyncMock(side_effect=not_found)
     await timeout_confirm_msg.on_timeout()

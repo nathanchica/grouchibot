@@ -110,7 +110,7 @@ async def test_party_availability_view_empty_single_page_and_worst_case_limits()
         PartyAvailabilityView(
             view_ctx=view_ctx,
             result=PartyAvailabilityResult(summary=_make_summary(member_count=0), target_utc=curr_time, is_now=True),
-            page_size=True,  # type: ignore[arg-type]
+            page_size=True,
         )
 
     # Empty state: no footer, no pagination row, stopped immediately

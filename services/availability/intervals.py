@@ -20,6 +20,7 @@ from services.availability.types import (
     require_positive_int,
     validate_override_window_bounds,
 )
+from utils.validation import is_strict_int
 
 
 class OverrideSpanExceedsDayError(ValueError):
@@ -33,6 +34,16 @@ class OverrideSpanExceedsDayError(ValueError):
         )
 
 
+def extract_bounded_int_bounds(*, atomic: portion.Interval) -> tuple[int, int]:
+    """Extracts finite integer `(lower, upper)` endpoints from a non-empty atomic `portion.Interval`."""
+    lower = atomic.lower
+    upper = atomic.upper
+    # Guard against portion's +/-inf sentinel bounds on empty or unbounded intervals.
+    if not is_strict_int(lower) or not is_strict_int(upper):
+        raise ValueError(f"Expected bounded integer interval, got [{lower!r}, {upper!r})")
+    return lower, upper
+
+
 def _extract_windows_from_day_intervals(
     *,
     day_intervals: Sequence[portion.Interval],
@@ -43,11 +54,12 @@ def _extract_windows_from_day_intervals(
         if interval.empty:
             continue
         for atomic in interval:
+            start, end = extract_bounded_int_bounds(atomic=atomic)
             windows.append(
                 LocalAvailabilityWindow(
                     day_of_week=day,
-                    start_minute=int(atomic.lower),
-                    end_minute=int(atomic.upper),
+                    start_minute=start,
+                    end_minute=end,
                 )
             )
     return tuple(windows)
@@ -121,8 +133,7 @@ def _extract_override_windows(*, interval: portion.Interval) -> tuple[OverrideAv
         return ()
     windows: list[OverrideAvailabilityWindow] = []
     for atomic in interval:
-        start = int(atomic.lower)
-        end = int(atomic.upper)
+        start, end = extract_bounded_int_bounds(atomic=atomic)
         if end - start > MINUTES_PER_DAY:
             raise OverrideSpanExceedsDayError(start_minute=start, end_minute=end)
         windows.append(OverrideAvailabilityWindow(start_minute=start, end_minute=end))

@@ -6,7 +6,7 @@ import discord
 from data.daily_levelup.constants import DAILY_LEVELUP_MAX_ALLOWED_ROLES, DAILY_LEVELUP_MESSAGE_MAX_LENGTH
 from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.server_config.models import ServerConfig
-from services.server_config.errors import ServerConfigError, ServerConfigErrorCode, ServerConfigErrorContext
+from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
 
 SERVER_CONFIG_EDIT_TIMEOUT_SECONDS: Final[int] = 300
 SERVER_CONFIG_RESET_TIMEOUT_SECONDS: Final[int] = 60
@@ -84,30 +84,17 @@ def _format_role_mentions(*, role_ids: Sequence[int | str]) -> str:
     return ", ".join(f"<@&{role_id}>" for role_id in role_ids)
 
 
-def format_party_divider_role_display(*, role_id: int | str | None, guild: discord.Guild | None) -> str:
+def format_party_divider_role_display(*, role_id: int | None, guild: discord.Guild | None) -> str:
     """Formats the configured party divider role ID for display in config embeds and views."""
     if role_id is None:
         return "Not set *(new party roles use default position)*"
-    if isinstance(role_id, int):
-        numeric_id: int | None = role_id
-    elif isinstance(role_id, str) and role_id.isdigit():
-        numeric_id = int(role_id)
-    else:
-        numeric_id = None
-    if guild is not None and numeric_id is not None and guild.get_role(numeric_id) is None:
+    if guild is not None and guild.get_role(role_id) is None:
         return f"Deleted role (`{role_id}`)"
     return f"<@&{role_id}>"
 
 
 def format_server_config_error_message(*, error: ServerConfigError) -> str:
     """Formats a user-facing error message for expected server configuration rejections."""
-    if (
-        not isinstance(error, ServerConfigError)
-        or not isinstance(error.code, ServerConfigErrorCode)
-        or not isinstance(error.context, ServerConfigErrorContext)
-    ):
-        raise TypeError(f"Unsupported config error: {type(error).__name__} ({getattr(error, 'code', None)!r})")
-
     ctx = error.context
     match error.code:
         case ServerConfigErrorCode.SELF_LOCKOUT:

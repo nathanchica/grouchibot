@@ -63,12 +63,6 @@ _PARTY_USER_MENTION_ERROR_CODES: Final[dict[UserMentionErrorReason, PartyErrorCo
     "invalid_trailing": PartyErrorCode.PARSE_INVALID_TARGET_USAGE,
 }
 
-_ALIAS_REQUIRED_PREFIX_ACTIONS: Final[frozenset[str]] = frozenset({"view", "join", "leave"})
-_ALIAS_FIRST_ACTIONS: Final[frozenset[str]] = frozenset(
-    {"self", "availability", "avail", "add", "remove", "kick", "edit", "promote", "demote", "delete"}
-)
-_NO_EXTRA_ALIAS_SUBACTIONS: Final[frozenset[str]] = frozenset({"view", "join", "leave", "self", "edit", "delete"})
-
 
 @dataclass(frozen=True, slots=True)
 class ParsedPartySyntax:
@@ -241,36 +235,39 @@ def parse_party_command_syntax(*, args: str | None) -> ParsedPartySyntax:
     first_token, rest0 = _split_head(text=args)
     cmd0 = first_token.lower()
 
-    if cmd0 in {"help", "create", "list"}:
-        if rest0.strip():
-            raise PartyError.parse(code=PartyErrorCode.PARSE_UNEXPECTED_ARGS, action=cmd0)
-        return ParsedPartySyntax(action=cmd0)
+    # Step 1: Handle prefix-form commands (`party help`, `party view <alias>`, `party move ...`)
+    # and reject alias-first verbs used without a leading alias.
+    match cmd0:
+        case "help" | "create" | "list":
+            if rest0.strip():
+                raise PartyError.parse(code=PartyErrorCode.PARSE_UNEXPECTED_ARGS, action=cmd0)
+            return ParsedPartySyntax(action=cmd0)
+        case "view" | "join" | "leave":
+            if not rest0.strip():
+                raise PartyError.parse(code=PartyErrorCode.PARSE_MISSING_ALIAS, action=cmd0)
+            alias_token, rest1 = _split_head(text=rest0)
+            if rest1.strip():
+                raise PartyError.parse(code=PartyErrorCode.PARSE_UNEXPECTED_ARGS, action=cmd0)
+            alias = validate_party_alias(alias=alias_token)
+            return ParsedPartySyntax(action=cmd0, alias=alias)
+        case "move" | "mv":
+            return _parse_move_syntax(rest=rest0)
+        case "self" | "availability" | "avail" | "add" | "remove" | "kick" | "edit" | "promote" | "demote" | "delete":
+            if cmd0 == "kick":
+                normalized_verb = "remove"
+            elif cmd0 == "avail":
+                normalized_verb = "availability"
+            else:
+                normalized_verb = cmd0
+            raise PartyError.parse(
+                code=PartyErrorCode.PARSE_ALIAS_FIRST_USAGE,
+                action=normalized_verb,
+                token=cmd0,
+            )
+        case _:
+            pass
 
-    if cmd0 in _ALIAS_REQUIRED_PREFIX_ACTIONS:
-        if not rest0.strip():
-            raise PartyError.parse(code=PartyErrorCode.PARSE_MISSING_ALIAS, action=cmd0)
-        alias_token, rest1 = _split_head(text=rest0)
-        if rest1.strip():
-            raise PartyError.parse(code=PartyErrorCode.PARSE_UNEXPECTED_ARGS, action=cmd0)
-        alias = validate_party_alias(alias=alias_token)
-        return ParsedPartySyntax(action=cmd0, alias=alias)
-
-    if cmd0 in {"move", "mv"}:
-        return _parse_move_syntax(rest=rest0)
-
-    if cmd0 in _ALIAS_FIRST_ACTIONS:
-        if cmd0 == "kick":
-            normalized_verb = "remove"
-        elif cmd0 == "avail":
-            normalized_verb = "availability"
-        else:
-            normalized_verb = cmd0
-        raise PartyError.parse(
-            code=PartyErrorCode.PARSE_ALIAS_FIRST_USAGE,
-            action=normalized_verb,
-            token=cmd0,
-        )
-
+    # Step 2: Otherwise treat the first token as a party alias and dispatch its optional subcommand.
     alias = validate_party_alias(alias=first_token)
     if not rest0.strip():
         return ParsedPartySyntax(action="view", alias=alias)
@@ -278,53 +275,50 @@ def parse_party_command_syntax(*, args: str | None) -> ParsedPartySyntax:
     second_token, rest1 = _split_head(text=rest0)
     cmd1 = second_token.lower()
 
-    if cmd1 in {"availability", "avail"}:
-        cleaned_when = rest1.strip()
-        return ParsedPartySyntax(
-            action="availability",
-            alias=alias,
-            raw_when=cleaned_when or None,
-        )
-
-    if cmd1 in _NO_EXTRA_ALIAS_SUBACTIONS:
-        if rest1.strip():
-            raise PartyError.parse(
-                code=PartyErrorCode.PARSE_UNEXPECTED_ARGS,
+    match cmd1:
+        case "availability" | "avail":
+            cleaned_when = rest1.strip()
+            return ParsedPartySyntax(
+                action="availability",
+                alias=alias,
+                raw_when=cleaned_when or None,
+            )
+        case "view" | "join" | "leave" | "self" | "edit" | "delete":
+            if rest1.strip():
+                raise PartyError.parse(
+                    code=PartyErrorCode.PARSE_UNEXPECTED_ARGS,
+                    action=cmd1,
+                    alias=alias,
+                )
+            return ParsedPartySyntax(action=cmd1, alias=alias)
+        case "add":
+            if not rest1.strip():
+                return ParsedPartySyntax(action="add", alias=alias)
+            target_ids = extract_party_target_ids(
+                args=rest1,
+                action="add",
+                alias=alias,
+                max_targets=PARTY_MAX_MEMBERS,
+            )
+            return ParsedPartySyntax(action="add", alias=alias, target_user_ids=tuple(target_ids))
+        case "remove" | "kick":
+            target_id = extract_single_party_target_id(args=rest1, action="remove", alias=alias)
+            return ParsedPartySyntax(action="remove", alias=alias, target_user_ids=(target_id,))
+        case "promote" | "demote":
+            target_ids = extract_party_target_ids(
+                args=rest1,
                 action=cmd1,
                 alias=alias,
+                max_targets=PARTY_MAX_LEADERS,
             )
-        return ParsedPartySyntax(action=cmd1, alias=alias)
-
-    if cmd1 == "add":
-        if not rest1.strip():
-            return ParsedPartySyntax(action="add", alias=alias)
-        target_ids = extract_party_target_ids(
-            args=rest1,
-            action="add",
-            alias=alias,
-            max_targets=PARTY_MAX_MEMBERS,
-        )
-        return ParsedPartySyntax(action="add", alias=alias, target_user_ids=tuple(target_ids))
-
-    if cmd1 in {"remove", "kick"}:
-        target_id = extract_single_party_target_id(args=rest1, action="remove", alias=alias)
-        return ParsedPartySyntax(action="remove", alias=alias, target_user_ids=(target_id,))
-
-    if cmd1 in {"promote", "demote"}:
-        target_ids = extract_party_target_ids(
-            args=rest1,
-            action=cmd1,
-            alias=alias,
-            max_targets=PARTY_MAX_LEADERS,
-        )
-        return ParsedPartySyntax(action=cmd1, alias=alias, target_user_ids=tuple(target_ids))
-
-    raise PartyError.parse(
-        code=PartyErrorCode.PARSE_UNKNOWN_ACTION,
-        action=cmd1,
-        alias=alias,
-        token=second_token,
-    )
+            return ParsedPartySyntax(action=cmd1, alias=alias, target_user_ids=tuple(target_ids))
+        case _:
+            raise PartyError.parse(
+                code=PartyErrorCode.PARSE_UNKNOWN_ACTION,
+                action=cmd1,
+                alias=alias,
+                token=second_token,
+            )
 
 
 def _find_local_user_object(*, context: commands.Context, user_id: int) -> object | None:

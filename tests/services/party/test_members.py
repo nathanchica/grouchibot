@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -6,7 +7,13 @@ import discord
 import pytest
 from pydantic import ValidationError
 
-from data.party.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS, PartyMembershipType
+from data.party.constants import (
+    PARTY_MAX_LEADERS,
+    PARTY_MAX_MEMBERS,
+    PartyAccess,
+    PartyCategory,
+    PartyMembershipType,
+)
 from services.party import common as party_common
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.members import (
@@ -25,7 +32,15 @@ from services.party.members import (
 from services.party.mutations import create_server_party, edit_server_party, prepare_party_delete, prepare_party_edit
 from services.party.queries import load_party_members_page
 from services.party.scheduler import PartyExpirationScheduler, set_party_expiration_scheduler
-from services.party.types import AddPartyMembersInput, CreatePartyInput, EditPartyInput, JoinPartyInput, PartyRef
+from services.party.types import (
+    AddPartyMembersInput,
+    CreatePartyInput,
+    EditPartyInput,
+    JoinPartyInput,
+    PartyByAlias,
+    PartyById,
+    PartyRef,
+)
 from services.party.validation import map_party_validation_error
 from tests.factories import make_party, make_party_member
 from tests.services.party.helpers import (
@@ -39,6 +54,7 @@ from tests.services.party.helpers import (
     USER_2_ID,
     USER_3_ID,
     USER_4_ID,
+    assert_party_error_context,
     make_member,
     make_party_ctx,
     make_role_obj,
@@ -61,23 +77,21 @@ async def test_join_self_and_private_admin_access_workflows(monkeypatch: pytest.
         data=CreatePartyInput(
             name="Public Train",
             alias="train",
-            category="training",
-            access="public",
+            category=PartyCategory.TRAINING,
+            access=PartyAccess.PUBLIC,
         ),
     )
     assert pub.party.id is not None
 
-    prep = await prepare_party_join(
-        ctx=make_party_ctx(curr_time=curr_time), actor=member, party=PartyRef.by_alias("train")
-    )
+    prep = await prepare_party_join(ctx=make_party_ctx(curr_time=curr_time), actor=member, party=PartyByAlias("train"))
     assert prep.party.alias == "train"
 
     perm_join = await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=member,
-        party=PartyRef.by_id(pub.party.id),
+        party=PartyById(pub.party.id),
         data=JoinPartyInput(
-            membership_type="permanent",
+            membership_type=PartyMembershipType.PERMANENT,
             raw_duration="not a duration",
             bio="  NL 260  ",
         ),
@@ -87,16 +101,14 @@ async def test_join_self_and_private_admin_access_workflows(monkeypatch: pytest.
     assert perm_join.member.bio == "NL 260"
 
     with pytest.raises(PartyError) as prep_dup:
-        await prepare_party_join(
-            ctx=make_party_ctx(curr_time=curr_time), actor=member, party=PartyRef.by_alias("train")
-        )
+        await prepare_party_join(ctx=make_party_ctx(curr_time=curr_time), actor=member, party=PartyByAlias("train"))
     assert prep_dup.value.code is PartyErrorCode.ALREADY_MEMBER
     with pytest.raises(PartyError) as join_dup:
-        await join_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=member, party=PartyRef.by_alias("train"))
+        await join_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=member, party=PartyByAlias("train"))
     assert join_dup.value.code is PartyErrorCode.ALREADY_MEMBER
 
     with pytest.raises(ValidationError) as bad_dur:
-        JoinPartyInput(membership_type="temporary", raw_duration="30s")
+        JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="30s")
     mapped_dur = map_party_validation_error(error=bad_dur.value)
     assert mapped_dur is not None
     assert mapped_dur[0].code is DurationErrorCode.TOO_SHORT
@@ -104,20 +116,20 @@ async def test_join_self_and_private_admin_access_workflows(monkeypatch: pytest.
     temp_join = await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=non_admin,
-        party=PartyRef.by_alias("train"),
-        data=JoinPartyInput(membership_type="temporary", raw_duration="   ", bio="Leech"),
+        party=PartyByAlias("train"),
+        data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="   ", bio="Leech"),
     )
     assert temp_join.member.membership_type == PartyMembershipType.TEMPORARY
     assert temp_join.member.expires_at == curr_time + timedelta(minutes=30)
 
     # Self info & upgrade-only self update.
     leader_self = await get_party_self_info(
-        ctx=make_party_ctx(curr_time=curr_time), actor=LEADER_ID, party=PartyRef.by_alias("train")
+        ctx=make_party_ctx(curr_time=curr_time), actor=LEADER_ID, party=PartyByAlias("train")
     )
     assert leader_self.is_leader is True
 
     self_info = await get_party_self_info(
-        ctx=make_party_ctx(curr_time=curr_time), actor=USER_3_ID, party=PartyRef.by_alias("train")
+        ctx=make_party_ctx(curr_time=curr_time), actor=USER_3_ID, party=PartyByAlias("train")
     )
     assert self_info.is_leader is False
     assert self_info.member.bio == "Leech"
@@ -154,37 +166,31 @@ async def test_join_self_and_private_admin_access_workflows(monkeypatch: pytest.
         data=CreatePartyInput(
             name="Secret Boss",
             alias="secret",
-            category="boss",
-            access="private",
+            category=PartyCategory.BOSS,
+            access=PartyAccess.PRIVATE,
         ),
     )
     assert priv.party.leader_ids == [LEADER_ID]
     with pytest.raises(PartyError) as prep_priv:
-        await prepare_party_join(
-            ctx=make_party_ctx(curr_time=curr_time), actor=non_admin, party=PartyRef.by_alias("secret")
-        )
+        await prepare_party_join(ctx=make_party_ctx(curr_time=curr_time), actor=non_admin, party=PartyByAlias("secret"))
     assert prep_priv.value.code is PartyErrorCode.PRIVATE_JOIN
     with pytest.raises(PartyError) as join_priv:
-        await join_server_party(
-            ctx=make_party_ctx(curr_time=curr_time), actor=non_admin, party=PartyRef.by_alias("secret")
-        )
+        await join_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=non_admin, party=PartyByAlias("secret"))
     assert join_priv.value.code is PartyErrorCode.PRIVATE_JOIN
 
     # Non-member leader can self-join their own private party (even as temporary).
-    await leave_server_party(
-        ctx=make_party_ctx(curr_time=curr_time), actor=LEADER_ID, party=PartyRef.by_alias("secret")
-    )
+    await leave_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=LEADER_ID, party=PartyByAlias("secret"))
     leader_prep = await prepare_party_join(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=make_member(user_id=LEADER_ID),
-        party=PartyRef.by_alias("secret"),
+        party=PartyByAlias("secret"),
     )
     assert leader_prep.party.alias == "secret"
     leader_rejoin = await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=make_member(user_id=LEADER_ID),
-        party=PartyRef.by_alias("secret"),
-        data=JoinPartyInput(membership_type="temporary", raw_duration="2h"),
+        party=PartyByAlias("secret"),
+        data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="2h"),
     )
     assert leader_rejoin.member.user_id == LEADER_ID
     assert leader_rejoin.member.membership_type == PartyMembershipType.TEMPORARY
@@ -192,8 +198,8 @@ async def test_join_self_and_private_admin_access_workflows(monkeypatch: pytest.
     admin_join = await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=admin,
-        party=PartyRef.by_alias("secret"),
-        data=JoinPartyInput(membership_type="temporary", raw_duration="1h"),
+        party=PartyByAlias("secret"),
+        data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="1h"),
     )
     assert admin_join.member.user_id == ADMIN_ID
     assert admin_join.member.expires_at == curr_time + timedelta(hours=1)
@@ -219,10 +225,10 @@ async def test_join_self_and_private_admin_access_workflows(monkeypatch: pytest.
         updated_at=pub_stored.updated_at,
     )
     with pytest.raises(PartyError) as prep_cap:
-        await prepare_party_join(ctx=make_party_ctx(curr_time=curr_time), actor=admin, party=PartyRef.by_alias("train"))
+        await prepare_party_join(ctx=make_party_ctx(curr_time=curr_time), actor=admin, party=PartyByAlias("train"))
     assert prep_cap.value.code is PartyErrorCode.CAPACITY_REACHED
     with pytest.raises(PartyError) as join_cap:
-        await join_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=admin, party=PartyRef.by_alias("train"))
+        await join_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=admin, party=PartyByAlias("train"))
     assert join_cap.value.code is PartyErrorCode.CAPACITY_REACHED
 
 
@@ -237,64 +243,60 @@ async def test_leaderless_persistence_and_admin_only_recovery(monkeypatch: pytes
     pub = await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         creator=LEADER_ID,
-        data=CreatePartyInput(name="Public Movie", alias="movie", category="movie"),
+        data=CreatePartyInput(name="Public Movie", alias="movie", category=PartyCategory.MOVIE),
     )
     assert pub.party.id is not None
     await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=1)),
         actor=temp_user,
-        party=PartyRef.by_alias("movie"),
-        data=JoinPartyInput(membership_type="temporary", raw_duration="2h"),
+        party=PartyByAlias("movie"),
+        data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="2h"),
     )
     await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=2)),
         actor=perm_user,
-        party=PartyRef.by_alias("movie"),
-        data=JoinPartyInput(membership_type="permanent"),
+        party=PartyByAlias("movie"),
+        data=JoinPartyInput(membership_type=PartyMembershipType.PERMANENT),
     )
 
     # Leader leaves while members remain -> leader keeps leadership and management permissions!
     left_leader = await leave_server_party(
-        ctx=make_party_ctx(curr_time=curr_time), actor=LEADER_ID, party=PartyRef.by_alias("movie")
+        ctx=make_party_ctx(curr_time=curr_time), actor=LEADER_ID, party=PartyByAlias("movie")
     )
     assert left_leader.is_leaderless is False
     assert left_leader.became_empty is False
     assert left_leader.party.leader_ids == [LEADER_ID]
 
     edit_as_non_member_leader = await prepare_party_edit(
-        ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=PartyRef.by_alias("movie")
+        ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=PartyByAlias("movie")
     )
     assert edit_as_non_member_leader.party.alias == "movie"
 
     # Regular members cannot manage the party; only leaders or server admins can.
     with pytest.raises(PartyError) as perm_edit:
-        await prepare_party_edit(
-            ctx=make_party_ctx(curr_time=curr_time), actor=perm_user, party=PartyRef.by_alias("movie")
-        )
+        await prepare_party_edit(ctx=make_party_ctx(curr_time=curr_time), actor=perm_user, party=PartyByAlias("movie"))
     assert perm_edit.value.code is PartyErrorCode.PERMISSION_DENIED
-    assert perm_edit.value.context.is_leaderless is False
+    assert assert_party_error_context(perm_edit.value).is_leaderless is False
 
     # Demoting the non-member leader makes the party leaderless.
     demoted_movie = await demote_leaders_from_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=leader,
-        party=PartyRef.by_alias("movie"),
+        party=PartyByAlias("movie"),
         targets=[leader],
     )
     assert demoted_movie.became_leaderless is True
     assert demoted_movie.party.leader_ids == []
 
     with pytest.raises(PartyError) as leaderless_edit:
-        await prepare_party_edit(
-            ctx=make_party_ctx(curr_time=curr_time), actor=perm_user, party=PartyRef.by_alias("movie")
-        )
+        await prepare_party_edit(ctx=make_party_ctx(curr_time=curr_time), actor=perm_user, party=PartyByAlias("movie"))
     assert leaderless_edit.value.code is PartyErrorCode.PERMISSION_DENIED
-    assert leaderless_edit.value.context.is_leaderless is True
+    assert assert_party_error_context(leaderless_edit.value).is_leaderless is True
 
     # Remaining members leave -> empty party stays alive with leader_ids=[].
-    await leave_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=USER_3_ID, party=PartyRef.by_alias("movie"))
+    await leave_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=USER_3_ID, party=PartyByAlias("movie"))
     left_last = await leave_server_party(
-        ctx=make_party_ctx(curr_time=curr_time), actor=USER_2_ID, party=PartyRef.by_alias("movie")
+        ctx=make_party_ctx(curr_time=curr_time), actor=USER_2_ID, party=PartyByAlias("movie")
     )
     assert left_last.became_empty is True
     assert left_last.is_leaderless is True
@@ -305,8 +307,8 @@ async def test_leaderless_persistence_and_admin_only_recovery(monkeypatch: pytes
     rejoined = await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=1)),
         actor=perm_user,
-        party=PartyRef.by_id(pub.party.id),
-        data=JoinPartyInput(membership_type="permanent"),
+        party=PartyById(pub.party.id),
+        data=JoinPartyInput(membership_type=PartyMembershipType.PERMANENT),
     )
     assert rejoined.party.leader_ids == []
 
@@ -314,7 +316,7 @@ async def test_leaderless_persistence_and_admin_only_recovery(monkeypatch: pytes
     promoted = await promote_members_to_leaders(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=2)),
         actor=mod_admin,
-        party=PartyRef.by_id(pub.party.id),
+        party=PartyById(pub.party.id),
         targets=[perm_user],
     )
     assert promoted.promoted_user_ids == (USER_3_ID,)
@@ -328,13 +330,13 @@ async def test_leaderless_persistence_and_admin_only_recovery(monkeypatch: pytes
         data=CreatePartyInput(
             name="Private",
             alias="priv",
-            category="other",
-            access="private",
+            category=PartyCategory.OTHER,
+            access=PartyAccess.PRIVATE,
         ),
     )
     assert priv.party.id is not None
     priv_left = await leave_server_party(
-        ctx=make_party_ctx(curr_time=curr_time), actor=LEADER_ID, party=PartyRef.by_alias("priv")
+        ctx=make_party_ctx(curr_time=curr_time), actor=LEADER_ID, party=PartyByAlias("priv")
     )
     assert priv_left.became_empty is True
     assert priv_left.is_leaderless is False
@@ -345,41 +347,37 @@ async def test_leaderless_persistence_and_admin_only_recovery(monkeypatch: pytes
     priv_demote = await demote_leaders_from_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=leader,
-        party=PartyRef.by_alias("priv"),
+        party=PartyByAlias("priv"),
         targets=[leader],
     )
     assert priv_demote.became_leaderless is True
     assert priv_demote.party.leader_ids == []
 
     with pytest.raises(PartyError) as not_member_exc:
-        await leave_server_party(
-            ctx=make_party_ctx(curr_time=curr_time), actor=LEADER_ID, party=PartyRef.by_alias("priv")
-        )
+        await leave_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=LEADER_ID, party=PartyByAlias("priv"))
     assert not_member_exc.value.code is PartyErrorCode.NOT_MEMBER
     with pytest.raises(PartyError) as priv_join_exc:
-        await join_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=PartyRef.by_alias("priv"))
+        await join_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=PartyByAlias("priv"))
     assert priv_join_exc.value.code is PartyErrorCode.PRIVATE_JOIN
     with pytest.raises(PartyError) as add_perm:
         await add_members_to_party(
             ctx=make_party_ctx(curr_time=curr_time),
             actor=leader,
-            party=PartyRef.by_alias("priv"),
+            party=PartyByAlias("priv"),
             targets=[leader],
         )
     assert add_perm.value.code is PartyErrorCode.PERMISSION_DENIED
-    assert add_perm.value.context.is_leaderless is True
+    assert assert_party_error_context(add_perm.value).is_leaderless is True
     with pytest.raises(PartyError) as del_perm:
-        await prepare_party_delete(
-            ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=PartyRef.by_alias("priv")
-        )
+        await prepare_party_delete(ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=PartyByAlias("priv"))
     assert del_perm.value.code is PartyErrorCode.PERMISSION_DENIED
-    assert del_perm.value.context.is_leaderless is True
+    assert assert_party_error_context(del_perm.value).is_leaderless is True
 
     # Server admin can recover empty private party via add without auto-promoting anyone.
     recovered = await add_members_to_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=1)),
         actor=mod_admin,
-        party=PartyRef.by_id(priv.party.id),
+        party=PartyById(priv.party.id),
         targets=[leader, temp_user],
     )
     assert recovered.added_user_ids == (LEADER_ID, USER_2_ID)
@@ -399,7 +397,7 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
     created = await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         creator=LEADER_ID,
-        data=CreatePartyInput(name="Quest Party", alias="quest", category="quest"),
+        data=CreatePartyInput(name="Quest Party", alias="quest", category=PartyCategory.QUEST),
     )
     assert created.party.id is not None
 
@@ -407,7 +405,7 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
         await add_members_to_party(
             ctx=make_party_ctx(curr_time=curr_time),
             actor=leader1,
-            party=PartyRef.by_alias("quest"),
+            party=PartyByAlias("quest"),
             targets=[bot_user],
         )
     assert bot_exc.value.code is PartyErrorCode.BOT_TARGET
@@ -420,28 +418,28 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
         await add_members_to_party(
             ctx=make_party_ctx(curr_time=curr_time),
             actor=leader1,
-            party=PartyRef.by_alias("quest"),
-            targets=[u2, non_member_user],  # type: ignore[list-item]
+            party=PartyByAlias("quest"),
+            targets=[u2, non_member_user],
         )
     assert non_member_exc.value.code is PartyErrorCode.MEMBER_NOT_FOUND
-    assert non_member_exc.value.context.user_id == str(USER_4_ID)
+    assert assert_party_error_context(non_member_exc.value).user_id == str(USER_4_ID)
 
     other_guild_member = make_member(user_id=USER_4_ID, guild_id=OTHER_GUILD_ID)
     with pytest.raises(PartyError) as other_guild_exc:
         await add_members_to_party(
             ctx=make_party_ctx(curr_time=curr_time),
             actor=leader1,
-            party=PartyRef.by_alias("quest"),
+            party=PartyByAlias("quest"),
             targets=[other_guild_member],
         )
     assert other_guild_exc.value.code is PartyErrorCode.MEMBER_NOT_FOUND
-    assert other_guild_exc.value.context.user_id == str(USER_4_ID)
+    assert assert_party_error_context(other_guild_exc.value).user_id == str(USER_4_ID)
 
     with pytest.raises(PartyError) as add_perm_exc:
         await add_members_to_party(
             ctx=make_party_ctx(curr_time=curr_time),
             actor=u2,
-            party=PartyRef.by_alias("quest"),
+            party=PartyByAlias("quest"),
             targets=[u3],
         )
     assert add_perm_exc.value.code is PartyErrorCode.PERMISSION_DENIED
@@ -450,7 +448,7 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
     added = await add_members_to_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=1)),
         actor=leader1,
-        party=PartyRef.by_alias("quest"),
+        party=PartyByAlias("quest"),
         targets=[leader1, u2, u2, u3],
     )
     assert added.added_user_ids == (USER_2_ID, USER_3_ID)
@@ -460,14 +458,14 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
     await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=2)),
         actor=u4,
-        party=PartyRef.by_alias("quest"),
-        data=JoinPartyInput(membership_type="temporary", raw_duration="1h"),
+        party=PartyByAlias("quest"),
+        data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="1h"),
     )
     stranger = make_member(user_id=777000000000000001)
     promoted_temp_and_nonmember = await promote_members_to_leaders(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=3)),
         actor=leader1,
-        party=PartyRef.by_alias("quest"),
+        party=PartyByAlias("quest"),
         targets=[u4, stranger],
     )
     assert promoted_temp_and_nonmember.promoted_user_ids == (USER_4_ID, stranger.id)
@@ -478,7 +476,7 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
     dem_nonmember = await demote_leaders_from_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=3)),
         actor=leader1,
-        party=PartyRef.by_alias("quest"),
+        party=PartyByAlias("quest"),
         targets=[u4, stranger, u2],
     )
     assert dem_nonmember.demoted_user_ids == (USER_4_ID, stranger.id)
@@ -489,7 +487,7 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
         await promote_members_to_leaders(
             ctx=make_party_ctx(curr_time=curr_time),
             actor=leader1,
-            party=PartyRef.by_alias("quest"),
+            party=PartyByAlias("quest"),
             targets=[bot_user],
         )
     assert prom_bot_exc.value.code is PartyErrorCode.BOT_TARGET
@@ -498,7 +496,7 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
     promoted = await promote_members_to_leaders(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=4)),
         actor=leader1,
-        party=PartyRef.by_alias("quest"),
+        party=PartyByAlias("quest"),
         targets=[leader1, u2, u3, u2],
     )
     assert promoted.promoted_user_ids == (USER_2_ID, USER_3_ID)
@@ -509,7 +507,7 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
     demoted = await demote_leaders_from_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=5)),
         actor=u2,
-        party=PartyRef.by_alias("quest"),
+        party=PartyByAlias("quest"),
         targets=[leader1, u4],
     )
     assert demoted.demoted_user_ids == (LEADER_ID,)
@@ -522,7 +520,7 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
         await remove_member_from_party(
             ctx=make_party_ctx(curr_time=curr_time),
             actor=leader1,
-            party=PartyRef.by_alias("quest"),
+            party=PartyByAlias("quest"),
             target=u3,
         )
     assert kick_perm.value.code is PartyErrorCode.PERMISSION_DENIED
@@ -530,7 +528,7 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
         await demote_leaders_from_party(
             ctx=make_party_ctx(curr_time=curr_time),
             actor=leader1,
-            party=PartyRef.by_alias("quest"),
+            party=PartyByAlias("quest"),
             targets=[u2],
         )
     assert demote_perm.value.code is PartyErrorCode.PERMISSION_DENIED
@@ -539,7 +537,7 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
     kicked_leader = await remove_member_from_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=6)),
         actor=u3,
-        party=PartyRef.by_alias("quest"),
+        party=PartyByAlias("quest"),
         target=u2,
     )
     assert kicked_leader.is_leaderless is False
@@ -550,7 +548,7 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
     self_demoted = await demote_leaders_from_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=7)),
         actor=u2,
-        party=PartyRef.by_alias("quest"),
+        party=PartyByAlias("quest"),
         targets=[u2, u3],
     )
     assert self_demoted.demoted_user_ids == (USER_2_ID, USER_3_ID)
@@ -562,13 +560,13 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
     await promote_members_to_leaders(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=7)),
         actor=admin,
-        party=PartyRef.by_alias("quest"),
+        party=PartyByAlias("quest"),
         targets=[departed_member],
     )
     dem_departed = await demote_leaders_from_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=8)),
         actor=admin,
-        party=PartyRef.by_alias("quest"),
+        party=PartyByAlias("quest"),
         targets=[DEPARTED_ID],
     )
     assert dem_departed.demoted_user_ids == (DEPARTED_ID,)
@@ -578,20 +576,20 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
     await add_members_to_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=8)),
         actor=admin,
-        party=PartyRef.by_alias("quest"),
+        party=PartyByAlias("quest"),
         targets=[admin],
     )
     admin_prom = await promote_members_to_leaders(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=9)),
         actor=admin,
-        party=PartyRef.by_alias("quest"),
+        party=PartyByAlias("quest"),
         targets=[admin],
     )
     assert admin_prom.party.leader_ids == [ADMIN_ID]
     admin_dem = await demote_leaders_from_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=10)),
         actor=admin,
-        party=PartyRef.by_alias("quest"),
+        party=PartyByAlias("quest"),
         targets=[admin],
     )
     assert admin_dem.party.leader_ids == []
@@ -600,13 +598,13 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
     await add_members_to_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=11)),
         actor=admin,
-        party=PartyRef.by_alias("quest"),
+        party=PartyByAlias("quest"),
         targets=[departed_member],
     )
     removed_departed = await remove_member_from_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=12)),
         actor=admin,
-        party=PartyRef.by_alias("quest"),
+        party=PartyByAlias("quest"),
         target=DEPARTED_ID,
     )
     assert removed_departed.removed_user_id == DEPARTED_ID
@@ -617,18 +615,18 @@ async def test_add_promote_demote_remove_workflows(monkeypatch: pytest.MonkeyPat
     await promote_members_to_leaders(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=14)),
         actor=admin,
-        party=PartyRef.by_alias("quest"),
+        party=PartyByAlias("quest"),
         targets=extra[:PARTY_MAX_LEADERS],
     )
     with pytest.raises(PartyError) as leader_cap_exc:
         await promote_members_to_leaders(
             ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=15)),
             actor=admin,
-            party=PartyRef.by_alias("quest"),
+            party=PartyByAlias("quest"),
             targets=[extra[PARTY_MAX_LEADERS]],
         )
     assert leader_cap_exc.value.code is PartyErrorCode.LEADER_CAPACITY_REACHED
-    assert leader_cap_exc.value.context.limit == PARTY_MAX_LEADERS
+    assert assert_party_error_context(leader_cap_exc.value).limit == PARTY_MAX_LEADERS
 
 
 async def test_per_party_lock_serializes_concurrent_mutations(monkeypatch: pytest.MonkeyPatch):
@@ -637,7 +635,7 @@ async def test_per_party_lock_serializes_concurrent_mutations(monkeypatch: pytes
     created = await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         creator=LEADER_ID,
-        data=CreatePartyInput(name="Lock Test", alias="lock", category="boss"),
+        data=CreatePartyInput(name="Lock Test", alias="lock", category=PartyCategory.BOSS),
     )
     party_id = created.party.id
     assert party_id is not None
@@ -647,32 +645,25 @@ async def test_per_party_lock_serializes_concurrent_mutations(monkeypatch: pytes
     max_concurrent = 0
     original_acquire = locks.acquire
 
-    class _TrackingLock:
-        def acquire(self, key: tuple[int, str]):
-            cm = original_acquire(key)
+    @asynccontextmanager
+    async def tracking_acquire(key: tuple[int, str]):
+        nonlocal active_holders, max_concurrent
+        async with original_acquire(key):
+            active_holders += 1
+            max_concurrent = max(max_concurrent, active_holders)
+            try:
+                yield
+            finally:
+                active_holders -= 1
 
-            class _Wrapper:
-                async def __aenter__(self_inner):
-                    nonlocal active_holders, max_concurrent
-                    await cm.__aenter__()
-                    active_holders += 1
-                    max_concurrent = max(max_concurrent, active_holders)
-
-                async def __aexit__(self_inner, exc_type, exc, tb):
-                    nonlocal active_holders
-                    active_holders -= 1
-                    return await cm.__aexit__(exc_type, exc, tb)
-
-            return _Wrapper()
-
-    tracking_lock = _TrackingLock()
+    locks.acquire = tracking_acquire
     joiners = [make_member(user_id=710000000000000000 + i) for i in range(10)]
     await asyncio.gather(
         *(
             join_server_party(
-                ctx=make_party_ctx(locks=tracking_lock, curr_time=curr_time + timedelta(seconds=idx + 1)),  # type: ignore[arg-type]
+                ctx=make_party_ctx(locks=locks, curr_time=curr_time + timedelta(seconds=idx + 1)),
                 actor=member,
-                party=PartyRef.by_id(party_id),
+                party=PartyById(party_id),
             )
             for idx, member in enumerate(joiners)
         )
@@ -680,7 +671,7 @@ async def test_per_party_lock_serializes_concurrent_mutations(monkeypatch: pytes
     assert max_concurrent == 1
     assert len(locks) == 0
 
-    page = await load_party_members_page(ctx=make_party_ctx(), party=PartyRef.by_id(party_id), page_size=25)
+    page = await load_party_members_page(ctx=make_party_ctx(), party=PartyById(party_id), page_size=25)
     assert page.page.total_count == 11
     member_ids = {m.user_id for m in page.page.members}
     assert member_ids == {LEADER_ID, *(m.id for m in joiners)}
@@ -695,7 +686,7 @@ async def test_sweep_and_mutations_serialize_under_default_party_locks(monkeypat
     created = await create_server_party(
         ctx=make_party_ctx(curr_time=t0),
         creator=LEADER_ID,
-        data=CreatePartyInput(name="Sweep Lock Party", alias="swplck", category="boss"),
+        data=CreatePartyInput(name="Sweep Lock Party", alias="swplck", category=PartyCategory.BOSS),
     )
     party_id = created.party.id
     assert party_id is not None
@@ -703,8 +694,8 @@ async def test_sweep_and_mutations_serialize_under_default_party_locks(monkeypat
     await join_server_party(
         ctx=make_party_ctx(curr_time=t0 + timedelta(seconds=1)),
         actor=temp_member,
-        party=PartyRef.by_id(party_id),
-        data=JoinPartyInput(membership_type="temporary", raw_duration="5m"),
+        party=PartyById(party_id),
+        data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="5m"),
     )
 
     entered_auth = asyncio.Event()
@@ -754,8 +745,8 @@ async def test_sweep_and_mutations_serialize_under_default_party_locks(monkeypat
     await join_server_party(
         ctx=make_party_ctx(curr_time=t0 + timedelta(minutes=7)),
         actor=temp_member_2,
-        party=PartyRef.by_id(party_id),
-        data=JoinPartyInput(membership_type="temporary", raw_duration="5m"),
+        party=PartyById(party_id),
+        data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="5m"),
     )
 
     acquired_keys: list[tuple[int, str]] = []
@@ -783,7 +774,7 @@ async def test_sweep_and_mutations_serialize_under_default_party_locks(monkeypat
         await leave_server_party(
             ctx=make_party_ctx(curr_time=t0 + timedelta(minutes=13)),
             actor=USER_4_ID,
-            party=PartyRef.by_id(party_id),
+            party=PartyById(party_id),
         )
     assert leave_exc.value.code is PartyErrorCode.NOT_MEMBER
 
@@ -796,7 +787,7 @@ async def test_locked_action_uses_consistent_now_between_auth_check_and_cas(monk
     created = await create_server_party(
         ctx=make_party_ctx(curr_time=t0),
         creator=LEADER_ID,
-        data=CreatePartyInput(name="Clock Consistency", alias="clk", category="boss"),
+        data=CreatePartyInput(name="Clock Consistency", alias="clk", category=PartyCategory.BOSS),
     )
     party_id = created.party.id
     assert party_id is not None
@@ -804,8 +795,8 @@ async def test_locked_action_uses_consistent_now_between_auth_check_and_cas(monk
     await join_server_party(
         ctx=make_party_ctx(curr_time=t0 + timedelta(seconds=1)),
         actor=temp_member,
-        party=PartyRef.by_id(party_id),
-        data=JoinPartyInput(membership_type="temporary", raw_duration="5m"),
+        party=PartyById(party_id),
+        data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="5m"),
     )
 
     timestamps = iter(
@@ -840,27 +831,27 @@ async def test_temporary_leader_expiration_preserves_leadership_without_membersh
     created = await create_server_party(
         ctx=make_party_ctx(curr_time=t0),
         creator=leader,
-        data=CreatePartyInput(name="Temp Leader Party", alias="tmpldr", category="boss"),
+        data=CreatePartyInput(name="Temp Leader Party", alias="tmpldr", category=PartyCategory.BOSS),
     )
     assert created.party.id is not None
 
     await join_server_party(
         ctx=make_party_ctx(curr_time=t0 + timedelta(seconds=1)),
         actor=temp_leader,
-        party=PartyRef.by_id(created.party.id),
-        data=JoinPartyInput(membership_type="temporary", raw_duration="5m"),
+        party=PartyById(created.party.id),
+        data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="5m"),
     )
     await promote_members_to_leaders(
         ctx=make_party_ctx(curr_time=t0 + timedelta(seconds=2)),
         actor=leader,
-        party=PartyRef.by_id(created.party.id),
+        party=PartyById(created.party.id),
         targets=[temp_leader],
     )
 
     self_before_expiry = await get_party_self_info(
         ctx=make_party_ctx(curr_time=t0 + timedelta(seconds=3)),
         actor=temp_leader,
-        party=PartyRef.by_id(created.party.id),
+        party=PartyById(created.party.id),
     )
     assert self_before_expiry.is_leader is True
     assert self_before_expiry.member.membership_type == PartyMembershipType.TEMPORARY
@@ -872,14 +863,14 @@ async def test_temporary_leader_expiration_preserves_leadership_without_membersh
         await get_party_self_info(
             ctx=make_party_ctx(curr_time=t0 + timedelta(minutes=6)),
             actor=temp_leader,
-            party=PartyRef.by_id(created.party.id),
+            party=PartyById(created.party.id),
         )
     assert self_exc.value.code is PartyErrorCode.NOT_MEMBER
 
     edit_ctx = await prepare_party_edit(
         ctx=make_party_ctx(curr_time=t0 + timedelta(minutes=6)),
         actor=temp_leader,
-        party=PartyRef.by_id(created.party.id),
+        party=PartyById(created.party.id),
     )
     assert USER_2_ID in edit_ctx.party.leader_ids
 
@@ -896,41 +887,41 @@ async def test_prepare_party_add_and_temporary_add_members_workflows(monkeypatch
     created = await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         creator=LEADER_ID,
-        data=CreatePartyInput(name="Temp Add Party", alias="tmpadd", category="boss"),
+        data=CreatePartyInput(name="Temp Add Party", alias="tmpadd", category=PartyCategory.BOSS),
     )
     party_id = created.party.id
     assert party_id is not None
 
     # Leader and server admin pass prepare_party_add; regular non-leader member is denied.
     prep_leader = await prepare_party_add(
-        ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=PartyRef.by_alias("tmpadd")
+        ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=PartyByAlias("tmpadd")
     )
     assert prep_leader.party.alias == "tmpadd"
     prep_admin = await prepare_party_add(
-        ctx=make_party_ctx(curr_time=curr_time), actor=admin, party=PartyRef.by_id(party_id)
+        ctx=make_party_ctx(curr_time=curr_time), actor=admin, party=PartyById(party_id)
     )
     assert prep_admin.party.id == party_id
 
     with pytest.raises(PartyError) as perm_exc:
-        await prepare_party_add(ctx=make_party_ctx(curr_time=curr_time), actor=u2, party=PartyRef.by_alias("tmpadd"))
+        await prepare_party_add(ctx=make_party_ctx(curr_time=curr_time), actor=u2, party=PartyByAlias("tmpadd"))
     assert perm_exc.value.code is PartyErrorCode.PERMISSION_DENIED
-    assert perm_exc.value.context.is_leaderless is False
+    assert assert_party_error_context(perm_exc.value).is_leaderless is False
 
     with pytest.raises(PartyError) as missing_exc:
-        await prepare_party_add(ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=PartyRef.by_alias("nope"))
+        await prepare_party_add(ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=PartyByAlias("nope"))
     assert missing_exc.value.code is PartyErrorCode.PARTY_NOT_FOUND
 
     # Leaderless party reports is_leaderless=True on non-admin prepare_party_add.
     await demote_leaders_from_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=admin,
-        party=PartyRef.by_id(party_id),
+        party=PartyById(party_id),
         targets=[leader],
     )
     with pytest.raises(PartyError) as leaderless_exc:
-        await prepare_party_add(ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=PartyRef.by_id(party_id))
+        await prepare_party_add(ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=PartyById(party_id))
     assert leaderless_exc.value.code is PartyErrorCode.PERMISSION_DENIED
-    assert leaderless_exc.value.context.is_leaderless is True
+    assert assert_party_error_context(leaderless_exc.value).is_leaderless is True
 
     # Invalid duration on temporary add raises ValidationError mapping to DurationError; permanent ignores raw_duration.
     with pytest.raises(ValidationError) as short_exc:
@@ -948,7 +939,7 @@ async def test_prepare_party_add_and_temporary_add_members_workflows(monkeypatch
     perm_ignored = await add_members_to_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=admin,
-        party=PartyRef.by_alias("tmpadd"),
+        party=PartyByAlias("tmpadd"),
         targets=[u2],
         data=AddPartyMembersInput(membership_type=PartyMembershipType.PERMANENT, raw_duration="nonsense"),
     )
@@ -962,7 +953,7 @@ async def test_prepare_party_add_and_temporary_add_members_workflows(monkeypatch
     temp_default = await add_members_to_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=admin,
-        party=PartyRef.by_alias("tmpadd"),
+        party=PartyByAlias("tmpadd"),
         targets=[u2, u3],
         data=AddPartyMembersInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="   "),
     )
@@ -980,9 +971,9 @@ async def test_prepare_party_add_and_temporary_add_members_workflows(monkeypatch
     temp_custom = await add_members_to_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=admin,
-        party=PartyRef.by_alias("tmpadd"),
+        party=PartyByAlias("tmpadd"),
         targets=[u4],
-        data=AddPartyMembersInput(membership_type="temporary", raw_duration="2h"),
+        data=AddPartyMembersInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="2h"),
     )
     assert temp_custom.membership_type == PartyMembershipType.TEMPORARY
     assert temp_custom.expires_at == curr_time + timedelta(hours=2)
@@ -1020,7 +1011,7 @@ async def test_prepare_party_add_and_temporary_add_members_workflows(monkeypatch
     prep_after_prune = await prepare_party_add(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=leader,
-        party=PartyRef.by_id(party_id),
+        party=PartyById(party_id),
     )
     assert len(prep_after_prune.party.members) == PARTY_MAX_MEMBERS - 1
 
@@ -1043,7 +1034,7 @@ async def test_prepare_party_add_and_temporary_add_members_workflows(monkeypatch
         updated_at=stored.updated_at,
     )
     with pytest.raises(PartyError) as full_exc:
-        await prepare_party_add(ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=PartyRef.by_id(party_id))
+        await prepare_party_add(ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=PartyById(party_id))
     assert full_exc.value.code is PartyErrorCode.CAPACITY_REACHED
 
 
@@ -1061,7 +1052,7 @@ async def test_temp_party_joins_and_adds_notify_expiration_scheduler(monkeypatch
     created = await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         creator=leader,
-        data=CreatePartyInput(name="Notify Test", alias="ntfy", category="boss"),
+        data=CreatePartyInput(name="Notify Test", alias="ntfy", category=PartyCategory.BOSS),
     )
     assert created.party.id is not None
 
@@ -1069,8 +1060,8 @@ async def test_temp_party_joins_and_adds_notify_expiration_scheduler(monkeypatch
     await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=u2,
-        party=PartyRef.by_alias("ntfy"),
-        data=JoinPartyInput(membership_type="permanent"),
+        party=PartyByAlias("ntfy"),
+        data=JoinPartyInput(membership_type=PartyMembershipType.PERMANENT),
     )
     mock_scheduler.notify_expiry.assert_not_called()
 
@@ -1078,8 +1069,8 @@ async def test_temp_party_joins_and_adds_notify_expiration_scheduler(monkeypatch
     temp_join = await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=u3,
-        party=PartyRef.by_alias("ntfy"),
-        data=JoinPartyInput(membership_type="temporary", raw_duration="15m"),
+        party=PartyByAlias("ntfy"),
+        data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="15m"),
     )
     assert temp_join.member.expires_at == curr_time + timedelta(minutes=15)
     mock_scheduler.notify_expiry.assert_called_once_with(expires_at=curr_time + timedelta(minutes=15))
@@ -1089,9 +1080,9 @@ async def test_temp_party_joins_and_adds_notify_expiration_scheduler(monkeypatch
     skipped_add = await add_members_to_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=leader,
-        party=PartyRef.by_alias("ntfy"),
+        party=PartyByAlias("ntfy"),
         targets=[u2],
-        data=AddPartyMembersInput(membership_type="temporary", raw_duration="5m"),
+        data=AddPartyMembersInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="5m"),
     )
     assert skipped_add.added_user_ids == ()
     mock_scheduler.notify_expiry.assert_not_called()
@@ -1100,9 +1091,9 @@ async def test_temp_party_joins_and_adds_notify_expiration_scheduler(monkeypatch
     await add_members_to_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=leader,
-        party=PartyRef.by_alias("ntfy"),
+        party=PartyByAlias("ntfy"),
         targets=[u4],
-        data=AddPartyMembersInput(membership_type="permanent"),
+        data=AddPartyMembersInput(membership_type=PartyMembershipType.PERMANENT),
     )
     mock_scheduler.notify_expiry.assert_not_called()
 
@@ -1111,9 +1102,9 @@ async def test_temp_party_joins_and_adds_notify_expiration_scheduler(monkeypatch
     added_temp = await add_members_to_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=leader,
-        party=PartyRef.by_alias("ntfy"),
+        party=PartyByAlias("ntfy"),
         targets=[departed_like],
-        data=AddPartyMembersInput(membership_type="temporary", raw_duration="10m"),
+        data=AddPartyMembersInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="10m"),
     )
     assert added_temp.added_user_ids == (900000000000000001,)
     mock_scheduler.notify_expiry.assert_called_once_with(expires_at=curr_time + timedelta(minutes=10))
@@ -1131,7 +1122,7 @@ async def test_temp_party_upgrades_leaves_and_removals_invalidate_scheduler(monk
     created = await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         creator=leader,
-        data=CreatePartyInput(name="Invalidate Test", alias="inv", category="boss"),
+        data=CreatePartyInput(name="Invalidate Test", alias="inv", category=PartyCategory.BOSS),
     )
     party_id = created.party.id
     assert party_id is not None
@@ -1139,26 +1130,26 @@ async def test_temp_party_upgrades_leaves_and_removals_invalidate_scheduler(monk
     await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=u2,
-        party=PartyRef.by_id(party_id),
-        data=JoinPartyInput(membership_type="temporary", raw_duration="10m"),
+        party=PartyById(party_id),
+        data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="10m"),
     )
     await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=u3,
-        party=PartyRef.by_id(party_id),
-        data=JoinPartyInput(membership_type="temporary", raw_duration="20m"),
+        party=PartyById(party_id),
+        data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="20m"),
     )
     await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=u4,
-        party=PartyRef.by_id(party_id),
-        data=JoinPartyInput(membership_type="temporary", raw_duration="30m"),
+        party=PartyById(party_id),
+        data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="30m"),
     )
     await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=u5,
-        party=PartyRef.by_id(party_id),
-        data=JoinPartyInput(membership_type="permanent"),
+        party=PartyById(party_id),
+        data=JoinPartyInput(membership_type=PartyMembershipType.PERMANENT),
     )
 
     mock_scheduler = MagicMock(spec=PartyExpirationScheduler)
@@ -1196,14 +1187,14 @@ async def test_temp_party_upgrades_leaves_and_removals_invalidate_scheduler(monk
     await leave_server_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=2)),
         actor=u5,
-        party=PartyRef.by_id(party_id),
+        party=PartyById(party_id),
     )
     mock_scheduler.invalidate_expiry.assert_not_called()
 
     await leave_server_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=2)),
         actor=u3,
-        party=PartyRef.by_id(party_id),
+        party=PartyById(party_id),
     )
     mock_scheduler.invalidate_expiry.assert_called_once_with(cleared_expires_at=curr_time + timedelta(minutes=20))
 
@@ -1212,7 +1203,7 @@ async def test_temp_party_upgrades_leaves_and_removals_invalidate_scheduler(monk
     await remove_member_from_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=3)),
         actor=leader,
-        party=PartyRef.by_id(party_id),
+        party=PartyById(party_id),
         target=u2,
     )
     mock_scheduler.invalidate_expiry.assert_not_called()
@@ -1220,7 +1211,7 @@ async def test_temp_party_upgrades_leaves_and_removals_invalidate_scheduler(monk
     await remove_member_from_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=3)),
         actor=leader,
-        party=PartyRef.by_id(party_id),
+        party=PartyById(party_id),
         target=u4,
     )
     mock_scheduler.invalidate_expiry.assert_called_once_with(cleared_expires_at=curr_time + timedelta(minutes=30))
@@ -1247,7 +1238,8 @@ async def test_party_member_operations_reject_rotation_parties(monkeypatch: pyte
     )
     store.parties[rot_party.id] = rot_party
 
-    for ref in (PartyRef.by_alias("grind"), PartyRef.by_id(rot_party.id)):
+    refs: tuple[PartyRef, ...] = (PartyByAlias("grind"), PartyById(rot_party.id))
+    for ref in refs:
         for action, coro_fn in (
             ("join", lambda r=ref: prepare_party_join(ctx=make_party_ctx(curr_time=curr_time), actor=u2, party=r)),
             ("join", lambda r=ref: join_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=u2, party=r)),
@@ -1282,8 +1274,9 @@ async def test_party_member_operations_reject_rotation_parties(monkeypatch: pyte
             with pytest.raises(PartyError) as exc:
                 await coro_fn()
             assert exc.value.code is PartyErrorCode.ROTATION_PARTY
-            assert exc.value.context.action == action
-            assert exc.value.context.channel_id == "888002"
+            exc_ctx = assert_party_error_context(exc.value)
+            assert exc_ctx.action == action
+            assert exc_ctx.channel_id == "888002"
 
     with pytest.raises(PartyError) as self_update_exc:
         await update_party_self_info(
@@ -1293,6 +1286,6 @@ async def test_party_member_operations_reject_rotation_parties(monkeypatch: pyte
             bio="hi",
         )
     assert self_update_exc.value.code is PartyErrorCode.ROTATION_PARTY
-    assert self_update_exc.value.context.action == "self"
+    assert assert_party_error_context(self_update_exc.value).action == "self"
     assert [m.user_id for m in store.parties[rot_party.id].members] == [LEADER_ID]
     assert list(store.parties[rot_party.id].leader_ids) == [LEADER_ID]

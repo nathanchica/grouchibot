@@ -1,6 +1,5 @@
 import pytest
 
-from services.errors import AdminPermissionError
 from services.profile.errors import ProfileError, ProfileErrorCode
 from services.profile.validation import MAX_BIO_LENGTH, MAX_IMAGE_BYTES, MAX_NICKNAME_LENGTH
 from views.profile.formatting import format_profile_error_message
@@ -62,8 +61,3 @@ def test_format_profile_error_message_covers_all_codes(error: ProfileError, expe
 
 def test_format_profile_error_message_covers_every_enum_code() -> None:
     assert {error.code for error, _ in _PROFILE_ERROR_FORMAT_CASES} == set(ProfileErrorCode)
-
-
-def test_format_profile_error_message_rejects_unsupported_errors() -> None:
-    with pytest.raises(TypeError, match="Unsupported profile error"):
-        format_profile_error_message(error=AdminPermissionError())  # type: ignore[arg-type]

@@ -4,7 +4,7 @@ from enum import StrEnum
 from typing import Final, Literal, Self
 
 from data.fame.constants import FameSource
-from services.errors import EMPTY_ERROR_CONTEXT, CommonErrorCode, EmptyErrorContext, ServiceError
+from services.errors import CommonErrorCode, ServiceError
 
 
 class FameErrorCode(StrEnum):
@@ -54,15 +54,14 @@ class FameErrorContext:
 
 
 FameCode = FameErrorCode | Literal[CommonErrorCode.GUILD_ONLY]
-FameContext = FameErrorContext | EmptyErrorContext
 
 
-class FameError(ServiceError[FameCode, FameContext]):
+class FameError(ServiceError[FameCode, FameErrorContext]):
     """Domain and validation exception for expected fame rule rejections."""
 
     @classmethod
     def guild_only(cls) -> Self:
-        return cls(code=CommonErrorCode.GUILD_ONLY, context=EMPTY_ERROR_CONTEXT)
+        return cls(code=CommonErrorCode.GUILD_ONLY, context=FameErrorContext())
 
     @classmethod
     def parse(

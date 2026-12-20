@@ -6,7 +6,7 @@ from services.availability.types import AVAILABILITY_FIND_LOOKAHEAD_DAYS
 from services.context import GuildContext, UserTarget
 from services.party.availability import load_party_availability
 from services.party.errors import PartyError, PartyErrorCode
-from services.party.types import PartyAvailabilityResult, PartyRef
+from services.party.types import PartyAvailabilityResult, PartyById
 from services.rotation.errors import RotationError
 
 
@@ -28,7 +28,7 @@ async def load_rotation_availability(
         return await load_party_availability(
             ctx=ctx,
             requester=requester,
-            party=PartyRef.by_id(binding.party_id),
+            party=PartyById(binding.party_id),
             raw_when=raw_when,
             lookahead_days=lookahead_days,
             existing_display_names=existing_display_names,

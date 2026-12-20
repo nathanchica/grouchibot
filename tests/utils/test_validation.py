@@ -1,13 +1,25 @@
 from datetime import UTC, date, datetime, time, timedelta
+from enum import Enum, StrEnum
 
 import pytest
 
 from utils.validation import (
     is_datetime,
+    is_enum_member,
+    is_plain_date,
     is_strict_int,
     is_strict_int_or_str,
     is_strict_number,
 )
+
+
+class _SampleStrEnum(StrEnum):
+    ALPHA = "alpha"
+    BETA = "beta"
+
+
+class _OtherEnum(Enum):
+    ONE = 1
 
 
 @pytest.mark.parametrize(
@@ -109,3 +121,40 @@ def test_is_strict_int_or_str(value: object, expected: bool) -> None:
 )
 def test_is_datetime(value: object, expected: bool) -> None:
     assert is_datetime(value) is expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (date(2026, 1, 1), True),
+        (datetime(2026, 1, 1, 12, 0), False),
+        (datetime(2026, 1, 1, 12, 0, tzinfo=UTC), False),
+        (time(12, 0), False),
+        (timedelta(days=1), False),
+        ("2026-01-01", False),
+        (0, False),
+        (1.5, False),
+        (True, False),
+        (None, False),
+    ],
+)
+def test_is_plain_date(value: object, expected: bool) -> None:
+    assert is_plain_date(value) is expected
+
+
+@pytest.mark.parametrize(
+    ("value", "enum_type", "expected"),
+    [
+        (_SampleStrEnum.ALPHA, _SampleStrEnum, True),
+        (_SampleStrEnum.BETA, _SampleStrEnum, True),
+        ("alpha", _SampleStrEnum, False),
+        ("beta", _SampleStrEnum, False),
+        (_OtherEnum.ONE, _SampleStrEnum, False),
+        (1, _SampleStrEnum, False),
+        (None, _SampleStrEnum, False),
+        (_OtherEnum.ONE, _OtherEnum, True),
+        (1, _OtherEnum, False),
+    ],
+)
+def test_is_enum_member(value: object, enum_type: type[Enum], expected: bool) -> None:
+    assert is_enum_member(value, enum_type) is expected

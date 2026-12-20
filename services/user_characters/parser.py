@@ -138,8 +138,9 @@ def parse_user_characters_command_syntax(
         return ParsedUserCharactersSyntax(action="help")
 
     if cmd0 in {"add", "remove"}:
-        name = validate_character_name(raw_name=rest0, action=cmd0)
-        return ParsedUserCharactersSyntax(action=cmd0, character_name=name)
+        action: UserCharactersMentionAction = "add" if cmd0 == "add" else "remove"
+        name = validate_character_name(raw_name=rest0, action=action)
+        return ParsedUserCharactersSyntax(action=action, character_name=name)
 
     if cmd0 == "view":
         raw_name = rest0.strip()
@@ -174,16 +175,16 @@ def resolve_mention_error_action(*, error: UserCharactersError) -> UserCharacter
     """Returns the canonical mention subcommand action for a parse/validation error when known."""
     if error.code is UserCharactersErrorCode.PARSE_UNKNOWN_ACTION:
         return None
-    err_action = getattr(error.context, "action", None)
-    if isinstance(err_action, str):
+    err_action = error.context.action
+    if err_action is not None:
         return _CANONICAL_USER_CHARACTERS_MENTION_ACTIONS.get(err_action)
     return None
 
 
 def is_admin_parse_error(*, error: UserCharactersError) -> bool:
     """Returns True when a `UserCharactersError` originated from admin target syntax."""
-    err_action = getattr(error.context, "action", None)
-    return isinstance(err_action, str) and (err_action == "admin" or err_action in _ADMIN_ACTIONS)
+    err_action = error.context.action
+    return err_action == "admin" or err_action in _ADMIN_ACTIONS
 
 
 async def resolve_user_characters_mention_command(

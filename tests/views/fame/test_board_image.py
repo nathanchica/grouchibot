@@ -1,13 +1,13 @@
 import io
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
 from PIL import Image
 
 from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
+from tests.views.helpers import rgba_pixel
 from utils.user import ResolvedUserProfile
 from views.fame import board_image as board_image_module
 from views.fame.board_image import (
@@ -36,6 +36,15 @@ def _make_avatar_image(
     mode: str = "RGBA",
 ) -> Image.Image:
     return Image.new(mode, size, color)
+
+
+def _make_guild(*, name: str, icon_url: str) -> MagicMock:
+    guild = MagicMock(spec=discord.Guild)
+    guild.name = name
+    icon = MagicMock(spec=discord.Asset)
+    icon.url = icon_url
+    guild.icon = icon
+    return guild
 
 
 def test_render_fame_board_png_validates_inputs_and_renders_title_icon_avatars_and_corners() -> None:
@@ -83,35 +92,35 @@ def test_render_fame_board_png_validates_inputs_and_renders_title_icon_avatars_a
         assert rendered.mode == "RGBA"
         assert rendered.size == (FAME_BOARD_IMAGE_WIDTH, expected_height)
         # Outer corners are transparent due to rounded card mask
-        assert rendered.getpixel((0, 0))[3] == 0
-        assert rendered.getpixel((FAME_BOARD_IMAGE_WIDTH - 1, 0))[3] == 0
-        assert rendered.getpixel((0, expected_height - 1))[3] == 0
-        assert rendered.getpixel((FAME_BOARD_IMAGE_WIDTH - 1, expected_height - 1))[3] == 0
+        assert rgba_pixel(rendered, x=0, y=0)[3] == 0
+        assert rgba_pixel(rendered, x=FAME_BOARD_IMAGE_WIDTH - 1, y=0)[3] == 0
+        assert rgba_pixel(rendered, x=0, y=expected_height - 1)[3] == 0
+        assert rgba_pixel(rendered, x=FAME_BOARD_IMAGE_WIDTH - 1, y=expected_height - 1)[3] == 0
         # Top accent bar center pixel uses server embed color
-        assert rendered.getpixel((FAME_BOARD_IMAGE_WIDTH // 2, 2)) == (0x11, 0x22, 0x33, 255)
+        assert rgba_pixel(rendered, x=FAME_BOARD_IMAGE_WIDTH // 2, y=2) == (0x11, 0x22, 0x33, 255)
         # Guild icon composited into title banner
         icon_center = (
             22 + FAME_BOARD_AVATAR_SIZE // 2,
             FAME_BOARD_TOP_ACCENT_HEIGHT + FAME_BOARD_TITLE_HEIGHT // 2,
         )
-        assert rendered.getpixel(icon_center)[:3] == (90, 140, 255)
+        assert rgba_pixel(rendered, x=icon_center[0], y=icon_center[1])[:3] == (90, 140, 255)
         # First two avatars were composited (including RGB resize path for #101)
         row0_avatar_center = (76 + FAME_BOARD_AVATAR_SIZE // 2, rows_top + 28)
         row1_avatar_center = (76 + FAME_BOARD_AVATAR_SIZE // 2, rows_top + FAME_BOARD_ROW_HEIGHT + 28)
-        assert rendered.getpixel(row0_avatar_center)[:3] == (255, 40, 40)
-        assert rendered.getpixel(row1_avatar_center)[:3] == (40, 220, 90)
+        assert rgba_pixel(rendered, x=row0_avatar_center[0], y=row0_avatar_center[1])[:3] == (255, 40, 40)
+        assert rgba_pixel(rendered, x=row1_avatar_center[0], y=row1_avatar_center[1])[:3] == (40, 220, 90)
         # Row 2 had no avatar -> opaque fallback circular badge
         row2_avatar_edge = (76 + 6, rows_top + 2 * FAME_BOARD_ROW_HEIGHT + 19)
-        assert rendered.getpixel(row2_avatar_edge)[3] == 255
+        assert rgba_pixel(rendered, x=row2_avatar_edge[0], y=row2_avatar_edge[1])[3] == 255
         # No triangle drawn left of delta text; green/red pixels appear inside the delta text region
         pos_font = _load_font(size=21, bold=True)
         pos_width = pos_font.getlength("+42")
         pos_row_y = rows_top + 28
         pos_left_of_text_x = round(696 - pos_width) - 10
-        assert rendered.getpixel((pos_left_of_text_x, pos_row_y)) == rendered.getpixel((12, pos_row_y))
+        assert rgba_pixel(rendered, x=pos_left_of_text_x, y=pos_row_y) == rgba_pixel(rendered, x=12, y=pos_row_y)
         pos_text_bbox = (round(696 - pos_width), pos_row_y - 10, 696, pos_row_y + 10)
         assert any(
-            rendered.getpixel((x, y))[:3] == (87, 227, 137)
+            rgba_pixel(rendered, x=x, y=y)[:3] == (87, 227, 137)
             for x in range(pos_text_bbox[0], pos_text_bbox[2])
             for y in range(pos_text_bbox[1], pos_text_bbox[3])
         )
@@ -119,18 +128,18 @@ def test_render_fame_board_png_validates_inputs_and_renders_title_icon_avatars_a
         neg_width = pos_font.getlength("-12")
         neg_row_y = rows_top + FAME_BOARD_ROW_HEIGHT + 28
         neg_left_of_text_x = round(696 - neg_width) - 10
-        assert rendered.getpixel((neg_left_of_text_x, neg_row_y)) == rendered.getpixel((12, neg_row_y))
+        assert rgba_pixel(rendered, x=neg_left_of_text_x, y=neg_row_y) == rgba_pixel(rendered, x=12, y=neg_row_y)
         neg_text_bbox = (round(696 - neg_width), neg_row_y - 10, 696, neg_row_y + 10)
         assert any(
-            rendered.getpixel((x, y))[:3] == (245, 115, 123)
+            rgba_pixel(rendered, x=x, y=y)[:3] == (245, 115, 123)
             for x in range(neg_text_bbox[0], neg_text_bbox[2])
             for y in range(neg_text_bbox[1], neg_text_bbox[3])
         )
 
         zero_row_bg_x = 696 - 40
         zero_row_y = rows_top + 2 * FAME_BOARD_ROW_HEIGHT + 14
-        assert rendered.getpixel((zero_row_bg_x, zero_row_y)) == rendered.getpixel((12, zero_row_y))
-        assert rendered.getpixel((12, rows_top + 10))[:3] == (26, 35, 52)
+        assert rgba_pixel(rendered, x=zero_row_bg_x, y=zero_row_y) == rgba_pixel(rendered, x=12, y=zero_row_y)
+        assert rgba_pixel(rendered, x=12, y=rows_top + 10)[:3] == (26, 35, 52)
 
     # Without guild icon or multi-page indicator, title banner renders cleanly without icon background
     no_icon_png = render_fame_board_png(
@@ -142,11 +151,9 @@ def test_render_fame_board_png_validates_inputs_and_renders_title_icon_avatars_a
         total_pages=1,
     )
     with Image.open(io.BytesIO(no_icon_png)) as rendered_no_icon:
-        assert rendered_no_icon.getpixel((22 + FAME_BOARD_AVATAR_SIZE // 2, FAME_BOARD_TOP_ACCENT_HEIGHT + 8))[:3] == (
-            16,
-            22,
-            34,
-        )
+        no_icon_x = 22 + FAME_BOARD_AVATAR_SIZE // 2
+        no_icon_y = FAME_BOARD_TOP_ACCENT_HEIGHT + 8
+        assert rgba_pixel(rendered_no_icon, x=no_icon_x, y=no_icon_y)[:3] == (16, 22, 34)
 
 
 def test_font_fallback_truncation_and_fallback_initial_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -205,7 +212,7 @@ async def test_build_fame_board_image_file_fetches_guild_icon_and_handles_errors
 
     entry = UserFameTotalEntry(user_id=200, total_fame=15, delta=4)
     profiles = {"200": ResolvedUserProfile(display_name="Alice", avatar_urls=("https://cdn.example/a.png",))}
-    guild = SimpleNamespace(name="Grouchi Resort", icon=SimpleNamespace(url="https://cdn.example/guild.png"))
+    guild = _make_guild(name="Grouchi Resort", icon_url="https://cdn.example/guild.png")
 
     fetched_urls: dict[str, tuple[str, ...]] = {}
 
@@ -225,7 +232,7 @@ async def test_build_fame_board_image_file_fetches_guild_icon_and_handles_errors
             page=0,
             page_size=10,
             total_pages=2,
-            guild=guild,  # type: ignore[arg-type]
+            guild=guild,
             filename="custom.png",
         )
     assert fetched_urls == {
@@ -234,6 +241,7 @@ async def test_build_fame_board_image_file_fetches_guild_icon_and_handles_errors
     }
     assert isinstance(file_obj, discord.File)
     assert file_obj.filename == "custom.png"
+    assert isinstance(file_obj.fp, io.BytesIO)
     with Image.open(file_obj.fp) as img:
         assert img.size[0] == FAME_BOARD_IMAGE_WIDTH
 
@@ -242,7 +250,7 @@ async def test_build_fame_board_image_file_fetches_guild_icon_and_handles_errors
         fallback_avatar_file = await build_fame_board_image_file(
             entries=[entry],
             profiles=profiles,
-            guild=guild,  # type: ignore[arg-type]
+            guild=guild,
         )
     assert isinstance(fallback_avatar_file, discord.File)
 
@@ -255,13 +263,13 @@ async def test_build_fame_board_image_file_fetches_guild_icon_and_handles_errors
 
 
 async def test_build_fame_board_payload_returns_standalone_file_or_fallback_embed() -> None:
-    guild = SimpleNamespace(name="Test Guild", icon=SimpleNamespace(url="https://cdn.example/guild.png"))
+    guild = _make_guild(name="Test Guild", icon_url="https://cdn.example/guild.png")
     empty_page = UserFameTotalsPage(entries=(), page=0, page_size=10, total_count=0, total_pages=1)
 
     empty_payload = await build_fame_board_payload(
         board_page=empty_page,
         embed_color=0x112233,
-        guild=guild,  # type: ignore[arg-type]
+        guild=guild,
     )
     assert isinstance(empty_payload, FameBoardPayload)
     assert empty_payload.file is None
@@ -282,7 +290,7 @@ async def test_build_fame_board_payload_returns_standalone_file_or_fallback_embe
             board_page=populated_page,
             profiles=profiles,
             embed_color=0x223344,
-            guild=guild,  # type: ignore[arg-type]
+            guild=guild,
             render_seq=2,
         )
     assert image_payload.embed is None
@@ -294,8 +302,9 @@ async def test_build_fame_board_payload_returns_standalone_file_or_fallback_embe
             board_page=populated_page,
             profiles=profiles,
             embed_color=0x223344,
-            guild=guild,  # type: ignore[arg-type]
+            guild=guild,
         )
     assert fallback_payload.file is None
     assert fallback_payload.embed is not None
+    assert fallback_payload.embed.fields[0].value is not None
     assert "[Bob](https://discord.com/users/333)" in fallback_payload.embed.fields[0].value

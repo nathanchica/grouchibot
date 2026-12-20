@@ -9,7 +9,7 @@ from services.timeout.parser import (
     parse_timeout_duration,
     split_first_token,
 )
-from utils.duration import DurationErrorCode
+from utils.duration import DurationErrorCode, DurationErrorContext
 
 
 def test_split_first_token():
@@ -91,4 +91,5 @@ def test_parse_timeout_duration_rejects_invalid_and_out_of_bounds_inputs(
         parse_timeout_duration(raw_duration=raw_duration)
 
     assert exc_info.value.code is expected_code
+    assert isinstance(exc_info.value.context, DurationErrorContext)
     assert exc_info.value.context.raw_value == expected_raw_value

@@ -6,7 +6,7 @@ import pytest
 from data.party.constants import PartyAccess, PartyCategory, PartyKind
 from services.context import GuildContext
 from services.party.errors import PartyError
-from services.party.types import PartyAvailabilityResult, PartyRef, PartySummary
+from services.party.types import PartyAvailabilityResult, PartyById, PartySummary
 from services.rotation import availability as rotation_availability
 from services.rotation.availability import load_rotation_availability
 from services.rotation.errors import RotationError, RotationErrorCode
@@ -78,7 +78,7 @@ async def test_load_rotation_availability_delegates_and_translates_errors(monkey
     avail = await load_rotation_availability(ctx=ctx, requester=u2, channel_id=CHANNEL_ID_1, raw_when="now")
     assert avail is expected_result
     assert avail_mock.await_args.kwargs["expected_party_kind"] is PartyKind.ROTATION
-    assert avail_mock.await_args.kwargs["party"] == PartyRef.by_id(created.id)
+    assert avail_mock.await_args.kwargs["party"] == PartyById(created.id)
 
     # Stale cache race (PARTY_NOT_FOUND) translates to CHANNEL_NOT_BOUND.
     monkeypatch.setattr(

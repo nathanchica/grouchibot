@@ -291,8 +291,9 @@ async def test_role_sync_handles_uncached_created_role_and_mid_batch_not_found()
     # Guild cache does NOT immediately return the newly created role yet (HTTP-before-gateway race).
     guild = _make_guild(bot_top_position=10, roles=[divider])
     created = await create_party_role(guild=guild, alias="race", divider_role_id=500)
-    assert created.role is not None
-    assert created.role_id == created.role.id
+    created_role = guild.create_role.return_value
+    assert created.role is created_role
+    assert created.role_id == created_role.id
 
     member_departed = _make_member(user_id=201, role_ids=[])
     member_present = _make_member(user_id=202, role_ids=[])
@@ -309,7 +310,7 @@ async def test_role_sync_handles_uncached_created_role_and_mid_batch_not_found()
 
     # Deleting with explicit role object works even before guild cache is updated.
     assert await delete_party_role(guild=guild, role_id=created.role_id, role=created.role) == ()
-    created.role.delete.assert_awaited_once_with(reason="Party deleted")
+    created_role.delete.assert_awaited_once_with(reason="Party deleted")
 
     # Unknown Role (code=10011) or evicted cached role aborts batch with role_missing.
     role = _make_role(role_id=700, name="Party-zak", position=3)

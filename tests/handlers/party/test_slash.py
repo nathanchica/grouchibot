@@ -50,12 +50,12 @@ from services.party.types import (
     LeavePartyResult,
     MovePartyMemberOutcome,
     PartyAvailabilityResult,
+    PartyByAlias,
     PartyChannelEditContext,
     PartyDeleteContext,
     PartyEditContext,
     PartyInfoCardData,
     PartyListViewData,
-    PartyRef,
     PartySelfInfoResult,
     PromotePartyLeadersOutcome,
     RemovePartyMemberResult,
@@ -504,7 +504,7 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
     join_ix.response.defer.assert_not_awaited()
     join_modal = join_ix.response.send_modal.await_args.args[0]
     assert isinstance(join_modal, JoinPartyModal)
-    assert join_modal.party_ref == PartyRef.by_alias("zak")
+    assert join_modal.party_ref == PartyByAlias("zak")
     assert join_modal.party_alias == "zak"
     assert join_modal.author_id == 222
 
@@ -586,7 +586,7 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
     modal_add_ix.response.defer.assert_not_awaited()
     add_modal = modal_add_ix.response.send_modal.await_args.args[0]
     assert isinstance(add_modal, AddPartyMembersModal)
-    assert add_modal.party_ref == PartyRef.by_alias("zak")
+    assert add_modal.party_ref == PartyByAlias("zak")
     assert add_modal.party_alias == "zak"
     assert add_modal.author_id == 222
 
@@ -728,7 +728,7 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
     mock_add.assert_awaited_once_with(
         ctx=GuildContext(guild_id=111, guild=add_ix.guild, bot=add_ix.client),
         actor=add_ix.user,
-        party=PartyRef.by_alias("zak"),
+        party=PartyByAlias("zak"),
         targets=(target_member,),
     )
     assert "Added <@333>" in add_ix.followup.send.await_args.kwargs["embed"].description
@@ -811,8 +811,8 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
     mock_mv.assert_awaited_once_with(
         ctx=GuildContext(guild_id=111, guild=move_ix.guild, bot=move_ix.client),
         actor=move_ix.user,
-        from_party=PartyRef.by_alias("zak"),
-        to_party=PartyRef.by_alias("ht"),
+        from_party=PartyByAlias("zak"),
+        to_party=PartyByAlias("ht"),
         target=target_member,
     )
     move_embed = move_ix.followup.send.await_args.kwargs["embed"]
@@ -1057,7 +1057,7 @@ async def test_handle_slash_party_availability_success_warnings_and_errors():
     mock_load.assert_awaited_once_with(
         ctx=GuildContext(guild_id=111, guild=ok_ix.guild, bot=bot),
         requester=ok_ix.user,
-        party=PartyRef.by_alias("zak"),
+        party=PartyByAlias("zak"),
         raw_when="in 2hrs",
     )
     ok_ix.response.defer.assert_awaited_once_with()
@@ -1082,7 +1082,7 @@ async def test_handle_slash_party_availability_success_warnings_and_errors():
     mock_now.assert_awaited_once_with(
         ctx=GuildContext(guild_id=111, guild=now_ix.guild, bot=bot),
         requester=now_ix.user,
-        party=PartyRef.by_alias("zak"),
+        party=PartyByAlias("zak"),
         raw_when=None,
     )
     assert now_ix.followup.send.await_count == 1

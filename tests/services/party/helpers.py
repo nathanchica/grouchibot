@@ -1,6 +1,6 @@
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, overload
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
@@ -47,6 +47,7 @@ from data.party.types import (
 from data.server_config.constants import EmbedColor
 from data.server_config.models import ServerConfig
 from services.context import GuildContext
+from services.party.errors import PartyError, PartyErrorContext
 from services.party.types import PartyActionContext
 from tests.factories import make_party, make_party_member, make_server_config
 from utils.lock import KeyedAsyncLock
@@ -936,6 +937,75 @@ def make_role_obj(*, role_id: int, name: str, position: int) -> MagicMock:
     role.edit = AsyncMock()
     role.delete = AsyncMock()
     return role
+
+
+def make_guild_mock(
+    *,
+    guild_id: int = GUILD_ID,
+    bot_top: MagicMock | None = None,
+    manage_roles: bool = True,
+    roles_by_id: Mapping[int, MagicMock] | None = None,
+    members_by_id: Mapping[int, MagicMock] | None = None,
+    created_role: MagicMock | None = None,
+) -> MagicMock:
+    """Builds a `discord.Guild` mock whose `fetch_role`/`fetch_member` default to `discord.NotFound` on misses."""
+    resolved_bot_top = (
+        bot_top if bot_top is not None else make_role_obj(role_id=888000000000000099, name="GrouchiBot", position=10)
+    )
+    resolved_roles = roles_by_id if roles_by_id is not None else {}
+    resolved_members = members_by_id if members_by_id is not None else {}
+
+    async def _fetch_role(_rid: int) -> discord.Role:
+        raise discord.NotFound(MagicMock(status=404, reason="Not Found"), "missing")
+
+    def _fetch_member(uid: int) -> MagicMock:
+        member = resolved_members.get(uid)
+        if member is None:
+            raise discord.NotFound(MagicMock(status=404, reason="Not Found"), "missing")
+        return member
+
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = guild_id
+    guild.me = MagicMock(
+        spec=discord.Member,
+        top_role=resolved_bot_top,
+        guild_permissions=discord.Permissions(manage_roles=manage_roles),
+    )
+    guild.get_role = MagicMock(side_effect=lambda rid: resolved_roles.get(rid))
+    guild.fetch_role = AsyncMock(side_effect=_fetch_role)
+    guild.get_member = MagicMock(side_effect=lambda uid: resolved_members.get(uid))
+    guild.fetch_member = AsyncMock(side_effect=_fetch_member)
+    guild.edit_role_positions = AsyncMock()
+    guild.create_role = AsyncMock(return_value=created_role) if created_role is not None else AsyncMock()
+    return guild
+
+
+def assert_party_error_context(error: PartyError) -> PartyErrorContext:
+    """Asserts that `error.context` is a `PartyErrorContext` and returns it narrowed."""
+    assert isinstance(error.context, PartyErrorContext)
+    return error.context
+
+
+@overload
+def make_party_ctx(
+    *,
+    guild_id: int = GUILD_ID,
+    guild: discord.Guild | None = None,
+    bot: discord.Client | None = None,
+    curr_time: datetime | None = None,
+    locks: None = None,
+) -> GuildContext: ...
+
+
+@overload
+def make_party_ctx(
+    *,
+    guild_id: int = GUILD_ID,
+    guild: discord.Guild | None = None,
+    bot: discord.Client | None = None,
+    curr_time: datetime | None = None,
+    locks: KeyedAsyncLock[tuple[int, str]],
+) -> PartyActionContext: ...
 
 
 def make_party_ctx(

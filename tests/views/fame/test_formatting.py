@@ -1,10 +1,12 @@
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
+import discord
 import pytest
 
 from data.fame.constants import FameSource
 from data.fame.types import UserFameTotalEntry
-from services.errors import AdminPermissionError, CommonErrorCode
+from services.errors import CommonErrorCode
 from services.fame.errors import FameCode, FameError, FameErrorCode, FameErrorContext
 from utils.constants import GUILD_ONLY_ERROR
 from views.fame.formatting import (
@@ -21,13 +23,13 @@ from views.fame.formatting import (
 )
 
 
-def _make_user(*, user_id: int, name: str = "User", avatar_url: str = "https://cdn.example/a.png") -> SimpleNamespace:
-    return SimpleNamespace(
-        id=user_id,
-        mention=f"<@{user_id}>",
-        display_name=name,
-        display_avatar=SimpleNamespace(url=avatar_url),
-    )
+def _make_user(*, user_id: int, name: str = "User", avatar_url: str = "https://cdn.example/a.png") -> MagicMock:
+    user = MagicMock(spec=discord.Member)
+    user.id = user_id
+    user.mention = f"<@{user_id}>"
+    user.display_name = name
+    user.display_avatar = SimpleNamespace(url=avatar_url)
+    return user
 
 
 def test_action_headline_and_reply_message_helpers() -> None:
@@ -38,9 +40,9 @@ def test_action_headline_and_reply_message_helpers() -> None:
     with pytest.raises(ValueError, match="at least one target"):
         format_target_mentions(targets=[])
 
-    assert format_target_mentions(targets=[target_a]) == "<@2>"  # type: ignore[list-item]
-    assert format_target_mentions(targets=[target_a, target_b]) == "<@2> and <@3>"  # type: ignore[list-item]
-    assert format_action_headline(actor=actor, targets=[target_a], action_past="raised") == (  # type: ignore[arg-type,list-item]
+    assert format_target_mentions(targets=[target_a]) == "<@2>"
+    assert format_target_mentions(targets=[target_a, target_b]) == "<@2> and <@3>"
+    assert format_action_headline(actor=actor, targets=[target_a], action_past="raised") == (
         "<@1> has raised <@2>'s level of fame!"
     )
 
@@ -136,15 +138,6 @@ def test_format_fame_error_message_covers_all_error_variants() -> None:
     )
     assert seen_codes == set(FameErrorCode) | {CommonErrorCode.GUILD_ONLY}
 
-    with pytest.raises(TypeError, match="Unsupported fame error"):
-        format_fame_error_message(error=AdminPermissionError())  # type: ignore[arg-type]
-
-    with pytest.raises(TypeError, match="Unsupported fame error"):
-        format_fame_error_message(error=FameError(code=CommonErrorCode.GUILD_ONLY, context=FameErrorContext()))
-
-    with pytest.raises(TypeError, match="Unsupported fame error"):
-        format_fame_error_message(error=FameError(code="other", context=None))  # type: ignore[arg-type]
-
 
 def test_fame_error_parse_guards() -> None:
     with pytest.raises(ValueError, match="Unsupported fame parse error code"):
@@ -159,8 +152,8 @@ def test_build_fame_embeds_and_profile_link_formatting() -> None:
     target = _make_user(user_id=2, name="Alice", avatar_url="https://cdn.example/alice.png")
 
     action_embed = build_fame_action_embed(
-        actor=actor,  # type: ignore[arg-type]
-        target=target,  # type: ignore[arg-type]
+        actor=actor,
+        target=target,
         action_past="dropped",
         new_total=-3,
         embed_color=0xABCDEF,
@@ -170,7 +163,7 @@ def test_build_fame_embeds_and_profile_link_formatting() -> None:
     assert "**Alice**'s fame level is now `-3`." in action_embed.description
     assert action_embed.thumbnail.url == "https://cdn.example/alice.png"
 
-    check_embed = build_fame_check_embed(target=target, total_fame=12, embed_color=0x112233)  # type: ignore[arg-type]
+    check_embed = build_fame_check_embed(target=target, total_fame=12, embed_color=0x112233)
     assert check_embed.title == "Alice"
     assert check_embed.url == "https://discord.com/users/2"
     assert check_embed.fields[0].value == "`12`"
@@ -206,8 +199,10 @@ def test_build_fame_board_table_embed_empty_paginated_and_chunked_overflow() -> 
     with pytest.raises(ValueError, match="total_count must be non-negative"):
         build_fame_board_table_embed(entries=[], total_count=-1)
 
-    guild = SimpleNamespace(name="Grouch Guild", icon=SimpleNamespace(url="https://cdn.example/guild.png"))
-    empty = build_fame_board_table_embed(entries=[], guild=guild)  # type: ignore[arg-type]
+    guild = MagicMock(spec=discord.Guild)
+    guild.name = "Grouch Guild"
+    guild.icon = SimpleNamespace(url="https://cdn.example/guild.png")
+    empty = build_fame_board_table_embed(entries=[], guild=guild)
     assert empty.author.name == "Fame Board for Grouch Guild"
     assert empty.author.icon_url == "https://cdn.example/guild.png"
     assert empty.description == "No fame has been recorded in this server yet."

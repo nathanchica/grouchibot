@@ -278,6 +278,7 @@ def test_format_availability_timezone_label_header_empty_and_footer_privacy() ->
     )
 
     footer = formatting.format_availability_view_footer(view=forced_utc_view)
+    assert footer is not None
     assert footer == f"-# Times shown in UTC · Updated <t:{int(now_utc.timestamp())}:R>"
     la_footer = formatting.format_availability_view_footer(view=la_viewer_view)
     assert la_footer == f"-# Times shown in PST (UTC-08:00) · Updated <t:{int(now_utc.timestamp())}:R>"
@@ -669,9 +670,6 @@ def test_format_availability_edit_confirmation_helpers() -> None:
 def test_format_availability_errors_exhaustive_and_safe() -> None:
     assert formatting.format_availability_error_message(error=AvailabilityError.guild_only()) == GUILD_ONLY_ERROR
 
-    with pytest.raises(TypeError):
-        formatting.format_availability_error_message(error=RuntimeError("nope"))  # type: ignore[arg-type]
-
     for issue_code in AvailabilityParseIssueCode:
         issue = AvailabilityParseIssue(
             line_number=2,
@@ -835,7 +833,7 @@ def test_format_availability_errors_exhaustive_and_safe() -> None:
             error=AvailabilityError.timezone_required(user_id=100, action=override_action),
         )
         assert "before specifying a `when` time." in override_tz_msg
-        assert "—" not in override_tz_msg
+        assert "\u2014" not in override_tz_msg
     assert "managing your availability" in formatting.format_availability_error_message(
         error=AvailabilityError.timezone_required(user_id=100),
     )

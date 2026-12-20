@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
@@ -18,7 +19,7 @@ NOW = datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
-def _cleanup_warmups() -> None:
+def _cleanup_warmups() -> Iterator[None]:
     cancel_classicrank_warmups()
     yield
     cancel_classicrank_warmups()

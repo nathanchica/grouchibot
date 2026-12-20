@@ -1,10 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import pytest
-
 from data.server_config.constants import EmbedColor
-from services.errors import AdminPermissionError
 from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
 from tests.factories import make_server_config
 from views.server_config.formatting import (
@@ -76,9 +73,9 @@ def test_format_party_divider_role_display() -> None:
     )
     guild = MagicMock()
     guild.get_role.side_effect = lambda rid: SimpleNamespace(id=rid) if rid == 555 else None
-    assert format_party_divider_role_display(role_id="555", guild=guild) == "<@&555>"
-    assert format_party_divider_role_display(role_id="666", guild=guild) == "Deleted role (`666`)"
-    assert format_party_divider_role_display(role_id="555", guild=None) == "<@&555>"
+    assert format_party_divider_role_display(role_id=555, guild=guild) == "<@&555>"
+    assert format_party_divider_role_display(role_id=666, guild=guild) == "Deleted role (`666`)"
+    assert format_party_divider_role_display(role_id=555, guild=None) == "<@&555>"
 
 
 def test_format_server_config_error_message_covers_all_supported_errors() -> None:
@@ -141,12 +138,6 @@ def test_format_server_config_error_message_covers_all_supported_errors() -> Non
     assert "at most 500 characters" in _format(ServerConfigError.daily_levelup_message_too_long(max_length=500))
     assert "at most 25 allowed roles" in _format(ServerConfigError.daily_levelup_too_many_roles(max_roles=25))
     assert seen_codes == set(ServerConfigErrorCode)
-
-    with pytest.raises(TypeError, match="Unsupported config error"):
-        format_server_config_error_message(error=AdminPermissionError())  # type: ignore[arg-type]
-
-    with pytest.raises(TypeError, match="Unsupported config error"):
-        format_server_config_error_message(error=ServerConfigError(code="other", context=None))  # type: ignore[arg-type]
 
 
 def test_build_config_and_reset_prompt_embeds() -> None:

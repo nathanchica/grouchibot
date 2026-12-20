@@ -1,12 +1,13 @@
 import logging
 from typing import Final
+from uuid import UUID
 
 import discord
 
 from data.party.models import Party
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.mutations import update_party_channel
-from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES, PartyId, PartyRef
+from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES, PartyById
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from views.common import (
@@ -136,12 +137,10 @@ class PartyChannelEditView(ViewContextMixin, discord.ui.LayoutView):
         interaction: discord.Interaction | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> None:
-        if party.id is None:
-            raise ValueError("party.id is required for PartyChannelEditView")
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx
         self.party = party
-        self.party_id: PartyId = party.id
+        self.party_id: UUID = party.id
         self.is_ephemeral = is_ephemeral
         self.interaction: discord.Interaction | None = interaction
         self.message: discord.Message | None = None
@@ -228,7 +227,7 @@ class PartyChannelEditView(ViewContextMixin, discord.ui.LayoutView):
             result = await update_party_channel(
                 ctx=ctx,
                 actor=interaction.user,
-                party=PartyRef.by_id(self.party_id),
+                party=PartyById(self.party_id),
                 channel=channel,
             )
         except PartyError as err:

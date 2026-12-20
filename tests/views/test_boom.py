@@ -151,6 +151,7 @@ async def test_build_boom_avatar_file_happy_path_and_failures(tmp_path: Path, ca
 
     assert isinstance(result, discord.File)
     assert result.filename == BOOM_IMAGE_FILENAME
+    assert isinstance(result.fp, io.BytesIO)
     assert result.fp.tell() == 0
     with Image.open(result.fp) as rendered:
         assert rendered.size == (BOOM_AVATAR_SIZE, BOOM_AVATAR_SIZE)

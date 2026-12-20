@@ -12,7 +12,7 @@ from data.party.constants import PartyAccess, PartyCategory
 from data.party.models import Party
 from services.context import GuildContext
 from services.party.errors import PartyError
-from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES, PartyRef, UpdatePartyChannelResult
+from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES, PartyById, UpdatePartyChannelResult
 from tests.factories import make_party, make_party_member
 from utils.constants import GENERIC_ERROR
 from views.common import CALLER_ONLY_USER_CONTROL_ERROR, ViewContext
@@ -78,6 +78,7 @@ async def _defer_auth_ok(*, interaction: object, **_kwargs: object) -> bool:
 
 def _assert_non_pinging_view_edit(mock_edit: AsyncMock, expected_view: object) -> None:
     mock_edit.assert_awaited_once()
+    assert mock_edit.await_args is not None
     kwargs = mock_edit.await_args.kwargs
     assert kwargs["view"] is expected_view
     assert kwargs["allowed_mentions"].to_dict() == {"parse": []}
@@ -122,10 +123,8 @@ def _copy_party(party: Party, **updates: Any) -> Party:
             for m in party.members
         ],
     )
-    has_id_override = "id" in updates
-    party_id = updates.pop("id", party.id)
     copied = make_party(
-        id=uuid4() if party_id is None else party_id,
+        id=updates.pop("id", party.id),
         server_id=updates.pop("server_id", party.server_id),
         name=updates.pop("name", party.name),
         alias=updates.pop("alias", party.alias),
@@ -140,18 +139,11 @@ def _copy_party(party: Party, **updates: Any) -> Party:
         created_at=updates.pop("created_at", party.created_at),
         updated_at=updates.pop("updated_at", party.updated_at),
     )
-    if has_id_override and party_id is None:
-        copied.id = None  # type: ignore[assignment]
     return copied
 
 
 def test_party_channel_edit_view_initial_layouts_and_uncached_channel_rendering() -> None:
     party_without_channel = _make_party(channel_id=None)
-    with pytest.raises(ValueError, match=r"party\.id is required"):
-        PartyChannelEditView(
-            view_ctx=ViewContext(author_id=100),
-            party=_copy_party(party_without_channel, id=None),
-        )
 
     guild = MagicMock(spec=discord.Guild)
     guild.id = 1
@@ -259,7 +251,7 @@ async def test_party_channel_edit_view_select_replace_noop_clear_and_caller_enfo
     update_mock.assert_awaited_once_with(
         ctx=GuildContext(guild_id=1, guild=attach_ix.guild, bot=bot_client),  # type: ignore[arg-type]
         actor=attach_ix.user,
-        party=PartyRef.by_id(initial_party.id),
+        party=PartyById(initial_party.id),
         channel=selected_thread,
     )
     assert view.party is attached_party
@@ -305,7 +297,7 @@ async def test_party_channel_edit_view_select_replace_noop_clear_and_caller_enfo
     clear_mock.assert_awaited_once_with(
         ctx=GuildContext(guild_id=1, guild=dropdown_clear_ix.guild, bot=bot_client),  # type: ignore[arg-type]
         actor=dropdown_clear_ix.user,
-        party=PartyRef.by_id(initial_party.id),
+        party=PartyById(initial_party.id),
         channel=None,
     )
     assert view.channel_select.default_values == []
@@ -346,7 +338,7 @@ async def test_party_channel_edit_view_select_replace_noop_clear_and_caller_enfo
     button_clear_mock.assert_awaited_once_with(
         ctx=GuildContext(guild_id=1, guild=button_clear_ix.guild, bot=bot_client),  # type: ignore[arg-type]
         actor=button_clear_ix.user,
-        party=PartyRef.by_id(initial_party.id),
+        party=PartyById(initial_party.id),
         channel=None,
     )
     assert view.channel_select.default_values == []
@@ -493,7 +485,8 @@ async def test_party_channel_edit_view_handles_deleted_demoted_done_and_timeout(
         party=party,
         interaction=timeout_ix,  # type: ignore[arg-type]
     )
-    timeout_view.message = SimpleNamespace(id=321, edit=AsyncMock())  # type: ignore[assignment]
+    timeout_msg = SimpleNamespace(id=321, edit=AsyncMock())
+    timeout_view.message = timeout_msg  # type: ignore[assignment]
     await timeout_view.on_timeout()
     assert timeout_view.channel_select.disabled is True
     assert timeout_view.clear_button.disabled is True
@@ -502,7 +495,7 @@ async def test_party_channel_edit_view_handles_deleted_demoted_done_and_timeout(
     assert timeout_text.startswith("## [zak] Zakum Run (Timed Out)\n")
     assert "Use the selector below" not in timeout_text
     assert "**Attached Channel**\n<#555>" in timeout_text
-    timeout_view.message.edit.assert_not_awaited()
+    timeout_msg.edit.assert_not_awaited()
     _assert_non_pinging_view_edit(timeout_ix.edit_original_response, timeout_view)
 
     # Ephemeral timeout tolerates NotFound and missing interaction.
@@ -519,6 +512,7 @@ async def test_party_channel_edit_view_handles_deleted_demoted_done_and_timeout(
     _assert_non_pinging_view_edit(gone_ix.edit_original_response, gone_view)
 
     no_ix_view = PartyChannelEditView(view_ctx=ViewContext(author_id=100), party=party)
-    no_ix_view.message = SimpleNamespace(id=322, edit=AsyncMock())  # type: ignore[assignment]
+    no_ix_msg = SimpleNamespace(id=322, edit=AsyncMock())
+    no_ix_view.message = no_ix_msg  # type: ignore[assignment]
     await no_ix_view.on_timeout()
-    no_ix_view.message.edit.assert_not_awaited()
+    no_ix_msg.edit.assert_not_awaited()

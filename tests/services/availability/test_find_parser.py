@@ -389,16 +389,10 @@ def test_parse_find_time_limits_and_argument_validation() -> None:
     assert rel_oob.value.context.find_reason is AvailabilityFindTimeReason.DURATION_TOO_LONG
     assert rel_oob.value.context.limit == 1
 
-    with pytest.raises(ValueError, match="now_utc must be a datetime"):
+    with pytest.raises(TypeError, match="Expected datetime"):
         parse_availability_find_time(
             raw_when="now",
             now_utc="2026-12-10T18:00:00Z",  # type: ignore[arg-type]
-            timezone=LA_TZ,
-        )
-    with pytest.raises(ValueError, match="raw_when must be a string or None"):
-        parse_availability_find_time(
-            raw_when=123,  # type: ignore[arg-type]
-            now_utc=BASE_NOW_UTC,
             timezone=LA_TZ,
         )
     with pytest.raises(ValueError, match="timezone"):

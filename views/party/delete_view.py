@@ -1,12 +1,13 @@
 import logging
 from collections.abc import Awaitable, Callable
+from uuid import UUID
 
 import discord
 
 from data.party.models import Party
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.mutations import delete_server_party
-from services.party.types import DeletePartyResult, PartyId, PartyRef
+from services.party.types import DeletePartyResult, PartyById
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.text import escape_discord_text
@@ -53,7 +54,7 @@ class _ConfirmDeleteButton(discord.ui.Button["PartyDeleteConfirmView"]):
             result = await delete_server_party(
                 ctx=ctx,
                 actor=interaction.user,
-                party=PartyRef.by_id(view.party_id),
+                party=PartyById(view.party_id),
             )
         except PartyError as err:
             if err.code is PartyErrorCode.PARTY_NOT_FOUND:
@@ -134,12 +135,10 @@ class PartyDeleteConfirmView(ViewContextMixin, discord.ui.LayoutView):
         on_party_missing: Callable[[discord.Interaction], Awaitable[None]] | None = None,
         timeout: float = PARTY_DELETE_TIMEOUT_SECONDS,
     ) -> None:
-        if party.id is None:
-            raise ValueError("party.id is required for PartyDeleteConfirmView")
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx
         self.party = party
-        self.party_id: PartyId = party.id
+        self.party_id: UUID = party.id
         self.is_ephemeral = is_ephemeral
         self.interaction: discord.Interaction | None = interaction
         self.on_confirmed = on_confirmed

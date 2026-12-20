@@ -52,14 +52,17 @@ from services.rotation_hooks import notify_rotation_user_updated
 from services.user_characters.errors import UserCharactersError
 from services.user_characters.types import (
     AddUserCharacterResult,
-    CharacterAddLookupStatus,
+    FoundCharacterRegistration,
+    MissingCharacterRegistration,
     PrepareAddUserCharacterResult,
     RemoveUserCharacterResult,
     ServerCharacterEntry,
     ServerCharactersSnapshot,
+    UnavailableCharacterRegistration,
     UserCharactersSnapshot,
 )
 from utils.user import is_bot_or_system_user, resolve_member_display_name
+from utils.validation import is_strict_int
 
 logger = logging.getLogger(__name__)
 MAX_CHARACTER_AUTOCOMPLETE_RESULTS: Final[int] = 25
@@ -88,7 +91,7 @@ def _ensure_guild_member_target(*, target: UserTarget, guild_id: int, action: st
     if not isinstance(target, discord.Member):
         raise UserCharactersError.member_not_found(user_id=target_id, action=action)
     target_guild_id = getattr(getattr(target, "guild", None), "id", None)
-    if isinstance(target_guild_id, int) and not isinstance(target_guild_id, bool) and target_guild_id != guild_id:
+    if is_strict_int(target_guild_id) and target_guild_id != guild_id:
         raise UserCharactersError.member_not_found(user_id=target_id, action=action)
     return target
 
@@ -103,12 +106,9 @@ async def _fetch_current_guild_member(
     if guild is None:
         raise UserCharactersError.member_not_found(user_id=user_id, action=action)
     try:
-        member = await guild.fetch_member(user_id)
+        return await guild.fetch_member(user_id)
     except discord.NotFound as err:
         raise UserCharactersError.member_not_found(user_id=user_id, action=action) from err
-    if member is None:
-        raise UserCharactersError.member_not_found(user_id=user_id, action=action)
-    return member
 
 
 async def _resolve_character_action_target(
@@ -341,8 +341,6 @@ async def load_server_characters(
 def _resolve_canonical_character_name(*, requested_name: str, lookup_result: ClassicRankLookupResult) -> str:
     requested_key = normalize_character_name_key(name=requested_name)
     for raw_candidate in (lookup_result.character.display_name, lookup_result.character.name):
-        if not isinstance(raw_candidate, str):
-            continue
         normalized = normalize_character_name(name=raw_candidate)
         if normalized is None:
             continue
@@ -395,11 +393,7 @@ async def prepare_add_user_character(
         lookup_result = await lookup_classicrank_character(name=name, curr_time=lookup_now)
     except ClassicRankError as err:
         if err.code in (ClassicRankErrorCode.NOT_FOUND, ClassicRankErrorCode.INVALID_NAME):
-            return PrepareAddUserCharacterResult(
-                character_name=name,
-                lookup_status=CharacterAddLookupStatus.NOT_FOUND,
-                lookup_result=None,
-            )
+            return MissingCharacterRegistration(character_name=name)
         if err.code is not ClassicRankErrorCode.AUTH_FAILED:
             logger.warning(
                 "ClassicRank pre-registration lookup unavailable (%s) for %r in server %s",
@@ -407,19 +401,14 @@ async def prepare_add_user_character(
                 name,
                 ctx.guild_id if ctx is not None else None,
             )
-        return PrepareAddUserCharacterResult(
-            character_name=name,
-            lookup_status=CharacterAddLookupStatus.UNAVAILABLE,
-            lookup_result=None,
-        )
+        return UnavailableCharacterRegistration(character_name=name)
 
     resolved_name = _resolve_canonical_character_name(
         requested_name=name,
         lookup_result=lookup_result,
     )
-    return PrepareAddUserCharacterResult(
+    return FoundCharacterRegistration(
         character_name=resolved_name,
-        lookup_status=CharacterAddLookupStatus.FOUND,
         lookup_result=lookup_result,
     )
 
@@ -608,7 +597,7 @@ async def search_user_character_candidates(
         return []
 
     characters = await get_user_characters(user_id=user_id, use_cache=use_cache)
-    normalized_query = normalize_character_name(name=query) if isinstance(query, str) else None
+    normalized_query = normalize_character_name(name=query)
     if normalized_query is None:
         return characters[:limit]
 

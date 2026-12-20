@@ -23,6 +23,10 @@ from services.availability.types import (
     RawLocalWindow,
     RawOverrideWindow,
     Weekday,
+    require_non_negative_int,
+    require_plain_date,
+    require_plain_int,
+    require_positive_int,
 )
 
 
@@ -31,9 +35,21 @@ def test_local_availability_window_validates_bounds_and_granularity():
     assert window.duration_minutes == 1440
 
     with pytest.raises(ValueError, match="integer"):
-        LocalAvailabilityWindow(day_of_week=True, start_minute=0, end_minute=60)  # type: ignore[arg-type]
+        LocalAvailabilityWindow(day_of_week=True, start_minute=0, end_minute=60)
     with pytest.raises(ValueError, match="integer"):
-        LocalAvailabilityWindow(day_of_week=0, start_minute=False, end_minute=60)  # type: ignore[arg-type]
+        LocalAvailabilityWindow(day_of_week=0, start_minute=False, end_minute=60)
+    with pytest.raises(ValueError, match="integer"):
+        LocalAvailabilityWindow(day_of_week=1.5, start_minute=0, end_minute=60)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="integer"):
+        LocalAvailabilityWindow(day_of_week="0", start_minute=0, end_minute=60)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="integer"):
+        require_plain_int(value=1.5, name="minute")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="integer"):
+        require_positive_int(value=1.5, name="days")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="integer"):
+        require_non_negative_int(value="0", name="offset")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="start_date must be a date"):
+        require_plain_date(value="2026-12-24", name="start_date")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="day_of_week"):
         LocalAvailabilityWindow(day_of_week=-1, start_minute=0, end_minute=60)
     with pytest.raises(ValueError, match="day_of_week"):
@@ -65,7 +81,7 @@ def test_raw_local_window_allows_overnight_and_midnight_but_rejects_invalid():
     assert full_day_zero.start_minute == 0 and full_day_zero.end_minute == 0
 
     with pytest.raises(ValueError, match="integer"):
-        RawLocalWindow(day_of_week=0, start_minute=0, end_minute=True)  # type: ignore[arg-type]
+        RawLocalWindow(day_of_week=0, start_minute=0, end_minute=True)
     with pytest.raises(ValueError, match="day_of_week"):
         RawLocalWindow(day_of_week=7, start_minute=0, end_minute=60)
     with pytest.raises(ValueError, match="start_minute"):
@@ -170,7 +186,7 @@ def test_raw_override_window_and_grouped_special_schedule_validation():
     assert (full_24_from_8am.start_minute, full_24_from_8am.end_minute) == (480, 1920)
 
     with pytest.raises(ValueError, match="integer"):
-        RawOverrideWindow(start_minute=True, end_minute=60)  # type: ignore[arg-type]
+        RawOverrideWindow(start_minute=True, end_minute=60)
     with pytest.raises(ValueError, match="start_minute"):
         RawOverrideWindow(start_minute=-30, end_minute=60)
     with pytest.raises(ValueError, match="start_minute"):
@@ -194,14 +210,20 @@ def test_raw_override_window_and_grouped_special_schedule_validation():
 
     with pytest.raises(ValueError, match="start_date"):
         GroupedSpecialSchedule(
-            start_date=datetime(2026, 12, 24),  # type: ignore[arg-type]
+            start_date=datetime(2026, 12, 24),
+            end_date=date(2026, 12, 26),
+            override_mode=AvailabilityOverrideMode.REPLACE,
+        )
+    with pytest.raises(ValueError, match="start_date"):
+        GroupedSpecialSchedule(
+            start_date="2026-12-24",  # type: ignore[arg-type]
             end_date=date(2026, 12, 26),
             override_mode=AvailabilityOverrideMode.REPLACE,
         )
     with pytest.raises(ValueError, match="end_date"):
         GroupedSpecialSchedule(
             start_date=date(2026, 12, 24),
-            end_date=datetime(2026, 12, 26),  # type: ignore[arg-type]
+            end_date=datetime(2026, 12, 26),
             override_mode=AvailabilityOverrideMode.REPLACE,
         )
     with pytest.raises(ValueError, match="after end_date"):

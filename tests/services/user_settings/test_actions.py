@@ -1,9 +1,9 @@
 import asyncio
 import dataclasses
 from datetime import UTC, date, datetime
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
+import discord
 import pytest
 
 from data.availability.constants import AvailabilityOverrideMode
@@ -33,6 +33,7 @@ from utils.timezone import (
     InvalidTimezoneError,
     TimezoneErrorCode,
     TimezoneErrorContext,
+    TimezoneInfo,
     get_timezone_info,
 )
 
@@ -87,8 +88,9 @@ async def test_load_user_settings_unset_and_configured(monkeypatch: pytest.Monke
 
     get_mock.reset_mock()
     get_mock.return_value = UserSettings(user_id=222, timezone="America/Los_Angeles")
-    user_obj = SimpleNamespace(id=222)
-    set_snap = await actions.load_user_settings(user=user_obj, use_cache=False, curr_time=t0)  # type: ignore[arg-type]
+    user_obj = MagicMock(spec=discord.User)
+    user_obj.id = 222
+    set_snap = await actions.load_user_settings(user=user_obj, use_cache=False, curr_time=t0)
     assert set_snap.timezone_info is not None
     assert set_snap.timezone_info.iana == "America/Los_Angeles"
     assert set_snap.timezone_info.abbreviation == "PST"
@@ -109,9 +111,10 @@ async def test_set_user_timezone_resolves_persists_and_records_metrics(monkeypat
     monkeypatch.setattr(actions, "get_user_availability", avail_mock)
 
     ctx = GuildContext(guild_id=111, curr_time=t0)
-    user_obj = SimpleNamespace(id=222)
+    user_obj = MagicMock(spec=discord.User)
+    user_obj.id = 222
     res_changed = await actions.set_user_timezone(
-        user=user_obj,  # type: ignore[arg-type]
+        user=user_obj,
         raw_timezone="PST",
         ctx=ctx,
     )
@@ -139,6 +142,7 @@ async def test_set_user_timezone_resolves_persists_and_records_metrics(monkeypat
     assert res_global.changed is True
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters, _, _ = flush_mock.await_args.args
     counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
     assert counter_map[(111, MetricName.USER_SETTINGS_TIMEZONE_UPDATED)] == (1, MetricUserType.UNKNOWN)
@@ -156,7 +160,7 @@ async def test_set_user_timezone_invalid_input_raises_without_db_write(monkeypat
         await actions.set_user_timezone(user=222, raw_timezone="CST")
 
     assert exc_info.value.code is TimezoneErrorCode.AMBIGUOUS
-    assert len(exc_info.value.context.suggestions) >= 2  # type: ignore[union-attr]
+    assert len(exc_info.value.context.suggestions) >= 2
     update_mock.assert_not_awaited()
 
 
@@ -214,6 +218,7 @@ async def test_clear_user_timezone_handles_unset_and_persists_clear(monkeypatch:
     assert cleared_with_avail.active_availability_cleared is True
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters, _, _ = flush_mock.await_args.args
     counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
     assert counter_map[(111, MetricName.USER_SETTINGS_TIMEZONE_CLEARED)] == (3, MetricUserType.UNKNOWN)
@@ -272,7 +277,7 @@ def test_search_timezone_candidates_forwards_arguments(monkeypatch: pytest.Monke
     expected = [get_timezone_info(iana="America/Los_Angeles", curr_time=t0)]
     captured: dict[str, object] = {}
 
-    def _fake_search(*, query: str, limit: int, curr_time: datetime) -> list[object]:
+    def _fake_search(*, query: str, limit: int, curr_time: datetime) -> list[TimezoneInfo]:
         captured["query"] = query
         captured["limit"] = limit
         captured["curr_time"] = curr_time

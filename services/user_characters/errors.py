@@ -3,7 +3,7 @@ from enum import StrEnum
 from typing import Final, Literal, Self
 
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
-from services.errors import EMPTY_ERROR_CONTEXT, CommonErrorCode, EmptyErrorContext, ServiceError
+from services.errors import CommonErrorCode, ServiceError
 
 
 class UserCharactersErrorCode(StrEnum):
@@ -61,15 +61,14 @@ class UserCharactersErrorContext:
 
 
 UserCharactersCode = UserCharactersErrorCode | Literal[CommonErrorCode.GUILD_ONLY]
-UserCharactersContext = UserCharactersErrorContext | EmptyErrorContext
 
 
-class UserCharactersError(ServiceError[UserCharactersCode, UserCharactersContext]):
+class UserCharactersError(ServiceError[UserCharactersCode, UserCharactersErrorContext]):
     """Domain and validation exception for user characters commands."""
 
     @classmethod
     def guild_only(cls) -> Self:
-        return cls(code=CommonErrorCode.GUILD_ONLY, context=EMPTY_ERROR_CONTEXT)
+        return cls(code=CommonErrorCode.GUILD_ONLY, context=UserCharactersErrorContext())
 
     @classmethod
     def name_missing(

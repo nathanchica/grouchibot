@@ -1,7 +1,6 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
-
-import pytest
+from typing import Any
 
 from data.classicrank.types import ClassicRankCharacter
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
@@ -19,11 +18,12 @@ from services.user_characters.errors import (
     UserCharactersErrorContext,
 )
 from services.user_characters.types import (
-    CharacterAddLookupStatus,
-    PrepareAddUserCharacterResult,
+    FoundCharacterRegistration,
+    MissingCharacterRegistration,
     RemoveUserCharacterResult,
     ServerCharacterEntry,
     ServerCharactersSnapshot,
+    UnavailableCharacterRegistration,
     UserCharactersSnapshot,
 )
 from utils.constants import GUILD_ONLY_ERROR
@@ -273,7 +273,7 @@ def test_format_user_character_list_entry_and_enriched_list_embed() -> None:
     assert enriched_embed.footer.text == "4/10 characters"
 
 
-def test_format_user_characters_error_message_exhaustive_and_type_checks() -> None:
+def test_format_user_characters_error_message_exhaustive() -> None:
     assert format_user_characters_error_message(error=UserCharactersError.guild_only()) == GUILD_ONLY_ERROR
 
     assert (
@@ -396,23 +396,6 @@ def test_format_user_characters_error_message_exhaustive_and_type_checks() -> No
         == "Usage: `characters list [@user]`"
     )
 
-    with pytest.raises(TypeError, match="Unsupported user characters error"):
-        format_user_characters_error_message(error=ValueError("nope"))  # type: ignore[arg-type]
-
-    bad_guild_ctx = UserCharactersError(
-        code=UserCharactersError.guild_only().code,
-        context="bad",  # type: ignore[arg-type]
-    )
-    with pytest.raises(TypeError, match="Unsupported user characters error"):
-        format_user_characters_error_message(error=bad_guild_ctx)
-
-    bad_domain_ctx = UserCharactersError(
-        code=UserCharactersErrorCode.NAME_MISSING,
-        context="bad",  # type: ignore[arg-type]
-    )
-    with pytest.raises(TypeError, match="Unsupported user characters error"):
-        format_user_characters_error_message(error=bad_domain_ctx)
-
 
 def test_format_character_view_header_details_and_footer() -> None:
     linked_char = ClassicRankCharacter(
@@ -502,7 +485,7 @@ def test_format_character_view_header_details_and_footer() -> None:
     )
 
 
-def test_format_classicrank_error_message_exhaustive_and_type_checks() -> None:
+def test_format_classicrank_error_message_exhaustive() -> None:
     assert (
         format_classicrank_error_message(error=ClassicRankError.invalid_name(reason="empty"))
         == "Please provide a character name to view."
@@ -573,16 +556,6 @@ def test_format_classicrank_error_message_exhaustive_and_type_checks() -> None:
         == "Received an unexpected response from ClassicRank. Please try again later."
     )
 
-    with pytest.raises(TypeError, match="Unsupported ClassicRank error"):
-        format_classicrank_error_message(error=ValueError("nope"))  # type: ignore[arg-type]
-
-    bad_ctx_err = ClassicRankError(
-        code=ClassicRankErrorCode.NOT_FOUND,
-        context="bad",  # type: ignore[arg-type]
-    )
-    with pytest.raises(TypeError, match="Unsupported ClassicRank error"):
-        format_classicrank_error_message(error=bad_ctx_err)
-
 
 def test_format_unverified_character_header_and_register_prompt() -> None:
     assert format_unverified_character_header(character_name="Asianeu") == "## Asianeu"
@@ -603,17 +576,10 @@ def test_format_unverified_character_header_and_register_prompt() -> None:
         fetched_at=datetime(2026, 12, 9, 15, 30, 0, tzinfo=UTC),
         source=ClassicRankLookupSource.API,
     )
-    found_prepared = PrepareAddUserCharacterResult(
-        character_name="Asianeu",
-        lookup_status=CharacterAddLookupStatus.FOUND,
-        lookup_result=lookup_res,
-    )
+    found_prepared = FoundCharacterRegistration(character_name="Asianeu", lookup_result=lookup_res)
     assert format_character_register_prompt(prepared=found_prepared) == CHARACTER_REGISTER_CONFIRM_PROMPT
 
-    not_found_prepared = PrepareAddUserCharacterResult(
-        character_name="[Ghost]* @here",
-        lookup_status=CharacterAddLookupStatus.NOT_FOUND,
-    )
+    not_found_prepared = MissingCharacterRegistration(character_name="[Ghost]* @here")
     not_found_prompt = format_character_register_prompt(prepared=not_found_prepared)
     assert "not found on ClassicRank" in not_found_prompt
     assert "might not have been scanned yet" in not_found_prompt
@@ -622,10 +588,7 @@ def test_format_unverified_character_header_and_register_prompt() -> None:
     assert "**\\[Ghost\\]\\* @\u200bhere**" in not_found_prompt
     assert "@here" not in not_found_prompt
 
-    unavailable_prepared = PrepareAddUserCharacterResult(
-        character_name="Dark Knight",
-        lookup_status=CharacterAddLookupStatus.UNAVAILABLE,
-    )
+    unavailable_prepared = UnavailableCharacterRegistration(character_name="Dark Knight")
     unavailable_prompt = format_character_register_prompt(prepared=unavailable_prepared)
     assert "Could not fetch character info for **Dark Knight** from ClassicRank right now." in unavailable_prompt
     assert "typed your character name correctly" in unavailable_prompt
@@ -640,9 +603,8 @@ def test_admin_target_formatting_variants() -> None:
     assert format_character_registered_message() == "Character successfully registered"
     assert format_character_registered_message(target_user_id=5) == "Character successfully registered to <@5>"
 
-    found = PrepareAddUserCharacterResult(
+    found = FoundCharacterRegistration(
         character_name="Hero",
-        lookup_status=CharacterAddLookupStatus.FOUND,
         lookup_result=ClassicRankLookupResult(
             character=ClassicRankCharacter(world="windia", name="Hero", display_name="Hero", level=1, fame=0),
             fetched_at=t0,
@@ -652,16 +614,16 @@ def test_admin_target_formatting_variants() -> None:
     assert format_character_register_prompt(prepared=found, target_user_id=5) == (
         "Please confirm that this is <@5>'s character"
     )
-    for status in (CharacterAddLookupStatus.NOT_FOUND, CharacterAddLookupStatus.UNAVAILABLE):
-        prompt = format_character_register_prompt(
-            prepared=PrepareAddUserCharacterResult(character_name="Hero", lookup_status=status),
-            target_user_id=5,
-        )
+    for unverified in (
+        MissingCharacterRegistration(character_name="Hero"),
+        UnavailableCharacterRegistration(character_name="Hero"),
+    ):
+        prompt = format_character_register_prompt(prepared=unverified, target_user_id=5)
         assert prompt.endswith("still want to register **Hero** to <@5>?")
         assert "your character" not in prompt
 
-    def err(code: UserCharactersErrorCode, **kw: object) -> UserCharactersError:
-        return UserCharactersError(code=code, context=UserCharactersErrorContext(**kw))  # type: ignore[arg-type]
+    def err(code: UserCharactersErrorCode, **kw: Any) -> UserCharactersError:
+        return UserCharactersError(code=code, context=UserCharactersErrorContext(**kw))
 
     fmt = format_user_characters_error_message
     assert fmt(error=err(UserCharactersErrorCode.ALREADY_EXISTS, name="Hero"), target_user_id=5) == (

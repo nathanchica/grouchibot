@@ -24,8 +24,8 @@ from services.context import GuildContext
 from services.user_characters.errors import UserCharactersError, UserCharactersErrorCode
 from services.user_characters.parser import ParsedUserCharactersMentionCommand
 from services.user_characters.types import (
-    CharacterAddLookupStatus,
-    PrepareAddUserCharacterResult,
+    FoundCharacterRegistration,
+    MissingCharacterRegistration,
     RemoveUserCharacterResult,
     ServerCharacterEntry,
     ServerCharactersSnapshot,
@@ -127,9 +127,8 @@ async def test_handle_mention_characters_add_remove_and_list():
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
 
     # Add sends CharacterRegisterConfirmView for both FOUND and NOT_FOUND and marks succeeded
-    prepared_found = PrepareAddUserCharacterResult(
+    prepared_found = FoundCharacterRegistration(
         character_name="Asianeu",
-        lookup_status=CharacterAddLookupStatus.FOUND,
         lookup_result=ClassicRankLookupResult(
             character=ClassicRankCharacter(
                 world="windia",
@@ -145,10 +144,7 @@ async def test_handle_mention_characters_add_remove_and_list():
             source=ClassicRankLookupSource.API,
         ),
     )
-    prepared_not_found = PrepareAddUserCharacterResult(
-        character_name="Dark Knight",
-        lookup_status=CharacterAddLookupStatus.NOT_FOUND,
-    )
+    prepared_not_found = MissingCharacterRegistration(character_name="Dark Knight")
     for raw_args, expected_raw_name, prepared in (
         ("add  asianeu ", "asianeu", prepared_found),
         ("add  Dark   Knight ", "Dark Knight", prepared_not_found),
@@ -518,10 +514,7 @@ async def test_handle_mention_characters_admin_add_remove_and_authorization():
     bot = MagicMock()
     target = _make_target()
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
-    prepared = PrepareAddUserCharacterResult(
-        character_name="Unscanned",
-        lookup_status=CharacterAddLookupStatus.NOT_FOUND,
-    )
+    prepared = MissingCharacterRegistration(character_name="Unscanned")
     resolve_patch = "services.user_characters.parser.resolve_guild_member_by_id"
     auth_patch = "handlers.user_characters.mention.is_authorized_admin"
 

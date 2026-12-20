@@ -1,4 +1,5 @@
 import logging
+from uuid import UUID
 
 import discord
 
@@ -34,10 +35,10 @@ from services.party.types import (
     DeletePartyResult,
     EditPartyInput,
     EditPartyResult,
+    PartyById,
     PartyChannelEditContext,
     PartyDeleteContext,
     PartyEditContext,
-    PartyId,
     PartyRef,
     PartyRoleWarningCode,
     UpdatePartyChannelResult,
@@ -95,7 +96,7 @@ async def create_server_party(
             reason=f"Created party '{party.alias}'",
         )
         warnings.extend(role_result.warnings)
-        if role_result.role_id is not None and party.id is not None:
+        if role_result.role_id is not None:
             role_save_expired: tuple[ExpiredPartyMembers, ...] = ()
             try:
                 async with party_ctx.locks.acquire((party_ctx.guild_id, str(party.id))):
@@ -177,7 +178,7 @@ async def edit_server_party(
     *,
     ctx: GuildContext,
     actor: discord.User | discord.Member,
-    party_id: PartyId | str,
+    party_id: UUID,
     changes: EditPartyInput,
 ) -> EditPartyResult:
     """Enforces leader/admin access, updates party metadata from validated `changes`, and renames its role if needed."""
@@ -186,7 +187,7 @@ async def edit_server_party(
     tx_expired_entries: tuple[ExpiredPartyMembers, ...] = ()
     async with acquire_locked_party(
         ctx=party_ctx,
-        party=PartyRef.by_id(party_id),
+        party=PartyById(party_id),
         expired_warnings_out=expired_warnings,
         action="edit",
     ) as (party_oid, _, previous, locked_now):

@@ -3,7 +3,8 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
-from typing import Final, Literal
+from typing import Final, Literal, assert_never
+from uuid import UUID
 
 import discord
 from pydantic import ValidationError
@@ -31,7 +32,8 @@ from services.party.types import (
     EditPartyResult,
     JoinPartyInput,
     JoinPartyResult,
-    PartyId,
+    PartyByAlias,
+    PartyById,
     PartyRef,
     UpdatePartySelfResult,
 )
@@ -72,15 +74,26 @@ PartyDeletedModalCallback = Callable[[discord.Interaction], Awaitable[None]]
 PartyNotMemberModalCallback = Callable[[discord.Interaction, PartyError], Awaitable[None]]
 
 
-def _resolve_modal_party_ref(*, party: PartyRef | None, party_id: PartyId | str | None) -> PartyRef:
+def _resolve_modal_party_ref(*, party: PartyRef | None, party_id: UUID | None) -> PartyRef:
     """Builds a `PartyRef` from either `party` or `party_id`, rejecting missing or ambiguous targets."""
     if party is not None and party_id is not None:
         raise ValueError("Pass either party or party_id, not both")
     if party is not None:
         return party
     if party_id is not None:
-        return PartyRef.by_id(party_id)
+        return PartyById(party_id)
     raise ValueError("Either party or party_id is required")
+
+
+def _party_ref_id(*, party_ref: PartyRef) -> UUID | None:
+    """Returns the party UUID when `party_ref` targets by ID, or None for alias targets."""
+    match party_ref:
+        case PartyById(party_id=party_id):
+            return party_id
+        case PartyByAlias():
+            return None
+        case _:
+            assert_never(party_ref)
 
 
 def _resolve_modal_response_mode(
@@ -168,19 +181,15 @@ async def _lookup_guild_member(
 ) -> discord.Member | None:
     if guild is None:
         return None
-    get_member = getattr(guild, "get_member", None)
-    if callable(get_member):
-        cached = get_member(user_id)
-        if isinstance(cached, discord.Member):
+    if callable(getattr(guild, "get_member", None)):
+        cached = guild.get_member(user_id)
+        if cached is not None:
             return cached
-    fetch_member = getattr(guild, "fetch_member", None)
-    if callable(fetch_member):
+    if callable(getattr(guild, "fetch_member", None)):
         try:
-            fetched = await fetch_member(user_id)
+            return await guild.fetch_member(user_id)
         except (discord.NotFound, discord.HTTPException):
             return None
-        if isinstance(fetched, discord.Member):
-            return fetched
     return None
 
 
@@ -530,8 +539,8 @@ class CreatePartyModal(_PartyMetadataModalBase):
             data=CreatePartyInput(
                 name=self.name_input.value,
                 alias=self.alias_input.value,
-                category=category_value,
-                access=access_value,
+                category=PartyCategory(category_value),
+                access=PartyAccess(access_value),
                 description=self.description_input.value or None,
             ),
         )
@@ -556,8 +565,6 @@ class EditPartyModal(_PartyMetadataModalBase):
         response_mode: ModalResponseMode | None = None,
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
-        if party.id is None:
-            raise ValueError("party.id is required for EditPartyModal")
         super().__init__(
             title=f"[{party.alias}] Edit Party",
             author_id=author_id,
@@ -569,7 +576,7 @@ class EditPartyModal(_PartyMetadataModalBase):
             on_party_deleted=on_party_deleted,
             timeout=timeout,
         )
-        self.party_id: PartyId = party.id
+        self.party_id: UUID = party.id
         self.on_success = on_success
 
     async def _execute_submission(
@@ -590,8 +597,8 @@ class EditPartyModal(_PartyMetadataModalBase):
             changes=EditPartyInput(
                 name=self.name_input.value,
                 alias=self.alias_input.value,
-                category=category_value,
-                access=access_value,
+                category=PartyCategory(category_value),
+                access=PartyAccess(access_value),
                 description=self.description_input.value or None,
             ),
         )
@@ -609,7 +616,7 @@ class JoinPartyModal(_BasePartyModal):
     def __init__(
         self,
         *,
-        party_id: PartyId | str | None = None,
+        party_id: UUID | None = None,
         party: PartyRef | None = None,
         party_alias: str,
         author_id: int | None = None,
@@ -630,7 +637,7 @@ class JoinPartyModal(_BasePartyModal):
             timeout=timeout,
         )
         self.party_ref: PartyRef = party_ref
-        self.party_id: PartyId | None = party_ref.party_id
+        self.party_id: UUID | None = _party_ref_id(party_ref=party_ref)
         self.party_alias = party_alias
         self.on_success = on_success
 
@@ -668,7 +675,7 @@ class JoinPartyModal(_BasePartyModal):
             actor=interaction.user,
             party=self.party_ref,
             data=JoinPartyInput(
-                membership_type=membership_value,
+                membership_type=PartyMembershipType(membership_value),
                 raw_duration=self.duration_input.value or None,
                 bio=self.bio_input.value or None,
             ),
@@ -687,7 +694,7 @@ class AddPartyMembersModal(_BasePartyModal):
     def __init__(
         self,
         *,
-        party_id: PartyId | str | None = None,
+        party_id: UUID | None = None,
         party: PartyRef | None = None,
         party_alias: str,
         author_id: int | None = None,
@@ -708,7 +715,7 @@ class AddPartyMembersModal(_BasePartyModal):
             timeout=timeout,
         )
         self.party_ref: PartyRef = party_ref
-        self.party_id: PartyId | None = party_ref.party_id
+        self.party_id: UUID | None = _party_ref_id(party_ref=party_ref)
         self.party_alias = party_alias
         self.on_success = on_success
 
@@ -759,7 +766,7 @@ class AddPartyMembersModal(_BasePartyModal):
             party=self.party_ref,
             targets=resolved_targets,
             data=AddPartyMembersInput(
-                membership_type=membership_value,
+                membership_type=PartyMembershipType(membership_value),
                 raw_duration=self.duration_input.value or None,
             ),
         )
@@ -778,7 +785,7 @@ class PartySelfModal(_BasePartyModal):
     def __init__(
         self,
         *,
-        party_id: PartyId | str,
+        party_id: UUID,
         party_alias: str,
         member: PartyMember,
         author_id: int | None = None,

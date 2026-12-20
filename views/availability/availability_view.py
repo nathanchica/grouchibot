@@ -446,7 +446,7 @@ class AvailabilityView(ViewContextMixin, discord.ui.LayoutView):
     async def _reload_and_edit_parent(
         self,
         *,
-        viewer_user: discord.abc.User,
+        viewer_user: discord.User | discord.Member,
         note: str | None = None,
     ) -> None:
         fresh = await load_availability_view(

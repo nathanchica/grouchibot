@@ -1,3 +1,4 @@
+from typing import Literal
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
@@ -17,6 +18,7 @@ from services.party.parser import (
     parse_party_command_syntax,
     parse_party_mention_args,
 )
+from tests.services.party.helpers import assert_party_error_context
 
 ACTOR_ID = 100000000000000001
 TARGET_1_ID = 200000000000000001
@@ -209,7 +211,7 @@ def test_parse_party_command_syntax_rejects_invalid_routing(
     with pytest.raises(PartyError) as exc_info:
         parse_party_command_syntax(args=args)
     assert exc_info.value.code is expected_code
-    assert exc_info.value.context.action == expected_action
+    assert assert_party_error_context(exc_info.value).action == expected_action
 
 
 def test_parse_party_command_syntax_rejects_reserved_and_invalid_aliases():
@@ -248,7 +250,7 @@ def test_extract_party_add_target_ids_rejects_invalid_mentions(args: str | None,
     with pytest.raises(PartyError) as exc_info:
         extract_party_add_target_ids(args=args, alias="boss")
     assert exc_info.value.code is expected_code
-    assert exc_info.value.context.action == "add"
+    assert assert_party_error_context(exc_info.value).action == "add"
 
 
 def test_extract_party_add_target_ids_enforces_max_members():
@@ -257,23 +259,24 @@ def test_extract_party_add_target_ids_enforces_max_members():
     with pytest.raises(PartyError) as exc_info:
         extract_party_add_target_ids(args=too_many, alias="boss")
     assert exc_info.value.code is PartyErrorCode.PARSE_TOO_MANY_TARGETS
-    assert exc_info.value.context.limit == PARTY_MAX_MEMBERS
+    assert assert_party_error_context(exc_info.value).limit == PARTY_MAX_MEMBERS
 
 
 @pytest.mark.parametrize("action", ["promote", "demote"])
-def test_extract_party_leader_target_ids_enforces_max_leaders(action: str):
+def test_extract_party_leader_target_ids_enforces_max_leaders(action: Literal["promote", "demote"]):
     base = 700000000000000000
     too_many = " ".join(f"<@{base + i}>" for i in range(PARTY_MAX_LEADERS + 1))
     with pytest.raises(PartyError) as exc_info:
         extract_party_target_ids(
             args=too_many,
-            action=action,  # type: ignore[arg-type]
+            action=action,
             alias="boss",
             max_targets=PARTY_MAX_LEADERS,
         )
     assert exc_info.value.code is PartyErrorCode.PARSE_TOO_MANY_TARGETS
-    assert exc_info.value.context.action == action
-    assert exc_info.value.context.limit == PARTY_MAX_LEADERS
+    err_ctx = assert_party_error_context(exc_info.value)
+    assert err_ctx.action == action
+    assert err_ctx.limit == PARTY_MAX_LEADERS
 
 
 @pytest.mark.parametrize("action", ["remove"])
@@ -298,14 +301,14 @@ def test_extract_party_leader_target_ids_enforces_max_leaders(action: str):
     ],
 )
 def test_extract_single_party_target_id_rejects_invalid_mentions(
-    action: str,
+    action: Literal["remove"],
     args: str | None,
     expected_code: PartyErrorCode,
 ):
     with pytest.raises(PartyError) as exc_info:
-        extract_single_party_target_id(args=args, action=action, alias="boss")  # type: ignore[arg-type]
+        extract_single_party_target_id(args=args, action=action, alias="boss")
     assert exc_info.value.code is expected_code
-    assert exc_info.value.context.action == action
+    assert assert_party_error_context(exc_info.value).action == action
 
 
 async def test_parse_party_mention_args_guards_dm_and_author():
@@ -364,19 +367,19 @@ async def test_parse_party_mention_args_resolves_add_promote_demote_and_remove()
     assert not missing_add.success
     assert isinstance(missing_add.error, PartyError)
     assert missing_add.error.code is PartyErrorCode.MEMBER_NOT_FOUND
-    assert missing_add.error.context.user_id == str(DEPARTED_ID)
+    assert assert_party_error_context(missing_add.error).user_id == str(DEPARTED_ID)
 
     bot_add = await parse_party_mention_args(context=ctx, args=f"Lucid add <@{BOT_ID}>")
     assert not bot_add.success
     assert isinstance(bot_add.error, PartyError)
     assert bot_add.error.code is PartyErrorCode.BOT_TARGET
-    assert bot_add.error.context.is_system is False
+    assert assert_party_error_context(bot_add.error).is_system is False
 
     sys_promote = await parse_party_mention_args(context=ctx, args=f"Lucid promote <@{SYSTEM_ID}>")
     assert not sys_promote.success
     assert isinstance(sys_promote.error, PartyError)
     assert sys_promote.error.code is PartyErrorCode.BOT_TARGET
-    assert sys_promote.error.context.is_system is True
+    assert assert_party_error_context(sys_promote.error).is_system is True
 
     missing_promote = await parse_party_mention_args(context=ctx, args=f"Lucid promote <@{DEPARTED_ID}>")
     assert not missing_promote.success
@@ -482,7 +485,7 @@ def test_parse_party_command_syntax_rejects_invalid_move(args: str, expected_cod
         parse_party_command_syntax(args=args)
     assert exc_info.value.code is expected_code
     if expected_code.value.startswith("party_parse_"):
-        assert exc_info.value.context.action == "move"
+        assert assert_party_error_context(exc_info.value).action == "move"
 
 
 async def test_parse_party_mention_args_resolves_and_validates_move_targets():
@@ -520,19 +523,19 @@ async def test_parse_party_mention_args_resolves_and_validates_move_targets():
     assert not missing_move.success
     assert isinstance(missing_move.error, PartyError)
     assert missing_move.error.code is PartyErrorCode.MEMBER_NOT_FOUND
-    assert missing_move.error.context.user_id == str(DEPARTED_ID)
+    assert assert_party_error_context(missing_move.error).user_id == str(DEPARTED_ID)
 
     bot_move = await parse_party_mention_args(context=ctx, args=f"move <@{BOT_ID}> src dst")
     assert not bot_move.success
     assert isinstance(bot_move.error, PartyError)
     assert bot_move.error.code is PartyErrorCode.BOT_TARGET
-    assert bot_move.error.context.is_system is False
+    assert assert_party_error_context(bot_move.error).is_system is False
 
     sys_move = await parse_party_mention_args(context=ctx, args=f"move <@{SYSTEM_ID}> src dst")
     assert not sys_move.success
     assert isinstance(sys_move.error, PartyError)
     assert sys_move.error.code is PartyErrorCode.BOT_TARGET
-    assert sys_move.error.context.is_system is True
+    assert assert_party_error_context(sys_move.error).is_system is True
 
 
 async def test_parse_party_mention_args_handles_availability_and_alias_first_rejection():
@@ -561,4 +564,4 @@ async def test_parse_party_mention_args_handles_availability_and_alias_first_rej
     assert bad_order.resolved_action == "availability"
     assert bad_order.error is not None
     assert bad_order.error.code is PartyErrorCode.PARSE_ALIAS_FIRST_USAGE
-    assert bad_order.error.context.token == "avail"
+    assert assert_party_error_context(bad_order.error).token == "avail"

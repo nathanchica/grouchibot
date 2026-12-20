@@ -114,7 +114,7 @@ async def _sleep_with(*, delay: float, sleep_fn: Callable[[float], Awaitable[Non
 
 
 def _validate_grace_window(*, grace_window: timedelta) -> timedelta:
-    if not isinstance(grace_window, timedelta) or grace_window <= timedelta(0):
+    if grace_window <= timedelta(0):
         raise ValueError("grace_window must be a positive timedelta")
     if grace_window > timedelta(days=1):
         raise ValueError("grace_window must not exceed 24 hours")

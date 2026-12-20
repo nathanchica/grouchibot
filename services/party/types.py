@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Final, Literal, Self
+from typing import Final, Literal
 from uuid import UUID
 
 import discord
@@ -32,22 +32,6 @@ from services.common import ServiceInputModel
 from services.context import GuildContext
 from utils.lock import KeyedAsyncLock
 from utils.types import UNSET
-
-type PartyId = UUID
-
-
-def normalize_party_id(value: object) -> PartyId:
-    """Normalizes a party identifier into a `UUID`."""
-    if isinstance(value, UUID):
-        return value
-    if isinstance(value, str):
-        stripped = value.strip()
-        try:
-            return UUID(stripped)
-        except ValueError:
-            pass
-    raise ValueError(f"party_id must be a valid UUID, got {value!r}")
-
 
 PartyCommandScope = Literal["all", "member", "leader_or_admin"]
 
@@ -89,27 +73,20 @@ class PartyActionContext(GuildContext):
 
 
 @dataclass(frozen=True, slots=True)
-class PartyRef:
-    """Unambiguous party lookup target: either immutable `party_id` or user-supplied `alias`."""
+class PartyById:
+    """Party lookup target identifying a party by its immutable UUID."""
 
-    party_id: PartyId | None = None
-    alias: str | None = None
+    party_id: UUID
 
-    def __post_init__(self) -> None:
-        if (self.party_id is None) == (self.alias is None):
-            raise ValueError("Exactly one of party_id or alias must be provided")
-        if self.party_id is not None and not isinstance(self.party_id, UUID):
-            object.__setattr__(self, "party_id", normalize_party_id(self.party_id))
 
-    @classmethod
-    def by_id(cls, party_id: PartyId | str) -> Self:
-        """Creates a PartyRef targeting an immutable party ID."""
-        return cls(party_id=normalize_party_id(party_id))
+@dataclass(frozen=True, slots=True)
+class PartyByAlias:
+    """Party lookup target identifying a party by a user-supplied alias (validated in service actions)."""
 
-    @classmethod
-    def by_alias(cls, alias: str) -> Self:
-        """Creates a PartyRef targeting a user-supplied party alias (validated in service actions)."""
-        return cls(alias=alias)
+    alias: str
+
+
+type PartyRef = PartyById | PartyByAlias
 
 
 class CreatePartyInput(ServiceInputModel):
@@ -391,7 +368,7 @@ class AvailablePartyMemberEntry:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "available_until_utc", ensure_utc_datetime(self.available_until_utc))
-        if not isinstance(self.remaining, timedelta) or self.remaining <= timedelta(0):
+        if self.remaining <= timedelta(0):
             raise ValueError("remaining must be a positive timedelta")
 
     @property

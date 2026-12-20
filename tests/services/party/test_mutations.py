@@ -33,6 +33,8 @@ from services.party.types import (
     CreatePartyInput,
     EditPartyInput,
     JoinPartyInput,
+    PartyByAlias,
+    PartyById,
     PartyRef,
 )
 from services.party.validation import map_party_validation_error
@@ -44,6 +46,7 @@ from tests.services.party.helpers import (
     OTHER_GUILD_ID,
     USER_2_ID,
     USER_3_ID,
+    assert_party_error_context,
     make_member,
     make_party_ctx,
     make_role_obj,
@@ -60,7 +63,7 @@ async def test_create_and_edit_server_party_rules_and_permissions(monkeypatch: p
     curr_time = datetime(2026, 12, 4, 10, 0, 0, tzinfo=UTC)
 
     with pytest.raises(ValidationError) as reserved_exc:
-        CreatePartyInput(name="Lucid", alias="CREATE", category="boss")
+        CreatePartyInput(name="Lucid", alias="CREATE", category=PartyCategory.BOSS)
     mapped_reserved = map_party_validation_error(error=reserved_exc.value)
     assert mapped_reserved is not None
     assert mapped_reserved[0].code is PartyErrorCode.ALIAS_RESERVED
@@ -71,8 +74,8 @@ async def test_create_and_edit_server_party_rules_and_permissions(monkeypatch: p
         data=CreatePartyInput(
             name="  Hard   Lucid\nRun ",
             alias="  Lucid_1 ",
-            category="boss",
-            access="public",
+            category=PartyCategory.BOSS,
+            access=PartyAccess.PUBLIC,
             description="  Min clear\nrun ",
             creator_bio="  Bishop\n270 ",
         ),
@@ -88,22 +91,23 @@ async def test_create_and_edit_server_party_rules_and_permissions(monkeypatch: p
         await create_server_party(
             ctx=make_party_ctx(),
             creator=USER_2_ID,
-            data=CreatePartyInput(name="Other", alias="LUCID_1", category="boss"),
+            data=CreatePartyInput(name="Other", alias="LUCID_1", category=PartyCategory.BOSS),
         )
     assert dup_exc.value.code is PartyErrorCode.ALREADY_EXISTS
-    assert dup_exc.value.context.alias == "lucid_1"
+    assert assert_party_error_context(dup_exc.value).alias == "lucid_1"
 
     await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         creator=USER_2_ID,
-        data=CreatePartyInput(name="Will Run", alias="will", category="boss"),
+        data=CreatePartyInput(name="Will Run", alias="will", category=PartyCategory.BOSS),
     )
 
     with pytest.raises(PartyError) as perm_exc:
-        await prepare_party_edit(ctx=make_party_ctx(), actor=outsider, party=PartyRef.by_alias("lucid_1"))
+        await prepare_party_edit(ctx=make_party_ctx(), actor=outsider, party=PartyByAlias("lucid_1"))
     assert perm_exc.value.code is PartyErrorCode.PERMISSION_DENIED
-    assert perm_exc.value.context.action == "edit"
-    assert perm_exc.value.context.is_leaderless is False
+    perm_ctx = assert_party_error_context(perm_exc.value)
+    assert perm_ctx.action == "edit"
+    assert perm_ctx.is_leaderless is False
 
     with pytest.raises(PartyError) as edit_perm_exc:
         await edit_server_party(
@@ -115,7 +119,7 @@ async def test_create_and_edit_server_party_rules_and_permissions(monkeypatch: p
     assert edit_perm_exc.value.code is PartyErrorCode.PERMISSION_DENIED
 
     # Leader can keep same normalized alias and clear description.
-    edit_ctx = await prepare_party_edit(ctx=make_party_ctx(), actor=leader, party=PartyRef.by_alias("LUCID_1"))
+    edit_ctx = await prepare_party_edit(ctx=make_party_ctx(), actor=leader, party=PartyByAlias("LUCID_1"))
     assert edit_ctx.party.alias == "lucid_1"
     edited_leader = await edit_server_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=1)),
@@ -145,7 +149,7 @@ async def test_create_and_edit_server_party_rules_and_permissions(monkeypatch: p
             changes=EditPartyInput(alias="will"),
         )
     assert rename_dup.value.code is PartyErrorCode.ALREADY_EXISTS
-    assert rename_dup.value.context.alias == "will"
+    assert assert_party_error_context(rename_dup.value).alias == "will"
 
     # Server admin can edit too even without being a party leader.
     edited_admin = await edit_server_party(
@@ -168,44 +172,40 @@ async def test_delete_server_party_permissions_and_cleanup(monkeypatch: pytest.M
     created = await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         creator=LEADER_ID,
-        data=CreatePartyInput(name="Quest Party", alias="quest", category="quest"),
+        data=CreatePartyInput(name="Quest Party", alias="quest", category=PartyCategory.QUEST),
     )
     assert created.party.id is not None
     await add_members_to_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=1)),
         actor=leader,
-        party=PartyRef.by_id(created.party.id),
+        party=PartyById(created.party.id),
         targets=[member],
     )
 
     with pytest.raises(PartyError) as prep_del_perm:
-        await prepare_party_delete(
-            ctx=make_party_ctx(curr_time=curr_time), actor=member, party=PartyRef.by_alias("quest")
-        )
+        await prepare_party_delete(ctx=make_party_ctx(curr_time=curr_time), actor=member, party=PartyByAlias("quest"))
     assert prep_del_perm.value.code is PartyErrorCode.PERMISSION_DENIED
     with pytest.raises(PartyError) as del_perm_exc:
-        await delete_server_party(
-            ctx=make_party_ctx(curr_time=curr_time), actor=member, party=PartyRef.by_alias("quest")
-        )
+        await delete_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=member, party=PartyByAlias("quest"))
     assert del_perm_exc.value.code is PartyErrorCode.PERMISSION_DENIED
 
     del_ctx = await prepare_party_delete(
-        ctx=make_party_ctx(curr_time=curr_time), actor=admin, party=PartyRef.by_alias("quest")
+        ctx=make_party_ctx(curr_time=curr_time), actor=admin, party=PartyByAlias("quest")
     )
     assert del_ctx.party.alias == "quest"
     assert del_ctx.party.id is not None
     deleted = await delete_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=admin,
-        party=PartyRef.by_id(del_ctx.party.id),
+        party=PartyById(del_ctx.party.id),
     )
     assert deleted.party.alias == "quest"
 
     with pytest.raises(PartyError) as info_nf:
-        await load_party_info_card(ctx=make_party_ctx(curr_time=curr_time), party=PartyRef.by_alias("quest"))
+        await load_party_info_card(ctx=make_party_ctx(curr_time=curr_time), party=PartyByAlias("quest"))
     assert info_nf.value.code is PartyErrorCode.PARTY_NOT_FOUND
     with pytest.raises(PartyError) as members_nf:
-        await load_party_members_page(ctx=make_party_ctx(curr_time=curr_time), party=PartyRef.by_alias("quest"))
+        await load_party_members_page(ctx=make_party_ctx(curr_time=curr_time), party=PartyByAlias("quest"))
     assert members_nf.value.code is PartyErrorCode.PARTY_NOT_FOUND
 
 
@@ -238,11 +238,12 @@ async def test_create_raises_party_not_found_on_concurrent_delete_and_delete_fet
         await create_server_party(
             ctx=make_party_ctx(guild=guild, curr_time=t0),
             creator=leader,
-            data=CreatePartyInput(name="Deleted Mid Create", alias="gone", category="other"),
+            data=CreatePartyInput(name="Deleted Mid Create", alias="gone", category=PartyCategory.OTHER),
         )
     assert exc_info.value.code is PartyErrorCode.PARTY_NOT_FOUND
-    assert exc_info.value.context.alias is None
-    assert exc_info.value.context.party_id is not None
+    exc_ctx = assert_party_error_context(exc_info.value)
+    assert exc_ctx.alias is None
+    assert exc_ctx.party_id is not None
     created_role.delete.assert_awaited_once_with(reason="Cleanup role for deleted party 'gone'")
 
     # 2. Normal create followed by immediate delete with uncached role still deletes via guild.fetch_role.
@@ -251,13 +252,13 @@ async def test_create_raises_party_not_found_on_concurrent_delete_and_delete_fet
     created = await create_server_party(
         ctx=make_party_ctx(guild=guild, curr_time=t0 + timedelta(seconds=1)),
         creator=leader,
-        data=CreatePartyInput(name="Quick Delete", alias="qdel", category="other"),
+        data=CreatePartyInput(name="Quick Delete", alias="qdel", category=PartyCategory.OTHER),
     )
     assert created.party.id is not None
     del_res = await delete_server_party(
         ctx=make_party_ctx(guild=guild, curr_time=t0 + timedelta(seconds=2)),
         actor=leader,
-        party=PartyRef.by_id(created.party.id),
+        party=PartyById(created.party.id),
     )
     assert del_res.role_warnings == ()
     guild.fetch_role.assert_awaited_with(created_role.id)
@@ -274,25 +275,25 @@ async def test_delete_party_invalidates_scheduler_with_earliest_temp_expiry(monk
     await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         creator=leader,
-        data=CreatePartyInput(name="Perm Only", alias="permdel", category="boss"),
+        data=CreatePartyInput(name="Perm Only", alias="permdel", category=PartyCategory.BOSS),
     )
     await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         creator=leader,
-        data=CreatePartyInput(name="With Temps", alias="tempdel", category="boss"),
+        data=CreatePartyInput(name="With Temps", alias="tempdel", category=PartyCategory.BOSS),
     )
     await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=u2,
-        party=PartyRef.by_alias("tempdel"),
-        data=JoinPartyInput(membership_type="temporary", raw_duration="30m"),
+        party=PartyByAlias("tempdel"),
+        data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="30m"),
     )
     await add_members_to_party(
         ctx=make_party_ctx(curr_time=curr_time),
         actor=leader,
-        party=PartyRef.by_alias("tempdel"),
+        party=PartyByAlias("tempdel"),
         targets=[u3],
-        data=AddPartyMembersInput(membership_type="temporary", raw_duration="10m"),
+        data=AddPartyMembersInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="10m"),
     )
 
     mock_scheduler = MagicMock(spec=PartyExpirationScheduler)
@@ -302,7 +303,7 @@ async def test_delete_party_invalidates_scheduler_with_earliest_temp_expiry(monk
     await delete_server_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=1)),
         actor=leader,
-        party=PartyRef.by_alias("permdel"),
+        party=PartyByAlias("permdel"),
     )
     mock_scheduler.invalidate_expiry.assert_not_called()
 
@@ -310,7 +311,7 @@ async def test_delete_party_invalidates_scheduler_with_earliest_temp_expiry(monk
     await delete_server_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=1)),
         actor=leader,
-        party=PartyRef.by_alias("tempdel"),
+        party=PartyByAlias("tempdel"),
     )
     mock_scheduler.invalidate_expiry.assert_called_once_with(cleared_expires_at=curr_time + timedelta(minutes=10))
 
@@ -328,19 +329,19 @@ async def test_prepare_and_update_party_channel_permissions_validation_and_confl
     p1 = await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         creator=leader,
-        data=CreatePartyInput(name="Alpha", alias="alpha", category="boss"),
+        data=CreatePartyInput(name="Alpha", alias="alpha", category=PartyCategory.BOSS),
     )
     assert p1.party.id is not None
     await add_members_to_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=1)),
         actor=leader,
-        party=PartyRef.by_id(p1.party.id),
+        party=PartyById(p1.party.id),
         targets=[member],
     )
     p2 = await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=2)),
         creator=member,
-        data=CreatePartyInput(name="Beta", alias="beta", category="boss"),
+        data=CreatePartyInput(name="Beta", alias="beta", category=PartyCategory.BOSS),
     )
     assert p2.party.id is not None
 
@@ -356,29 +357,30 @@ async def test_prepare_and_update_party_channel_permissions_validation_and_confl
             await prepare_party_channel_edit(
                 ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=3)),
                 actor=unauthorized,
-                party=PartyRef.by_alias("alpha"),
+                party=PartyByAlias("alpha"),
             )
         assert prep_perm.value.code is PartyErrorCode.PERMISSION_DENIED
-        assert prep_perm.value.context.action == "channel"
-        assert prep_perm.value.context.alias == "alpha"
-        assert prep_perm.value.context.is_leaderless is False
+        prep_perm_ctx = assert_party_error_context(prep_perm.value)
+        assert prep_perm_ctx.action == "channel"
+        assert prep_perm_ctx.alias == "alpha"
+        assert prep_perm_ctx.is_leaderless is False
 
         with pytest.raises(PartyError) as upd_perm:
             await update_party_channel(
                 ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=3)),
                 actor=unauthorized,
-                party=PartyRef.by_id(p1.party.id),
+                party=PartyById(p1.party.id),
                 channel=text_chan,
             )
         assert upd_perm.value.code is PartyErrorCode.PERMISSION_DENIED
-        assert upd_perm.value.context.action == "channel"
+        assert assert_party_error_context(upd_perm.value).action == "channel"
 
     # Missing party returns PARTY_NOT_FOUND.
     with pytest.raises(PartyError) as missing_exc:
         await prepare_party_channel_edit(
             ctx=make_party_ctx(curr_time=curr_time),
             actor=leader,
-            party=PartyRef.by_alias("missing"),
+            party=PartyByAlias("missing"),
         )
     assert missing_exc.value.code is PartyErrorCode.PARTY_NOT_FOUND
 
@@ -388,17 +390,17 @@ async def test_prepare_and_update_party_channel_permissions_validation_and_confl
             await update_party_channel(
                 ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=4)),
                 actor=leader,
-                party=PartyRef.by_id(p1.party.id),
+                party=PartyById(p1.party.id),
                 channel=bad_chan,
             )
         assert bad_exc.value.code is PartyErrorCode.CHANNEL_INVALID_TYPE
-        assert bad_exc.value.context.channel_id == str(bad_chan.id)
+        assert assert_party_error_context(bad_exc.value).channel_id == str(bad_chan.id)
 
     # Leader can prepare and attach a text channel.
     prep = await prepare_party_channel_edit(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=5)),
         actor=leader,
-        party=PartyRef.by_alias("alpha"),
+        party=PartyByAlias("alpha"),
     )
     assert prep.party.channel_id is None
     assert prep.role_warnings == ()
@@ -406,7 +408,7 @@ async def test_prepare_and_update_party_channel_permissions_validation_and_confl
     res_attach = await update_party_channel(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=6)),
         actor=leader,
-        party=PartyRef.by_id(p1.party.id),
+        party=PartyById(p1.party.id),
         channel=text_chan,
     )
     assert res_attach.changed is True
@@ -419,7 +421,7 @@ async def test_prepare_and_update_party_channel_permissions_validation_and_confl
         res_noop = await update_party_channel(
             ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=7)),
             actor=leader,
-            party=PartyRef.by_id(p1.party.id),
+            party=PartyById(p1.party.id),
             channel=text_chan,
         )
     mock_update.assert_not_awaited()
@@ -431,18 +433,18 @@ async def test_prepare_and_update_party_channel_permissions_validation_and_confl
     await leave_server_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=8)),
         actor=leader,
-        party=PartyRef.by_id(p1.party.id),
+        party=PartyById(p1.party.id),
     )
     non_member_prep = await prepare_party_channel_edit(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=9)),
         actor=leader,
-        party=PartyRef.by_id(p1.party.id),
+        party=PartyById(p1.party.id),
     )
     assert non_member_prep.party.channel_id == text_chan.id
     res_thread = await update_party_channel(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=10)),
         actor=leader,
-        party=PartyRef.by_id(p1.party.id),
+        party=PartyById(p1.party.id),
         channel=public_thread,
     )
     assert res_thread.changed is True
@@ -453,7 +455,7 @@ async def test_prepare_and_update_party_channel_permissions_validation_and_confl
     res_private_thread = await update_party_channel(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=11)),
         actor=admin,
-        party=PartyRef.by_id(p1.party.id),
+        party=PartyById(p1.party.id),
         channel=private_thread,
     )
     assert res_private_thread.changed is True
@@ -465,12 +467,13 @@ async def test_prepare_and_update_party_channel_permissions_validation_and_confl
         await update_party_channel(
             ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=12)),
             actor=member,
-            party=PartyRef.by_id(p2.party.id),
+            party=PartyById(p2.party.id),
             channel=private_thread,
         )
     assert conflict_exc.value.code is PartyErrorCode.CHANNEL_ALREADY_ATTACHED
-    assert conflict_exc.value.context.channel_id == str(private_thread.id)
-    assert conflict_exc.value.context.conflict_alias == "alpha"
+    conflict_ctx = assert_party_error_context(conflict_exc.value)
+    assert conflict_ctx.channel_id == str(private_thread.id)
+    assert conflict_ctx.conflict_alias == "alpha"
     assert store.parties[p1.party.id].channel_id == private_thread.id
     assert store.parties[p2.party.id].channel_id is None
 
@@ -479,7 +482,7 @@ async def test_prepare_and_update_party_channel_permissions_validation_and_confl
     other_party = await create_server_party(
         ctx=other_ctx,
         creator=outsider,
-        data=CreatePartyInput(name="Other Server", alias="other", category="boss"),
+        data=CreatePartyInput(name="Other Server", alias="other", category=PartyCategory.BOSS),
     )
     assert other_party.party.id is not None
     other_server_chan = SimpleNamespace(
@@ -491,7 +494,7 @@ async def test_prepare_and_update_party_channel_permissions_validation_and_confl
     other_res = await update_party_channel(
         ctx=other_ctx,
         actor=outsider,
-        party=PartyRef.by_id(other_party.party.id),
+        party=PartyById(other_party.party.id),
         channel=other_server_chan,
     )
     assert other_res.party.channel_id == private_thread.id
@@ -507,18 +510,19 @@ async def test_prepare_and_update_party_channel_permissions_validation_and_confl
         await update_party_channel(
             ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=13)),
             actor=member,
-            party=PartyRef.by_id(p2.party.id),
+            party=PartyById(p2.party.id),
             channel=private_thread,
         )
     assert race_exc.value.code is PartyErrorCode.CHANNEL_ALREADY_ATTACHED
-    assert race_exc.value.context.channel_id == str(private_thread.id)
-    assert race_exc.value.context.conflict_alias is None
+    race_ctx = assert_party_error_context(race_exc.value)
+    assert race_ctx.channel_id == str(private_thread.id)
+    assert race_ctx.conflict_alias is None
 
     # Clearing sets channel_id=None and frees the channel for another party in the server.
     res_clear = await update_party_channel(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=14)),
         actor=leader,
-        party=PartyRef.by_id(p1.party.id),
+        party=PartyById(p1.party.id),
         channel=None,
     )
     assert res_clear.changed is True
@@ -530,7 +534,7 @@ async def test_prepare_and_update_party_channel_permissions_validation_and_confl
         res_clear_noop = await update_party_channel(
             ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=15)),
             actor=admin,
-            party=PartyRef.by_id(p1.party.id),
+            party=PartyById(p1.party.id),
             channel=None,
         )
     mock_clear_noop.assert_not_awaited()
@@ -541,7 +545,7 @@ async def test_prepare_and_update_party_channel_permissions_validation_and_confl
     res_beta = await update_party_channel(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=16)),
         actor=member,
-        party=PartyRef.by_id(p2.party.id),
+        party=PartyById(p2.party.id),
         channel=private_thread,
     )
     assert res_beta.party.channel_id == private_thread.id
@@ -550,22 +554,22 @@ async def test_prepare_and_update_party_channel_permissions_validation_and_confl
     await demote_leaders_from_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=17)),
         actor=admin,
-        party=PartyRef.by_id(p1.party.id),
+        party=PartyById(p1.party.id),
         targets=[leader],
     )
     with pytest.raises(PartyError) as leaderless_exc:
         await prepare_party_channel_edit(
             ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=18)),
             actor=member,
-            party=PartyRef.by_id(p1.party.id),
+            party=PartyById(p1.party.id),
         )
     assert leaderless_exc.value.code is PartyErrorCode.PERMISSION_DENIED
-    assert leaderless_exc.value.context.is_leaderless is True
+    assert assert_party_error_context(leaderless_exc.value).is_leaderless is True
 
     admin_prep = await prepare_party_channel_edit(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=18)),
         actor=admin,
-        party=PartyRef.by_id(p1.party.id),
+        party=PartyById(p1.party.id),
     )
     assert admin_prep.party.id == p1.party.id
 
@@ -575,7 +579,7 @@ async def test_prepare_and_update_party_channel_permissions_validation_and_confl
             update_party_channel(
                 ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=20)),
                 actor=member,
-                party=PartyRef.by_id(p2.party.id),
+                party=PartyById(p2.party.id),
                 channel=None,
             )
         )
@@ -590,7 +594,7 @@ async def test_prepare_and_update_party_channel_permissions_validation_and_confl
     with pytest.raises(PartyError) as demoted_exc:
         await pending_update
     assert demoted_exc.value.code is PartyErrorCode.PERMISSION_DENIED
-    assert demoted_exc.value.context.is_leaderless is True
+    assert assert_party_error_context(demoted_exc.value).is_leaderless is True
     assert store.parties[p2.party.id].channel_id == private_thread.id
 
 
@@ -615,7 +619,7 @@ async def test_update_party_channel_reconciles_expired_member_roles_and_survives
     created = await create_server_party(
         ctx=make_party_ctx(curr_time=curr_time),
         creator=leader,
-        data=CreatePartyInput(name="Role Party", alias="rnm", category="boss"),
+        data=CreatePartyInput(name="Role Party", alias="rnm", category=PartyCategory.BOSS),
     )
     assert created.party.id is not None
     store.parties[created.party.id].role_id = party_role.id
@@ -623,11 +627,11 @@ async def test_update_party_channel_reconciles_expired_member_roles_and_survives
     await join_server_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=1)),
         actor=temp_member,
-        party=PartyRef.by_id(created.party.id),
-        data=JoinPartyInput(membership_type="temporary", raw_duration="5m"),
+        party=PartyById(created.party.id),
+        data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="5m"),
     )
 
-    # Concurrent rename does not break PartyRef.by_id updates, and expired member roles are reconciled on no-op too.
+    # Concurrent rename does not break PartyById updates, and expired member roles are reconciled on no-op too.
     await edit_server_party(
         ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=2)),
         actor=leader,
@@ -639,7 +643,7 @@ async def test_update_party_channel_reconciles_expired_member_roles_and_survives
     noop_res = await update_party_channel(
         ctx=make_party_ctx(guild=guild, curr_time=curr_time + timedelta(minutes=6)),
         actor=leader,
-        party=PartyRef.by_id(created.party.id),
+        party=PartyById(created.party.id),
         channel=None,
     )
     assert noop_res.changed is False
@@ -655,7 +659,7 @@ async def test_update_party_channel_reconciles_expired_member_roles_and_survives
         await update_party_channel(
             ctx=make_party_ctx(guild=guild, curr_time=curr_time + timedelta(minutes=7)),
             actor=leader,
-            party=PartyRef.by_id(created.party.id),
+            party=PartyById(created.party.id),
             channel=channel_obj,
         )
     assert del_exc.value.code is PartyErrorCode.PARTY_NOT_FOUND
@@ -680,7 +684,8 @@ async def test_party_mutations_reject_rotation_parties(monkeypatch: pytest.Monke
     )
     store.parties[rot_party.id] = rot_party
 
-    for ref in (PartyRef.by_alias("grind"), PartyRef.by_id(rot_party.id)):
+    refs: tuple[PartyRef, ...] = (PartyByAlias("grind"), PartyById(rot_party.id))
+    for ref in refs:
         for action, coro_fn in (
             ("edit", lambda r=ref: prepare_party_edit(ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=r)),
             (
@@ -707,8 +712,9 @@ async def test_party_mutations_reject_rotation_parties(monkeypatch: pytest.Monke
             with pytest.raises(PartyError) as exc:
                 await coro_fn()
             assert exc.value.code is PartyErrorCode.ROTATION_PARTY
-            assert exc.value.context.action == action
-            assert exc.value.context.channel_id == "888003"
+            exc_ctx = assert_party_error_context(exc.value)
+            assert exc_ctx.action == action
+            assert exc_ctx.channel_id == "888003"
 
     with pytest.raises(PartyError) as edit_exc:
         await edit_server_party(
@@ -718,6 +724,6 @@ async def test_party_mutations_reject_rotation_parties(monkeypatch: pytest.Monke
             changes=EditPartyInput(name="Renamed"),
         )
     assert edit_exc.value.code is PartyErrorCode.ROTATION_PARTY
-    assert edit_exc.value.context.action == "edit"
+    assert assert_party_error_context(edit_exc.value).action == "edit"
     assert rot_party.id in store.parties
     assert store.parties[rot_party.id].name == "Grind Rotation"

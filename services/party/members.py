@@ -1,6 +1,7 @@
 import logging
 from collections.abc import Sequence
 from datetime import datetime
+from uuid import UUID
 
 import discord
 
@@ -61,7 +62,7 @@ from services.party.types import (
     LeavePartyResult,
     PartyActionContext,
     PartyAddContext,
-    PartyId,
+    PartyById,
     PartyJoinContext,
     PartyRef,
     PartyRoleWarningCode,
@@ -249,7 +250,7 @@ async def update_party_self_info(
     *,
     ctx: GuildContext,
     actor: UserTarget,
-    party_id: PartyId | str,
+    party_id: UUID,
     bio: str | UnsetType | None = UNSET,
     upgrade_to_permanent: bool = False,
 ) -> UpdatePartySelfResult:
@@ -262,7 +263,7 @@ async def update_party_self_info(
 
     async with acquire_locked_party(
         ctx=party_ctx,
-        party=PartyRef.by_id(party_id),
+        party=PartyById(party_id),
         expired_warnings_out=expired_warnings,
         action="self",
     ) as (party_oid, _, loaded, locked_now):
@@ -721,34 +722,32 @@ async def sweep_expired_party_members(
                     user_type=MetricUserType.SYSTEM,
                     delta=len(entry.user_ids),
                 )
-    if result.expired_by_party and bot is not None:
-        get_guild = getattr(bot, "get_guild", None)
-        if callable(get_guild):
-            for entry in result.expired_by_party:
-                if entry.role_id is None or not entry.user_ids:
-                    continue
-                guild = get_guild(entry.server_id)
-                if guild is None:
-                    continue
-                entry_ctx = PartyActionContext(
-                    guild_id=entry.server_id,
-                    guild=guild,
-                    bot=bot,
-                    curr_time=curr_time,
-                    locks=locks,
+    if result.expired_by_party and bot is not None and callable(getattr(bot, "get_guild", None)):
+        for entry in result.expired_by_party:
+            if entry.role_id is None or not entry.user_ids:
+                continue
+            guild = bot.get_guild(entry.server_id)
+            if guild is None:
+                continue
+            entry_ctx = PartyActionContext(
+                guild_id=entry.server_id,
+                guild=guild,
+                bot=bot,
+                curr_time=curr_time,
+                locks=locks,
+            )
+            entry_warnings = await unassign_expired_entries_reconciled(
+                ctx=entry_ctx,
+                expired_entries=(entry,),
+            )
+            if entry_warnings:
+                logger.warning(
+                    "Failed to unassign expired party role %s for party %r in server %s: %s",
+                    entry.role_id,
+                    entry.alias,
+                    entry.server_id,
+                    ", ".join(entry_warnings),
                 )
-                entry_warnings = await unassign_expired_entries_reconciled(
-                    ctx=entry_ctx,
-                    expired_entries=(entry,),
-                )
-                if entry_warnings:
-                    logger.warning(
-                        "Failed to unassign expired party role %s for party %r in server %s: %s",
-                        entry.role_id,
-                        entry.alias,
-                        entry.server_id,
-                        ", ".join(entry_warnings),
-                    )
     if result.members_deleted > 0:
         logger.info(
             "Silently pruned %s expired temporary party member(s) across %s party(s)",

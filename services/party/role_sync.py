@@ -3,6 +3,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
+from uuid import UUID
 
 import discord
 
@@ -19,7 +20,7 @@ from services.party.roles import (
     unassign_expired_party_roles,
     unassign_party_role_from_members,
 )
-from services.party.types import PartyActionContext, PartyId, PartyRoleWarningCode
+from services.party.types import PartyActionContext, PartyRoleWarningCode
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,7 @@ def merge_role_warnings(*warning_groups: Sequence[PartyRoleWarningCode]) -> tupl
 class MemberRoleSyncSpec:
     """Parameters describing a reconciled per-member party role sync operation."""
 
-    party_id: PartyId
+    party_id: UUID
     fallback_role_id: int | None
     user_ids: Sequence[int]
     expected_member: bool
@@ -58,7 +59,7 @@ class MemberRoleSyncSpec:
 async def sync_party_role_rename(
     *,
     ctx: PartyActionContext,
-    party_id: PartyId,
+    party_id: UUID,
     role_prefix: str | None = None,
     mentionable: bool | None = None,
     reason: str | None = None,
@@ -99,7 +100,7 @@ async def sync_party_role_rename(
 async def sync_party_role_delete(
     *,
     ctx: PartyActionContext,
-    party_id: PartyId,
+    party_id: UUID,
     role_id: int | None,
     alias: str,
     reason: str | None = None,

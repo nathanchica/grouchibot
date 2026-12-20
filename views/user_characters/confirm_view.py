@@ -1,4 +1,5 @@
 import logging
+from typing import assert_never
 
 import discord
 
@@ -6,7 +7,12 @@ from data.user_characters.models import UserCharacter
 from services.errors import AdminPermissionError
 from services.user_characters.actions import add_user_character
 from services.user_characters.errors import UserCharactersError, UserCharactersErrorCode
-from services.user_characters.types import PrepareAddUserCharacterResult
+from services.user_characters.types import (
+    FoundCharacterRegistration,
+    MissingCharacterRegistration,
+    PrepareAddUserCharacterResult,
+    UnavailableCharacterRegistration,
+)
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from views.common import (
@@ -68,10 +74,13 @@ class _ConfirmRegisterButton(discord.ui.Button["CharacterRegisterConfirmView"]):
         view._is_busy = True
         try:
             ctx = view.sync_guild_context(interaction=interaction)
-            lookup_result = view.prepared.lookup_result
-            classicrank_snapshot = (
-                lookup_result.character if lookup_result is not None and not lookup_result.is_stale else None
-            )
+            match view.prepared:
+                case FoundCharacterRegistration(lookup_result=lookup_result):
+                    classicrank_snapshot = None if lookup_result.is_stale else lookup_result.character
+                case MissingCharacterRegistration() | UnavailableCharacterRegistration():
+                    classicrank_snapshot = None
+                case _:
+                    assert_never(view.prepared)
             try:
                 result = await add_user_character(
                     user=view.target_user if view.target_user is not None else interaction.user,
@@ -206,25 +215,28 @@ class CharacterRegisterConfirmView(ViewContextMixin, discord.ui.LayoutView):
 
     def render_layout(self, *, status_message: str) -> None:
         """Builds or updates the confirmation card container with the given status text."""
-        if self.prepared.lookup_result is not None:
-            profile = build_character_profile_items(result=self.prepared.lookup_result)
-            self.thumbnail = profile.thumbnail
-            self.profile_section = profile.profile_section
-            container_items: list[discord.ui.Item] = [
-                *profile.items,
-                discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-                discord.ui.TextDisplay(status_message),
-                discord.ui.ActionRow(self.confirm_button, self.cancel_button),
-            ]
-        else:
-            self.thumbnail = None
-            self.profile_section = None
-            container_items = [
-                discord.ui.TextDisplay(format_unverified_character_header(character_name=self.character_name)),
-                discord.ui.TextDisplay(status_message),
-                discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-                discord.ui.ActionRow(self.confirm_button, self.cancel_button),
-            ]
+        match self.prepared:
+            case FoundCharacterRegistration(lookup_result=lookup_result):
+                profile = build_character_profile_items(result=lookup_result)
+                self.thumbnail = profile.thumbnail
+                self.profile_section = profile.profile_section
+                container_items: list[discord.ui.Item] = [
+                    *profile.items,
+                    discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+                    discord.ui.TextDisplay(status_message),
+                    discord.ui.ActionRow(self.confirm_button, self.cancel_button),
+                ]
+            case MissingCharacterRegistration() | UnavailableCharacterRegistration():
+                self.thumbnail = None
+                self.profile_section = None
+                container_items = [
+                    discord.ui.TextDisplay(format_unverified_character_header(character_name=self.character_name)),
+                    discord.ui.TextDisplay(status_message),
+                    discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+                    discord.ui.ActionRow(self.confirm_button, self.cancel_button),
+                ]
+            case _:
+                assert_never(self.prepared)
 
         self.container = discord.ui.Container(
             *container_items,

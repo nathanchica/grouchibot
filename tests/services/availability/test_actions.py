@@ -33,6 +33,7 @@ from services.availability import actions
 from services.availability.errors import (
     AvailabilityError,
     AvailabilityErrorCode,
+    AvailabilityErrorContext,
     AvailabilityParseIssueCode,
 )
 from services.availability.types import (
@@ -46,7 +47,7 @@ from services.availability.types import (
     UtcAvailabilityInterval,
 )
 from services.context import GuildContext
-from services.errors import EMPTY_ERROR_CONTEXT, AdminPermissionError, CommonErrorCode
+from services.errors import AdminPermissionError, CommonErrorCode
 from utils.lock import KeyedAsyncLock
 from utils.metrics import MetricsCollector, set_metrics_collector
 from utils.timezone import get_timezone_info
@@ -55,7 +56,7 @@ from utils.timezone import get_timezone_info
 def test_availability_error_constructors_and_dtos() -> None:
     guild_err = AvailabilityError.guild_only()
     assert guild_err.code is CommonErrorCode.GUILD_ONLY
-    assert guild_err.context is EMPTY_ERROR_CONTEXT
+    assert guild_err.context == AvailabilityErrorContext()
 
     tz_err = AvailabilityError.timezone_required(user_id=222)
     assert tz_err.code is AvailabilityErrorCode.TIMEZONE_REQUIRED
@@ -142,11 +143,11 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
 
     # Boolean and bot targets rejected
     with pytest.raises(TypeError, match="not bool"):
-        await actions.load_availability_view(target_user=True, curr_time=curr_time)  # type: ignore[arg-type]
+        await actions.load_availability_view(target_user=True, curr_time=curr_time)
 
     with pytest.raises(AvailabilityError) as bot_exc:
         await actions.load_availability_view(
-            target_user=SimpleNamespace(id=999, bot=True, system=False),  # type: ignore[arg-type]
+            target_user=MagicMock(spec=discord.Member, id=999, bot=True, system=False),
             curr_time=curr_time,
         )
     assert bot_exc.value.code is AvailabilityErrorCode.BOT_TARGET
@@ -376,6 +377,7 @@ async def test_prepare_and_save_prepared_weekly_and_special_actions(monkeypatch:
     assert span_exc.value.context.issues[0].resolved_date == date(2026, 12, 18)
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters, _, _ = flush_mock.await_args.args
     counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
     assert counter_map[(111, MetricName.USER_AVAILABILITY_WEEKLY_UPDATED)] == (1, MetricUserType.UNKNOWN)
@@ -425,6 +427,7 @@ async def test_clear_and_sweep_actions(monkeypatch: pytest.MonkeyPatch) -> None:
     sweep_mock.assert_awaited_once_with(cutoff_date=date(2026, 12, 8))
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters, _, _ = flush_mock.await_args.args
     counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
     assert counter_map[(111, MetricName.USER_AVAILABILITY_CLEARED)] == (1, MetricUserType.UNKNOWN)
@@ -640,6 +643,7 @@ async def test_pause_and_unpause_user_availability_self_admin_and_locks(
     assert any("Admin 999 paused availability for user 333 in server 111" in rec.message for rec in caplog.records)
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters, _, _ = flush_mock.await_args.args
     counter_map = {(c.server_id, c.metric_key, c.user_type): c.delta for c in counters}
     assert counter_map == {

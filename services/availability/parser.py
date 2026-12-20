@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 from lark import Lark, Token, Transformer, UnexpectedInput
 
@@ -321,7 +321,8 @@ def parse_availability_schedule(
 
     for segment in segments:
         try:
-            parsed_rules: tuple[_ParsedRule, ...] = _AVAILABILITY_LARK_PARSER.parse(segment.text)  # type: ignore[assignment]
+            # Lark's type stub returns ParseTree even when the inline transformer yields tuple[_ParsedRule, ...].
+            parsed_rules = cast(tuple[_ParsedRule, ...], _AVAILABILITY_LARK_PARSER.parse(segment.text))
         except UnexpectedInput as err:
             total_rule_count += 1
             issues.append(

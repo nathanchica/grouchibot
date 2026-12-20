@@ -9,6 +9,7 @@ import portion
 from data.availability.queries import get_users_availability
 from data.availability.types import UserAvailabilityBatchEntry
 from data.common.validators import ensure_utc_datetime
+from services.availability.intervals import extract_bounded_int_bounds
 from services.availability.types import (
     AVAILABILITY_FIND_LOOKAHEAD_DAYS,
     DAYS_PER_WEEK,
@@ -30,6 +31,16 @@ from services.availability.types import (
 _BATCH_OVERRIDE_DATE_BUFFER_DAYS: Final[int] = 2
 
 logger = logging.getLogger(__name__)
+
+
+def _extract_bounded_datetime_bounds(*, atomic: portion.Interval) -> tuple[datetime, datetime]:
+    """Extracts finite `datetime` `(lower, upper)` endpoints from a non-empty atomic `portion.Interval`."""
+    lower = atomic.lower
+    upper = atomic.upper
+    # Guard against portion's +/-inf sentinel bounds on empty or unbounded intervals.
+    if not isinstance(lower, datetime) or not isinstance(upper, datetime):
+        raise ValueError(f"Expected bounded datetime interval, got [{lower!r}, {upper!r})")
+    return lower, upper
 
 
 def _find_offset_transition_utc(*, start_utc: datetime, end_utc: datetime, tz: ZoneInfo) -> datetime:
@@ -205,7 +216,10 @@ def project_user_availability_in_utc(
     clipped = combined & portion.closedopen(start_utc, end_utc)
     if clipped.empty:
         return ()
-    return tuple(UtcAvailabilityInterval(start_utc=atomic.lower, end_utc=atomic.upper) for atomic in clipped)
+    return tuple(
+        UtcAvailabilityInterval(start_utc=lower, end_utc=upper)
+        for lower, upper in (_extract_bounded_datetime_bounds(atomic=atomic) for atomic in clipped)
+    )
 
 
 def _local_end_minute(*, instant_utc: datetime, tz: ZoneInfo) -> int:
@@ -231,8 +245,7 @@ def _slice_utc_interval_into_display_day(
 
     minute_intervals = portion.empty()
     for atomic in day_clipped:
-        a_utc: datetime = atomic.lower
-        b_utc: datetime = atomic.upper
+        a_utc, b_utc = _extract_bounded_datetime_bounds(atomic=atomic)
         local_a = a_utc.astimezone(tz)
         start_min = local_a.hour * 60 + local_a.minute
         a_offset = local_a.utcoffset()
@@ -261,7 +274,8 @@ def _slice_utc_interval_into_display_day(
     if minute_intervals.empty:
         return ()
     return tuple(
-        ProjectedDisplayWindow(start_minute=int(part.lower), end_minute=int(part.upper)) for part in minute_intervals
+        ProjectedDisplayWindow(start_minute=start_m, end_minute=end_m)
+        for start_m, end_m in (extract_bounded_int_bounds(atomic=part) for part in minute_intervals)
     )
 
 
@@ -536,8 +550,6 @@ async def resolve_available_users_at_utc(
     lookahead_days: int = AVAILABILITY_FIND_LOOKAHEAD_DAYS,
 ) -> tuple[AvailableUserWindow, ...]:
     """Finds users in `user_ids` available at `target_utc` and computes their remaining continuous duration."""
-    if not isinstance(target_utc, datetime):
-        raise ValueError("target_utc must be a datetime")
     window_start_utc = ensure_utc_datetime(target_utc)
     lookahead = require_positive_int(value=lookahead_days, name="lookahead_days")
 

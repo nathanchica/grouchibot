@@ -28,7 +28,7 @@ from services.party.move import move_member_between_parties
 from services.party.mutations import prepare_party_delete, prepare_party_edit
 from services.party.parser import ParsedPartyMentionCommand, parse_party_mention_args
 from services.party.queries import load_party_info_card, load_server_parties_page
-from services.party.types import PartyRef
+from services.party.types import PartyByAlias
 from utils.interactions import send_non_pinging_reply
 from views.availability.formatting import format_availability_error_message
 from views.common import ViewContext
@@ -70,10 +70,10 @@ async def _send_party_view_reply(
         mark_mention_command_succeeded(context=context)
 
 
-def _require_command_alias(*, command: ParsedPartyMentionCommand) -> PartyRef:
+def _require_command_alias(*, command: ParsedPartyMentionCommand) -> PartyByAlias:
     if command.alias is None:
         raise ValueError(f"Party alias is required for mention action {command.action!r}")
-    return PartyRef.by_alias(command.alias)
+    return PartyByAlias(command.alias)
 
 
 async def _dispatch_mention_party_view_or_action(
@@ -262,8 +262,8 @@ async def _dispatch_mention_party_view_or_action(
         outcome = await move_member_between_parties(
             ctx=ctx,
             actor=context.author,
-            from_party=PartyRef.by_alias(command.from_alias),
-            to_party=PartyRef.by_alias(command.to_alias),
+            from_party=PartyByAlias(command.from_alias),
+            to_party=PartyByAlias(command.to_alias),
             target=command.targets[0],
         )
         changed = outcome.removed_from_source or outcome.added_to_destination

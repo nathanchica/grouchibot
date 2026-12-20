@@ -2,7 +2,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from services.errors import EMPTY_ERROR_CONTEXT, AdminPermissionError
 from services.timeout.errors import TimeoutCode, TimeoutErrorCode, TimeoutErrorContext, TimeoutServiceError
 from tests.factories import make_user_timeout
 from utils.duration import DurationErrorCode, DurationErrorContext
@@ -51,7 +50,7 @@ def test_format_timeout_error_message_covers_all_supported_errors() -> None:
 
     with pytest.raises(TypeError, match="Unsupported timeout error"):
         format_timeout_error_message(
-            error=TimeoutServiceError(code=DurationErrorCode.MISSING, context=EMPTY_ERROR_CONTEXT)  # type: ignore[arg-type]
+            error=TimeoutServiceError(code=DurationErrorCode.MISSING, context=TimeoutErrorContext())
         )
 
     no_dur_msg = _format(TimeoutServiceError.member_not_found(token="ghost", has_duration=False))
@@ -73,9 +72,6 @@ def test_format_timeout_error_message_covers_all_supported_errors() -> None:
         format_timeout_error_message(
             error=TimeoutServiceError(code=TimeoutErrorCode.INVALID_USAGE, context=TimeoutErrorContext())
         )
-
-    with pytest.raises(TypeError, match="Unsupported timeout error"):
-        format_timeout_error_message(error=AdminPermissionError())  # type: ignore[arg-type]
 
     with pytest.raises(TypeError, match="Unsupported timeout error"):
         format_timeout_error_message(

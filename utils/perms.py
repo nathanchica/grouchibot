@@ -41,7 +41,7 @@ def is_role_blocked(*, user: object, blocked_role_ids: Iterable[int | str]) -> b
     return _user_has_role_id(user=user, role_id_set=_materialize_role_ids(blocked_role_ids))
 
 
-def has_moderate_members_permission(*, user: discord.User | discord.Member) -> bool:
+def has_moderate_members_permission(*, user: object) -> bool:
     """Returns True if the member holds Discord's moderate_members (or administrator) guild permission."""
     guild_permissions = getattr(user, "guild_permissions", None)
     return (
@@ -50,7 +50,7 @@ def has_moderate_members_permission(*, user: discord.User | discord.Member) -> b
     )
 
 
-def is_server_admin(*, user: discord.User | discord.Member, admin_role_ids: Iterable[int | str]) -> bool:
+def is_server_admin(*, user: object, admin_role_ids: Iterable[int | str]) -> bool:
     """Returns True if the user is authorized as a server admin.
 
     When `admin_role_ids` is non-empty, the user must hold at least one configured role.

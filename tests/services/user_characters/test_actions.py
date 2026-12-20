@@ -35,7 +35,7 @@ from services.classicrank.types import (
     ClassicRankLookupSource,
 )
 from services.context import GuildContext
-from services.errors import EMPTY_ERROR_CONTEXT, AdminPermissionError, CommonErrorCode
+from services.errors import AdminPermissionError, CommonErrorCode
 from services.user_characters import actions
 from services.user_characters.errors import (
     UserCharactersError,
@@ -44,11 +44,12 @@ from services.user_characters.errors import (
 )
 from services.user_characters.types import (
     AddUserCharacterResult,
-    CharacterAddLookupStatus,
-    PrepareAddUserCharacterResult,
+    FoundCharacterRegistration,
+    MissingCharacterRegistration,
     RemoveUserCharacterResult,
     ServerCharacterEntry,
     ServerCharactersSnapshot,
+    UnavailableCharacterRegistration,
     UserCharactersSnapshot,
 )
 from utils.metrics import MetricsCollector, set_metrics_collector
@@ -57,7 +58,7 @@ from utils.metrics import MetricsCollector, set_metrics_collector
 def test_user_characters_error_constructors_and_frozen_dtos() -> None:
     guild_err = UserCharactersError.guild_only()
     assert guild_err.code is CommonErrorCode.GUILD_ONLY
-    assert guild_err.context is EMPTY_ERROR_CONTEXT
+    assert guild_err.context == UserCharactersErrorContext()
 
     missing_err = UserCharactersError.name_missing(action="add")
     assert missing_err.code is UserCharactersErrorCode.NAME_MISSING
@@ -126,39 +127,20 @@ def test_user_characters_error_constructors_and_frozen_dtos() -> None:
         fetched_at=datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC),
         source=ClassicRankLookupSource.API,
     )
-    prepare_found = PrepareAddUserCharacterResult(
-        character_name="Hero",
-        lookup_status=CharacterAddLookupStatus.FOUND,
-        lookup_result=lookup_res,
-    )
-    prepare_missing = PrepareAddUserCharacterResult(
-        character_name="Ghost",
-        lookup_status=CharacterAddLookupStatus.NOT_FOUND,
-    )
+    prepare_found = FoundCharacterRegistration(character_name="Hero", lookup_result=lookup_res)
+    prepare_missing = MissingCharacterRegistration(character_name="Ghost")
+    prepare_unavailable = UnavailableCharacterRegistration(character_name="Timeout")
     for obj, field_name, new_value in (
         (snapshot, "max_characters", 20),
         (add_res, "character", char),
         (remove_res, "character", char),
         (prepare_found, "character_name", "Other"),
-        (prepare_missing, "lookup_status", CharacterAddLookupStatus.UNAVAILABLE),
+        (prepare_missing, "character_name", "Other"),
+        (prepare_unavailable, "character_name", "Other"),
     ):
         assert dataclasses.is_dataclass(obj)
         with pytest.raises(dataclasses.FrozenInstanceError):
             setattr(obj, field_name, new_value)
-
-    with pytest.raises(ValueError, match="lookup_result is required"):
-        PrepareAddUserCharacterResult(
-            character_name="Hero",
-            lookup_status=CharacterAddLookupStatus.FOUND,
-            lookup_result=None,
-        )
-    for non_found_status in (CharacterAddLookupStatus.NOT_FOUND, CharacterAddLookupStatus.UNAVAILABLE):
-        with pytest.raises(ValueError, match="lookup_result must be None"):
-            PrepareAddUserCharacterResult(
-                character_name="Hero",
-                lookup_status=non_found_status,
-                lookup_result=lookup_res,
-            )
 
 
 def test_validate_character_name_normalizes_and_rejects_invalid() -> None:
@@ -384,6 +366,7 @@ async def test_add_user_character_persists_translates_errors_and_records_metrics
     fail_create_mock.assert_not_awaited()
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters, _, _ = flush_mock.await_args.args
     counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
     assert counter_map[(111, MetricName.USER_CHARACTER_ADDED)] == (1, MetricUserType.UNKNOWN)
@@ -481,7 +464,7 @@ async def test_prepare_add_user_character_checks_eligibility_and_classicrank_out
     )
     lookup_mock.return_value = found_result
     prep_found = await actions.prepare_add_user_character(user=222, raw_name="  asianeu ", ctx=ctx)
-    assert prep_found.lookup_status is CharacterAddLookupStatus.FOUND
+    assert isinstance(prep_found, FoundCharacterRegistration)
     assert prep_found.lookup_result is found_result
     assert prep_found.character_name == "Asianeu"
     lookup_mock.assert_awaited_once_with(name="asianeu", curr_time=t0)
@@ -501,12 +484,12 @@ async def test_prepare_add_user_character_checks_eligibility_and_classicrank_out
     lookup_mock.reset_mock()
     lookup_mock.return_value = mismatched_result
     prep_mismatched = await actions.prepare_add_user_character(user=222, raw_name="asianeu", ctx=ctx, curr_time=t1)
-    assert prep_mismatched.lookup_status is CharacterAddLookupStatus.FOUND
+    assert isinstance(prep_mismatched, FoundCharacterRegistration)
     assert prep_mismatched.lookup_result is mismatched_result
     assert prep_mismatched.character_name == "asianeu"
     lookup_mock.assert_awaited_once_with(name="asianeu", curr_time=t1)
 
-    # NOT_FOUND and INVALID_NAME map to NOT_FOUND with lookup_result=None
+    # NOT_FOUND and INVALID_NAME map to MissingCharacterRegistration
     for not_found_err, raw_name, expected_name in (
         (ClassicRankError.not_found(name="Unscanned", world="windia"), "Unscanned", "Unscanned"),
         (
@@ -518,11 +501,9 @@ async def test_prepare_add_user_character_checks_eligibility_and_classicrank_out
         lookup_mock.reset_mock()
         lookup_mock.side_effect = not_found_err
         prep_not_found = await actions.prepare_add_user_character(user=222, raw_name=raw_name, ctx=ctx)
-        assert prep_not_found.lookup_status is CharacterAddLookupStatus.NOT_FOUND
-        assert prep_not_found.lookup_result is None
-        assert prep_not_found.character_name == expected_name
+        assert prep_not_found == MissingCharacterRegistration(character_name=expected_name)
 
-    # RATE_LIMITED, UPSTREAM_UNAVAILABLE, INVALID_RESPONSE map to UNAVAILABLE and emit a warning log
+    # RATE_LIMITED, UPSTREAM_UNAVAILABLE, INVALID_RESPONSE map to UnavailableCharacterRegistration with a warning log
     for avail_err in (
         ClassicRankError.rate_limited(retry_after_seconds=30.0, name="Hero", world="windia"),
         ClassicRankError.upstream_unavailable(status_code=503, reason="outage"),
@@ -533,20 +514,16 @@ async def test_prepare_add_user_character_checks_eligibility_and_classicrank_out
         lookup_mock.side_effect = avail_err
         with caplog.at_level("WARNING", logger="services.user_characters.actions"):
             prep_unavail = await actions.prepare_add_user_character(user=222, raw_name="Hero", ctx=ctx)
-        assert prep_unavail.lookup_status is CharacterAddLookupStatus.UNAVAILABLE
-        assert prep_unavail.lookup_result is None
-        assert prep_unavail.character_name == "Hero"
+        assert prep_unavail == UnavailableCharacterRegistration(character_name="Hero")
         assert any(avail_err.code.value in rec.message for rec in caplog.records)
 
-    # AUTH_FAILED maps to UNAVAILABLE without emitting duplicate warning log from user_characters.actions
+    # AUTH_FAILED maps to UnavailableCharacterRegistration without emitting duplicate warning log
     caplog.clear()
     lookup_mock.reset_mock()
     lookup_mock.side_effect = ClassicRankError.auth_failed(status_code=401, reason="bad_key")
     with caplog.at_level("WARNING", logger="services.user_characters.actions"):
         prep_auth = await actions.prepare_add_user_character(user=222, raw_name="Hero", ctx=ctx)
-    assert prep_auth.lookup_status is CharacterAddLookupStatus.UNAVAILABLE
-    assert prep_auth.lookup_result is None
-    assert prep_auth.character_name == "Hero"
+    assert prep_auth == UnavailableCharacterRegistration(character_name="Hero")
     assert caplog.records == []
 
 
@@ -587,6 +564,7 @@ async def test_remove_user_character_deletes_translates_not_found_and_records_me
     fail_delete_mock.assert_not_awaited()
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters, _, _ = flush_mock.await_args.args
     counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
     assert counter_map[(111, MetricName.USER_CHARACTER_REMOVED)] == (1, MetricUserType.UNKNOWN)
@@ -812,6 +790,7 @@ async def test_admin_actor_authorization_membership_metrics_and_audit_logs(
     assert "Admin 222 removed character 'Hero' from user 555 in server 111" in caplog.text
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters, _, _ = flush_mock.await_args.args
     counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
     assert counter_map[(111, MetricName.USER_CHARACTER_ADDED)] == (1, MetricUserType.ADMIN)
@@ -971,6 +950,7 @@ async def test_add_user_character_day_one_seeding_cache_fallback_and_failure_sup
     seed_not_called.assert_not_awaited()
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters, _, _ = flush_mock.await_args.args
     counter_map = {(c.server_id, c.metric_key): c.delta for c in counters}
     assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.USER_CHARACTER_ADDED)] == 5
@@ -1314,6 +1294,7 @@ async def test_load_server_characters_filters_enriches_and_sorts(
     ]
     assert isinstance(snap.entries[0], ServerCharacterEntry)
     # Only guild members' characters are passed to ClassicRank cache lookup (excludes bot and outsider).
+    assert load_cached_mock.await_args is not None
     assert load_cached_mock.await_args.kwargs["character_names"] == [
         "AliceLow",
         "AliceHigh",

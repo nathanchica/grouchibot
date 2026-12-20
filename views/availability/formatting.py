@@ -45,7 +45,7 @@ from services.availability.types import (
     require_non_negative_int,
     require_positive_int,
 )
-from services.errors import CommonErrorCode, EmptyErrorContext
+from services.errors import CommonErrorCode
 from utils.constants import GUILD_ONLY_ERROR
 from utils.text import (
     escape_discord_text,
@@ -172,7 +172,7 @@ def format_availability_view_header(
     if view.is_self and is_ephemeral:
         heading = f"## Your {avail_noun}{horizon_suffix}"
     else:
-        cleaned = normalize_single_line(text=target_display_name) if isinstance(target_display_name, str) else None
+        cleaned = normalize_single_line(text=target_display_name) if target_display_name is not None else None
         if cleaned is not None:
             heading = f"## {escape_discord_text(text=cleaned, escape_brackets=True)}'s {avail_noun}{horizon_suffix}"
         else:
@@ -720,19 +720,10 @@ def format_availability_find_time_error(
 
 def format_availability_error_message(*, error: AvailabilityError) -> str:
     """Formats a user-facing error message for expected availability domain and parse errors."""
-    if not isinstance(error, AvailabilityError):
-        raise TypeError(f"Unsupported availability error: {type(error).__name__}")
-
-    if error.code is CommonErrorCode.GUILD_ONLY:
-        if not isinstance(error.context, EmptyErrorContext):
-            raise TypeError(f"Unsupported availability error: {type(error).__name__} ({error.code!r})")
-        return GUILD_ONLY_ERROR
-
-    if not isinstance(error.code, AvailabilityErrorCode) or not isinstance(error.context, AvailabilityErrorContext):
-        raise TypeError(f"Unsupported availability error: {type(error).__name__} ({error.code!r})")
-
     ctx = error.context
     match error.code:
+        case CommonErrorCode.GUILD_ONLY:
+            return GUILD_ONLY_ERROR
         case AvailabilityErrorCode.INPUT_TOO_LONG:
             limit = ctx.limit if ctx.limit is not None else MAX_SCHEDULE_INPUT_LENGTH
             return f"Schedule input is too long (maximum {limit:,} characters)."

@@ -631,13 +631,14 @@ async def test_resolve_available_users_at_utc_handles_timezones_overrides_bounda
     get_users_mock.assert_not_awaited()
 
     assert await projection.resolve_available_users_at_utc(user_ids=[1], target_utc=target_utc) == ()
+    assert get_users_mock.await_args is not None
     assert get_users_mock.await_args.kwargs == {
         "user_ids": [1],
         "override_start_date": date(2026, 12, 9),
         "override_end_date": date(2026, 12, 20),
     }
 
-    with pytest.raises(ValueError, match="datetime"):
+    with pytest.raises(TypeError, match="Expected datetime"):
         await projection.resolve_available_users_at_utc(
             user_ids=[],
             target_utc="2026-12-11T03:00:00Z",  # type: ignore[arg-type]
@@ -767,6 +768,7 @@ async def test_resolve_available_users_at_utc_handles_timezones_overrides_bounda
         target_utc=target_utc,
         lookahead_days=7,
     )
+    assert get_users_mock.await_args is not None
     assert get_users_mock.await_args.kwargs == {
         "user_ids": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
         "override_start_date": date(2026, 12, 9),

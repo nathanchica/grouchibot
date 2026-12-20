@@ -1,10 +1,11 @@
 import logging
 from collections.abc import Awaitable, Callable
+from uuid import UUID
 
 import discord
 
 from services.party.errors import PartyError
-from services.party.types import PartyId, PartySelfInfoResult, UpdatePartySelfResult
+from services.party.types import PartySelfInfoResult, UpdatePartySelfResult
 from utils.interactions import send_ephemeral_notice
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
@@ -90,12 +91,10 @@ class PartySelfView(ViewContextMixin, discord.ui.LayoutView):
         on_updated: Callable[[discord.Interaction, UpdatePartySelfResult], Awaitable[None]] | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> None:
-        if self_info.party.id is None:
-            raise ValueError("party.id is required for PartySelfView")
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx
         self.self_info = self_info
-        self.party_id: PartyId = self_info.party.id
+        self.party_id: UUID = self_info.party.id
         self.is_ephemeral = is_ephemeral
         self.interaction: discord.Interaction | None = interaction
         self.on_updated = on_updated

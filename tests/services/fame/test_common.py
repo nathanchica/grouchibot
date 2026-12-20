@@ -10,6 +10,7 @@ from data.fame.constants import FameSource
 from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
 from data.server_config.constants import EmbedColor
 from services.context import GuildContext
+from services.errors import CommonErrorCode
 from services.fame.common import (
     DEFAULT_FAME_JOIN_EMOJI,
     MENTION_DROP_FAME,
@@ -26,7 +27,7 @@ from services.fame.common import (
     resolve_fame_join_emoji,
     validate_fame_target,
 )
-from services.fame.errors import FameError, FameErrorCode
+from services.fame.errors import FameError, FameErrorCode, FameErrorContext
 from utils.user import ResolvedUserProfile
 
 
@@ -225,6 +226,7 @@ async def test_load_server_fame_board_page_loads_from_data():
 
     assert board_page == expected_page
     mock_totals.assert_awaited_once()
+    assert mock_totals.await_args is not None
     assert mock_totals.await_args.kwargs["server_id"] == 111
     assert mock_totals.await_args.kwargs["curr_time"] == curr_time
     assert mock_totals.await_args.kwargs["page"] == 1
@@ -295,3 +297,9 @@ def test_fame_action_spec_presets():
     assert MENTION_DROP_FAME.action == "drop"
     assert MENTION_DROP_FAME.source == FameSource.DEFAME_MENTION_COMMAND
     assert MENTION_DROP_FAME.include_join_in_reaction is False
+
+
+def test_fame_error_guild_only_context():
+    err = FameError.guild_only()
+    assert err.code is CommonErrorCode.GUILD_ONLY
+    assert err.context == FameErrorContext()

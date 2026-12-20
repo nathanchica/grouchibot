@@ -55,6 +55,7 @@ from data.availability.types import (
 from data.common.validators import ensure_utc_datetime
 from utils.lock import KeyedAsyncLock
 from utils.timezone import TimezoneInfo
+from utils.validation import is_plain_date, is_strict_int
 
 NOON_MINUTE: Final[int] = MINUTES_PER_DAY // 2
 SECONDS_PER_DAY: Final[int] = MINUTES_PER_DAY * 60
@@ -108,22 +109,24 @@ def coerce_zoneinfo(*, timezone: str | ZoneInfo) -> ZoneInfo:
     """Coerces an IANA timezone string or `ZoneInfo` instance into a validated `ZoneInfo`."""
     if isinstance(timezone, ZoneInfo):
         return timezone
-    if isinstance(timezone, str) and timezone.strip():
+    stripped = timezone.strip()
+    if stripped:
         try:
-            return ZoneInfo(timezone.strip())
+            return ZoneInfo(stripped)
         except ZoneInfoNotFoundError as err:
             raise ValueError(f"Unknown IANA timezone: {timezone!r}") from err
     raise ValueError("timezone must be a valid IANA timezone name or ZoneInfo")
 
 
-def require_plain_int(*, value: object, name: str) -> int:
+def require_plain_int(*, value: int, name: str) -> int:
     """Validates that `value` is a non-boolean `int` and returns it."""
-    if isinstance(value, bool) or not isinstance(value, int):
+    # Reject non-int values and bool (a subclass of int) at runtime for unchecked callers.
+    if not is_strict_int(value):
         raise ValueError(f"{name} must be an integer")
     return value
 
 
-def require_positive_int(*, value: object, name: str) -> int:
+def require_positive_int(*, value: int, name: str) -> int:
     """Validates that `value` is a non-boolean positive `int` (`> 0`) and returns it."""
     int_val = require_plain_int(value=value, name=name)
     if int_val <= 0:
@@ -131,7 +134,7 @@ def require_positive_int(*, value: object, name: str) -> int:
     return int_val
 
 
-def require_non_negative_int(*, value: object, name: str) -> int:
+def require_non_negative_int(*, value: int, name: str) -> int:
     """Validates that `value` is a non-boolean non-negative `int` (`>= 0`) and returns it."""
     int_val = require_plain_int(value=value, name=name)
     if int_val < 0:
@@ -139,9 +142,10 @@ def require_non_negative_int(*, value: object, name: str) -> int:
     return int_val
 
 
-def require_plain_date(*, value: object, name: str) -> date:
+def require_plain_date(*, value: date, name: str) -> date:
     """Validates that `value` is a `date` (not a `datetime`) and returns it."""
-    if isinstance(value, datetime) or not isinstance(value, date):
+    # Reject non-date values and datetime (a subclass of date) at runtime for unchecked callers.
+    if not is_plain_date(value):
         raise ValueError(f"{name} must be a date")
     return value
 
@@ -153,7 +157,7 @@ def _validate_slot_granularity(*, start: int, end: int) -> None:
         )
 
 
-def validate_weekday_index(*, day: object, name: str = "day_of_week") -> int:
+def validate_weekday_index(*, day: int, name: str = "day_of_week") -> int:
     """Validates that `day` is a plain integer weekday index in `0..6`."""
     day_int = require_plain_int(value=day, name=name)
     if not (0 <= day_int < DAYS_PER_WEEK):
@@ -163,9 +167,9 @@ def validate_weekday_index(*, day: object, name: str = "day_of_week") -> int:
 
 def _validate_window_bounds(
     *,
-    day_of_week: object,
-    start_minute: object,
-    end_minute: object,
+    day_of_week: int,
+    start_minute: int,
+    end_minute: int,
 ) -> tuple[int, int, int]:
     day = validate_weekday_index(day=day_of_week, name="day_of_week")
     start = require_plain_int(value=start_minute, name="start_minute")
@@ -228,7 +232,7 @@ class GroupedDaySchedule:
     ranges: tuple[MinuteRange, ...]
 
 
-def validate_override_window_bounds(*, start_minute: object, end_minute: object) -> tuple[int, int]:
+def validate_override_window_bounds(*, start_minute: int, end_minute: int) -> tuple[int, int]:
     """Validates canonical override window bounds, 24h max duration, and 30-minute granularity."""
     start = require_plain_int(value=start_minute, name="start_minute")
     end = require_plain_int(value=end_minute, name="end_minute")
@@ -530,5 +534,5 @@ class AvailableUserWindow:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "available_until_utc", ensure_utc_datetime(self.available_until_utc))
-        if not isinstance(self.remaining, timedelta) or self.remaining <= timedelta(0):
+        if self.remaining <= timedelta(0):
             raise ValueError("remaining must be a positive timedelta")
