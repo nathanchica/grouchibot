@@ -35,6 +35,7 @@ from services.availability.types import (
 )
 from services.context import GuildContext
 from services.errors import AdminPermissionError, DatabaseUnavailableError
+from tests.handlers.helpers import assert_allowed_mentions_none
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
 from utils.timezone import get_timezone_info
 from views.availability.availability_view import AvailabilityView
@@ -80,16 +81,6 @@ def _make_interaction(
     interaction.followup = MagicMock()
     interaction.followup.send = AsyncMock(return_value=MagicMock(spec=discord.Message))
     return interaction
-
-
-def _assert_allowed_mentions_none(mock_call: AsyncMock) -> dict[str, object]:
-    kwargs = mock_call.await_args.kwargs
-    allowed = kwargs["allowed_mentions"]
-    assert isinstance(allowed, discord.AllowedMentions)
-    assert not allowed.everyone
-    assert not allowed.users
-    assert not allowed.roles
-    return kwargs
 
 
 def _make_effective_view(
@@ -183,7 +174,7 @@ async def test_handle_slash_availability_view_ephemeral_public_and_errors() -> N
         force_utc=False,
         use_cache=True,
     )
-    card = _assert_allowed_mentions_none(self_ix.edit_original_response)["view"]
+    card = assert_allowed_mentions_none(self_ix.edit_original_response)["view"]
     assert isinstance(card, AvailabilityView)
     assert card.is_ephemeral is True
     assert card.edit_weekly_button.disabled is False
@@ -206,7 +197,7 @@ async def test_handle_slash_availability_view_ephemeral_public_and_errors() -> N
         await handle_slash_availability_view(interaction=public_ix, user=target, public=True)
 
     public_ix.response.defer.assert_awaited_once_with(ephemeral=False)
-    pub_card = _assert_allowed_mentions_none(public_ix.followup.send)["view"]
+    pub_card = assert_allowed_mentions_none(public_ix.followup.send)["view"]
     assert isinstance(pub_card, AvailabilityView)
     assert pub_card.message is pub_msg
     assert pub_card.is_ephemeral is False
@@ -220,7 +211,7 @@ async def test_handle_slash_availability_view_ephemeral_public_and_errors() -> N
         patch("handlers.availability.slash.get_embed_color", new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value)),
     ):
         await handle_slash_availability_view(interaction=empty_self_ix)
-    empty_self_card = _assert_allowed_mentions_none(empty_self_ix.edit_original_response)["view"]
+    empty_self_card = assert_allowed_mentions_none(empty_self_ix.edit_original_response)["view"]
     assert isinstance(empty_self_card, AvailabilityView)
     empty_self_card.stop()
 
@@ -233,7 +224,7 @@ async def test_handle_slash_availability_view_ephemeral_public_and_errors() -> N
     ):
         await handle_slash_availability_view(interaction=empty_other_ix, user=target)
     mock_color.assert_not_awaited()
-    other_kwargs = _assert_allowed_mentions_none(empty_other_ix.edit_original_response)
+    other_kwargs = assert_allowed_mentions_none(empty_other_ix.edit_original_response)
     assert other_kwargs["content"] == "<@333> hasn't set their availability yet."
     assert "view" not in other_kwargs
 
@@ -241,7 +232,7 @@ async def test_handle_slash_availability_view_ephemeral_public_and_errors() -> N
     empty_pub_other_view = _make_effective_view(is_self=False, forced_utc=True, target_has_availability=False)
     with patch("handlers.availability.slash.load_availability_view", new=AsyncMock(return_value=empty_pub_other_view)):
         await handle_slash_availability_view(interaction=empty_pub_other_ix, user=target, public=True)
-    pub_other_kwargs = _assert_allowed_mentions_none(empty_pub_other_ix.followup.send)
+    pub_other_kwargs = assert_allowed_mentions_none(empty_pub_other_ix.followup.send)
     assert empty_pub_other_ix.followup.send.await_args.args == ("<@333> hasn't set their availability yet.",)
     assert "view" not in pub_other_kwargs
 
@@ -249,7 +240,7 @@ async def test_handle_slash_availability_view_ephemeral_public_and_errors() -> N
     empty_pub_self_view = _make_effective_view(is_self=True, forced_utc=True, target_has_availability=False)
     with patch("handlers.availability.slash.load_availability_view", new=AsyncMock(return_value=empty_pub_self_view)):
         await handle_slash_availability_view(interaction=empty_pub_self_ix, public=True)
-    _assert_allowed_mentions_none(empty_pub_self_ix.followup.send)
+    assert_allowed_mentions_none(empty_pub_self_ix.followup.send)
     assert empty_pub_self_ix.followup.send.await_args.args == ("<@222> hasn't set their availability yet.",)
 
     # Public error cleans up public deferred placeholder via send_ephemeral_followup_error.
@@ -269,7 +260,7 @@ async def test_handle_slash_availability_view_ephemeral_public_and_errors() -> N
         new=AsyncMock(side_effect=DatabaseUnavailableError("db down")),
     ):
         await handle_slash_availability_view(interaction=db_ix)
-    assert _assert_allowed_mentions_none(db_ix.edit_original_response)["content"] == GENERIC_ERROR
+    assert assert_allowed_mentions_none(db_ix.edit_original_response)["content"] == GENERIC_ERROR
     assert get_command_metric_outcome(target=db_ix) is MetricOutcome.DB_ERROR
 
     # Paused views return a simple non-pinging text notice without rendering an AvailabilityView or loading embed color.
@@ -281,7 +272,7 @@ async def test_handle_slash_availability_view_ephemeral_public_and_errors() -> N
     ):
         await handle_slash_availability_view(interaction=paused_self_ix)
     mock_color.assert_not_awaited()
-    paused_self_kwargs = _assert_allowed_mentions_none(paused_self_ix.edit_original_response)
+    paused_self_kwargs = assert_allowed_mentions_none(paused_self_ix.edit_original_response)
     assert paused_self_kwargs["content"] == (
         "Your availabilities are currently paused. Use `/availability unpause` to unpause."
     )
@@ -295,7 +286,7 @@ async def test_handle_slash_availability_view_ephemeral_public_and_errors() -> N
     ):
         await handle_slash_availability_view(interaction=paused_pub_other_ix, user=target, public=True)
     mock_color.assert_not_awaited()
-    paused_pub_kwargs = _assert_allowed_mentions_none(paused_pub_other_ix.followup.send)
+    paused_pub_kwargs = assert_allowed_mentions_none(paused_pub_other_ix.followup.send)
     assert paused_pub_other_ix.followup.send.await_args.args == ("<@333> has paused their availabilities.",)
     assert "view" not in paused_pub_kwargs
 
@@ -319,7 +310,7 @@ async def test_handle_slash_availability_edit_and_special_modals() -> None:
     mock_load.assert_awaited_once_with(user=no_tz_ix.user, use_cache=True)
     mock_color.assert_not_awaited()
     no_tz_ix.response.send_modal.assert_not_awaited()
-    no_tz_kwargs = _assert_allowed_mentions_none(no_tz_ix.edit_original_response)
+    no_tz_kwargs = assert_allowed_mentions_none(no_tz_ix.edit_original_response)
     assert "/settings timezone" in str(no_tz_kwargs["content"])
     assert get_command_metric_outcome(target=no_tz_ix) is MetricOutcome.REJECTED
 
@@ -334,7 +325,7 @@ async def test_handle_slash_availability_edit_and_special_modals() -> None:
     weekly_ix.response.defer.assert_awaited_once_with(ephemeral=True)
     mock_load.assert_awaited_once_with(user=weekly_ix.user, use_cache=True)
     weekly_ix.response.send_modal.assert_not_awaited()
-    weekly_launcher = _assert_allowed_mentions_none(weekly_ix.edit_original_response)["view"]
+    weekly_launcher = assert_allowed_mentions_none(weekly_ix.edit_original_response)["view"]
     assert isinstance(weekly_launcher, AvailabilityEditLauncherView)
     assert weekly_launcher.kind == "weekly"
     assert weekly_launcher.is_ephemeral is True
@@ -351,7 +342,7 @@ async def test_handle_slash_availability_edit_and_special_modals() -> None:
     special_ix.response.defer.assert_awaited_once_with(ephemeral=True)
     mock_load.assert_awaited_once_with(user=special_ix.user, use_cache=True)
     special_ix.response.send_modal.assert_not_awaited()
-    special_launcher = _assert_allowed_mentions_none(special_ix.edit_original_response)["view"]
+    special_launcher = assert_allowed_mentions_none(special_ix.edit_original_response)["view"]
     assert isinstance(special_launcher, AvailabilityEditLauncherView)
     assert special_launcher.kind == "special"
     assert special_launcher.is_ephemeral is True
@@ -365,7 +356,7 @@ async def test_handle_slash_availability_edit_and_special_modals() -> None:
     with patch("handlers.availability.slash.load_user_availability", new=AsyncMock(side_effect=avail_err)):
         await handle_slash_availability_edit(interaction=avail_err_ix)
     avail_err_ix.response.defer.assert_awaited_once_with(ephemeral=True)
-    assert _assert_allowed_mentions_none(avail_err_ix.edit_original_response)[
+    assert assert_allowed_mentions_none(avail_err_ix.edit_original_response)[
         "content"
     ] == format_availability_error_message(error=avail_err)
     assert get_command_metric_outcome(target=avail_err_ix) is MetricOutcome.REJECTED
@@ -378,7 +369,7 @@ async def test_handle_slash_availability_edit_and_special_modals() -> None:
     ):
         await handle_slash_availability_special(interaction=err_ix)
     err_ix.response.defer.assert_awaited_once_with(ephemeral=True)
-    assert _assert_allowed_mentions_none(err_ix.edit_original_response)["content"] == GENERIC_ERROR
+    assert assert_allowed_mentions_none(err_ix.edit_original_response)["content"] == GENERIC_ERROR
     assert get_command_metric_outcome(target=err_ix) is MetricOutcome.DB_ERROR
 
 
@@ -410,7 +401,7 @@ async def test_handle_slash_availability_clear_scopes_expired_pruning_and_errors
             profile_deleted=False,
         )
     )
-    assert _assert_allowed_mentions_none(empty_ix.edit_original_response)["content"] == expected_msg
+    assert assert_allowed_mentions_none(empty_ix.edit_original_response)["content"] == expected_msg
 
     # Expired-only special rows are silently pruned instead of prompting confirmation (also for scope=ALL).
     expired_ix = _make_interaction()
@@ -439,7 +430,7 @@ async def test_handle_slash_availability_clear_scopes_expired_pruning_and_errors
         ctx=GuildContext(guild_id=111, guild=expired_all_ix.guild, bot=expired_all_ix.client),
     )
     assert (
-        _assert_allowed_mentions_none(expired_all_ix.edit_original_response)["content"]
+        assert_allowed_mentions_none(expired_all_ix.edit_original_response)["content"]
         == "You don't have any saved availability to clear."
     )
 
@@ -466,7 +457,7 @@ async def test_handle_slash_availability_clear_scopes_expired_pruning_and_errors
     ):
         await handle_slash_availability_clear(interaction=confirm_ix, scope="all")
     mock_load.assert_awaited_once_with(user=confirm_ix.user, use_cache=True)
-    confirm_view = _assert_allowed_mentions_none(confirm_ix.edit_original_response)["view"]
+    confirm_view = assert_allowed_mentions_none(confirm_ix.edit_original_response)["view"]
     assert isinstance(confirm_view, AvailabilityClearConfirmView)
     assert confirm_view.scope is AvailabilityClearScope.ALL
     confirm_view.stop()
@@ -479,7 +470,7 @@ async def test_handle_slash_availability_clear_scopes_expired_pruning_and_errors
     ):
         await handle_slash_availability_clear(interaction=db_ix)
     assert get_command_metric_outcome(target=db_ix) is MetricOutcome.DB_ERROR
-    assert _assert_allowed_mentions_none(db_ix.edit_original_response)["content"] == GENERIC_ERROR
+    assert assert_allowed_mentions_none(db_ix.edit_original_response)["content"] == GENERIC_ERROR
 
 
 async def test_handle_slash_availability_pause_and_unpause() -> None:
@@ -508,7 +499,7 @@ async def test_handle_slash_availability_pause_and_unpause() -> None:
         ctx=GuildContext(guild_id=111, guild=self_pause_ix.guild, bot=self_pause_ix.client),
     )
     assert (
-        _assert_allowed_mentions_none(self_pause_ix.edit_original_response)["content"]
+        assert_allowed_mentions_none(self_pause_ix.edit_original_response)["content"]
         == "Paused your availabilities. Use `/availability unpause` to unpause."
     )
 
@@ -522,7 +513,7 @@ async def test_handle_slash_availability_pause_and_unpause() -> None:
     with patch("handlers.availability.slash.pause_user_availability", new=AsyncMock(return_value=already_res)):
         await handle_slash_availability_pause(interaction=already_ix)
     assert (
-        _assert_allowed_mentions_none(already_ix.edit_original_response)["content"]
+        assert_allowed_mentions_none(already_ix.edit_original_response)["content"]
         == "Your availabilities are currently paused. Use `/availability unpause` to unpause."
     )
 
@@ -546,7 +537,7 @@ async def test_handle_slash_availability_pause_and_unpause() -> None:
         ctx=GuildContext(guild_id=111, guild=admin_unpause_ix.guild, bot=admin_unpause_ix.client),
     )
     assert (
-        _assert_allowed_mentions_none(admin_unpause_ix.edit_original_response)["content"]
+        assert_allowed_mentions_none(admin_unpause_ix.edit_original_response)["content"]
         == "Unpaused <@333>'s availabilities."
     )
 
@@ -558,7 +549,7 @@ async def test_handle_slash_availability_pause_and_unpause() -> None:
     ):
         await handle_slash_availability_pause(interaction=non_admin_ix, user=target)
     assert get_command_metric_outcome(target=non_admin_ix) is MetricOutcome.REJECTED
-    assert _assert_allowed_mentions_none(non_admin_ix.edit_original_response)["content"] == ADMIN_PERMISSION_ERROR
+    assert assert_allowed_mentions_none(non_admin_ix.edit_original_response)["content"] == ADMIN_PERMISSION_ERROR
 
     # AvailabilityError (e.g. bot target) -> REJECTED + formatted message
     bot_ix = _make_interaction(actor_id=222)
@@ -569,7 +560,7 @@ async def test_handle_slash_availability_pause_and_unpause() -> None:
     ):
         await handle_slash_availability_pause(interaction=bot_ix, user=target)
     assert get_command_metric_outcome(target=bot_ix) is MetricOutcome.REJECTED
-    assert _assert_allowed_mentions_none(bot_ix.edit_original_response)["content"] == format_availability_error_message(
+    assert assert_allowed_mentions_none(bot_ix.edit_original_response)["content"] == format_availability_error_message(
         error=bot_err
     )
 
@@ -581,4 +572,4 @@ async def test_handle_slash_availability_pause_and_unpause() -> None:
     ):
         await handle_slash_availability_unpause(interaction=db_ix)
     assert get_command_metric_outcome(target=db_ix) is MetricOutcome.DB_ERROR
-    assert _assert_allowed_mentions_none(db_ix.edit_original_response)["content"] == GENERIC_ERROR
+    assert assert_allowed_mentions_none(db_ix.edit_original_response)["content"] == GENERIC_ERROR

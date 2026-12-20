@@ -262,7 +262,11 @@ async def test_async_ttl_cache_get_many_or_load_errors_do_not_leak_unretrieved_f
     loop.set_exception_handler(lambda _loop, context: loop_errors.append(context))
     try:
         cache: AsyncTTLCache[str, str | None] = AsyncTTLCache(maxsize=4, ttl=60.0)
-        assert await cache.get_many_or_load([], loader=lambda _k: asyncio.sleep(0), missing_value=None) == {}
+
+        async def _unexpected_loader(_keys: list[str]) -> dict[str, str | None]:
+            raise AssertionError("loader should not be called for empty keys")
+
+        assert await cache.get_many_or_load([], loader=_unexpected_loader, missing_value=None) == {}
 
         started = asyncio.Event()
         release = asyncio.Event()

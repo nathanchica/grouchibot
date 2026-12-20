@@ -20,6 +20,7 @@ from services.context import GuildContext
 from services.errors import DatabaseUnavailableError
 from services.user_settings.errors import UserSettingsError
 from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResult, UserSettingsSnapshot
+from tests.handlers.helpers import assert_allowed_mentions_none
 from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
 from utils.timezone import MAX_TIMEZONE_AUTOCOMPLETE_RESULTS, TimezoneErrorCode, get_timezone_info
 from views.user_settings.clear_timezone_view import TimezoneClearConfirmView
@@ -61,16 +62,6 @@ def _make_interaction(
     interaction.followup = MagicMock()
     interaction.followup.send = AsyncMock()
     return interaction
-
-
-def _assert_allowed_mentions_none(mock_call: AsyncMock) -> dict[str, object]:
-    kwargs = mock_call.await_args.kwargs
-    allowed = kwargs["allowed_mentions"]
-    assert isinstance(allowed, discord.AllowedMentions)
-    assert not allowed.everyone
-    assert not allowed.users
-    assert not allowed.roles
-    return kwargs
 
 
 async def test_handle_slash_settings_timezone_autocomplete_guild_fallback_clear_and_errors():
@@ -147,7 +138,7 @@ async def test_handle_slash_settings_view_rejects_dm_and_renders_ephemeral_read_
     interaction.response.defer.assert_awaited_once_with(ephemeral=True)
     mock_load.assert_awaited_once_with(user=interaction.user, use_cache=True)
     mock_color.assert_awaited_once_with(guild_id=111)
-    kwargs = _assert_allowed_mentions_none(interaction.edit_original_response)
+    kwargs = assert_allowed_mentions_none(interaction.edit_original_response)
     view = kwargs["view"]
     assert isinstance(view, UserSettingsView)
     assert view.embed_color == EmbedColor.BLURPLE.hex_value
@@ -164,7 +155,7 @@ async def test_handle_slash_settings_view_handles_load_errors_and_swallows_http_
         await handle_slash_settings_view(interaction=db_interaction)
 
     db_interaction.response.defer.assert_awaited_once_with(ephemeral=True)
-    kwargs = _assert_allowed_mentions_none(db_interaction.edit_original_response)
+    kwargs = assert_allowed_mentions_none(db_interaction.edit_original_response)
     assert kwargs["content"] == GENERIC_ERROR
     assert get_command_metric_outcome(target=db_interaction) is MetricOutcome.DB_ERROR
 
@@ -194,6 +185,7 @@ async def test_handle_slash_settings_timezone_sets_clears_and_handles_errors():
         await handle_slash_settings_timezone(interaction=interaction, timezone="PST")
 
     interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+    assert mock_set.await_args is not None
     assert mock_set.await_args.kwargs["user"] is interaction.user
     assert mock_set.await_args.kwargs["raw_timezone"] == "PST"
     assert mock_set.await_args.kwargs["ctx"] == GuildContext(
@@ -201,7 +193,7 @@ async def test_handle_slash_settings_timezone_sets_clears_and_handles_errors():
         guild=interaction.guild,
         bot=interaction.client,
     )
-    kwargs = _assert_allowed_mentions_none(interaction.edit_original_response)
+    kwargs = assert_allowed_mentions_none(interaction.edit_original_response)
     assert kwargs["content"] == format_timezone_updated_message(result=result)
 
 
@@ -241,7 +233,7 @@ async def test_handle_slash_settings_timezone_clear_keyword_clears_timezone(clea
         user=interaction.user,
         ctx=GuildContext(guild_id=111, guild=interaction.guild, bot=interaction.client),
     )
-    kwargs = _assert_allowed_mentions_none(interaction.edit_original_response)
+    kwargs = assert_allowed_mentions_none(interaction.edit_original_response)
     assert kwargs["content"] == "Cleared your timezone setting."
 
 
@@ -266,7 +258,7 @@ async def test_handle_slash_settings_timezone_clear_prompts_confirmation_when_sa
         await handle_slash_settings_timezone(interaction=interaction, timezone="clear")
 
     mock_clear.assert_not_awaited()
-    kwargs = _assert_allowed_mentions_none(interaction.edit_original_response)
+    kwargs = assert_allowed_mentions_none(interaction.edit_original_response)
     confirm_view = kwargs["view"]
     assert isinstance(confirm_view, TimezoneClearConfirmView)
     assert confirm_view.impact == with_avail_impact
@@ -299,7 +291,7 @@ async def test_handle_slash_settings_timezone_reports_validation_and_unexpected_
         await handle_slash_settings_timezone(interaction=rejected_interaction, timezone="Mars")
 
     rejected_interaction.response.defer.assert_awaited_once_with(ephemeral=True)
-    rej_kwargs = _assert_allowed_mentions_none(rejected_interaction.edit_original_response)
+    rej_kwargs = assert_allowed_mentions_none(rejected_interaction.edit_original_response)
     assert rej_kwargs["content"] == format_user_settings_error_message(error=domain_err)
     assert get_command_metric_outcome(target=rejected_interaction) is MetricOutcome.REJECTED
 
@@ -310,7 +302,7 @@ async def test_handle_slash_settings_timezone_reports_validation_and_unexpected_
     ):
         await handle_slash_settings_timezone(interaction=err_interaction, timezone="PST")
 
-    err_kwargs = _assert_allowed_mentions_none(err_interaction.edit_original_response)
+    err_kwargs = assert_allowed_mentions_none(err_interaction.edit_original_response)
     assert err_kwargs["content"] == GENERIC_ERROR
     assert get_command_metric_outcome(target=err_interaction) is MetricOutcome.ERROR
 
@@ -321,6 +313,6 @@ async def test_handle_slash_settings_timezone_reports_validation_and_unexpected_
     ):
         await handle_slash_settings_timezone(interaction=db_interaction, timezone="PST")
 
-    db_kwargs = _assert_allowed_mentions_none(db_interaction.edit_original_response)
+    db_kwargs = assert_allowed_mentions_none(db_interaction.edit_original_response)
     assert db_kwargs["content"] == GENERIC_ERROR
     assert get_command_metric_outcome(target=db_interaction) is MetricOutcome.DB_ERROR

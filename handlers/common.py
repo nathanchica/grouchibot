@@ -37,9 +37,14 @@ MAX_AUTOCOMPLETE_CHOICES: Final[int] = 25
 class AliasedAutocompleteEntry(Protocol):
     """Minimal projection for building `alias [🔒] - Name` autocomplete choices."""
 
-    alias: str
-    name: str
-    access: PartyAccess
+    @property
+    def alias(self) -> str: ...
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def access(self) -> PartyAccess: ...
 
 
 def mark_mention_command_succeeded(*, context: commands.Context) -> None:
@@ -212,13 +217,19 @@ async def validate_interaction_guild(*, interaction: discord.Interaction) -> boo
     return True
 
 
-async def validate_mention_guild(*, context: commands.Context) -> bool:
-    """Validates that a mention command occurred within a server."""
-    if context.guild is None:
+async def require_mention_guild(*, context: commands.Context) -> discord.Guild | None:
+    """Validates that a mention command occurred within a server and returns its Guild, or None."""
+    guild = context.guild
+    if guild is None:
         set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
         await send_non_pinging_reply(context=context, message=GUILD_ONLY_ERROR)
-        return False
-    return True
+        return None
+    return guild
+
+
+async def validate_mention_guild(*, context: commands.Context) -> bool:
+    """Validates that a mention command occurred within a server."""
+    return await require_mention_guild(context=context) is not None
 
 
 async def authorize_guild_admin_server_config(
@@ -226,12 +237,13 @@ async def authorize_guild_admin_server_config(
     context: commands.Context,
 ) -> ServerConfig | None:
     """Validates guild context and server admin access, returning the ServerConfig or None."""
-    if not await validate_mention_guild(context=context):
+    guild = await require_mention_guild(context=context)
+    if guild is None:
         return None
 
     try:
         return await authorize_server_admin(
-            guild_id=context.guild.id,
+            guild_id=guild.id,
             user=context.author,
         )
     except AdminPermissionError:
@@ -242,7 +254,7 @@ async def authorize_guild_admin_server_config(
         if is_database_error(exc=err):
             raise
         set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
-        logger.exception("Failed to load server config for server %s", context.guild.id)
+        logger.exception("Failed to load server config for server %s", guild.id)
         await send_non_pinging_reply(context=context, message=SERVER_CONFIG_LOAD_ERROR)
         return None
 

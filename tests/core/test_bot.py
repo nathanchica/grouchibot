@@ -389,6 +389,7 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
     ):
         await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> config show"))
         await asyncio.sleep(0)
+        assert mock_reply.await_args is not None
         assert mock_reply.await_args.args == (format_timeout_notice(expires_at=expires_at),)
 
         mock_reply.reset_mock()
@@ -397,6 +398,7 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
             make_msg(f"<@{fake_bot_user.id}> config show"),
         )
         await asyncio.sleep(0)
+        assert mock_reply.await_args is not None
         assert mock_reply.await_args.args == (format_timeout_notice(expires_at=expires_at),)
     mock_show.assert_not_awaited()
 
@@ -407,6 +409,7 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
     ):
         await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> config show"))
         await asyncio.sleep(0)
+        assert mock_reply.await_args is not None
         assert mock_reply.await_args.args == (BOT_ACCESS_DENIED_ERROR,)
         assert mock_reply.await_args.kwargs["delete_after"] == RESTRICTED_REPLY_DELETE_AFTER_SECONDS
     mock_show.assert_not_awaited()
@@ -451,6 +454,7 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
         await asyncio.sleep(0)
     guild.fetch_member.assert_awaited_once_with(222)
     mock_show.assert_not_awaited()
+    assert mock_reply.await_args is not None
     assert mock_reply.await_args.args == (BOT_ACCESS_DENIED_ERROR,)
     assert mock_reply.await_args.kwargs["delete_after"] == RESTRICTED_REPLY_DELETE_AFTER_SECONDS
 
@@ -499,6 +503,7 @@ async def test_mention_idempotency_allows_retries_until_success_then_deduplicate
     ):
         await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> badcmd"))
         await asyncio.sleep(0)
+        assert mock_reply.await_args is not None
         assert mock_reply.await_args.args == ('No command called "badcmd" found.',)
         assert len(bot.mention_idempotency) == 0
 

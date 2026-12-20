@@ -7,6 +7,7 @@ from command_docs.help import HELP_COMMAND_DOCS
 from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from handlers.common import is_mention_command_succeeded
 from handlers.help import handle_help
+from tests.handlers.helpers import assert_non_pinging_reply
 
 
 def _make_bot(*, display_name: str = "grouchibot") -> MagicMock:
@@ -33,18 +34,6 @@ def _make_context(*, in_guild: bool = True, display_name: str = "grouchibot") ->
     return context
 
 
-def _assert_non_pinging_reply(context: MagicMock) -> tuple[tuple[object, ...], dict[str, object]]:
-    context.reply.assert_awaited_once()
-    args, kwargs = context.reply.await_args
-    assert kwargs["mention_author"] is False
-    allowed = kwargs["allowed_mentions"]
-    assert isinstance(allowed, discord.AllowedMentions)
-    assert not allowed.everyone
-    assert not allowed.users
-    assert not allowed.roles
-    return args, kwargs
-
-
 async def test_handle_help_delegates_to_reply_mention_usage():
     bot = _make_bot()
     context = _make_context()
@@ -66,7 +55,7 @@ async def test_handle_help_shows_all_top_level_commands_without_permission_filte
     with patch("handlers.common.get_embed_color", new=AsyncMock(return_value=EmbedColor.GOLD.hex_value)):
         await handle_help(bot=bot, context=guild_context)
 
-    args, kwargs = _assert_non_pinging_reply(guild_context)
+    args, kwargs = assert_non_pinging_reply(guild_context)
     assert args == ()
     embed = kwargs["embed"]
     assert isinstance(embed, discord.Embed)
@@ -74,11 +63,14 @@ async def test_handle_help_shows_all_top_level_commands_without_permission_filte
     assert embed.description == HELP_COMMAND_DOCS.summary
     assert embed.color is not None and embed.color.value == EmbedColor.GOLD.hex_value
     assert len(embed.fields) <= 25
-    assert all(len(field.name) <= 256 and len(field.value) <= 1024 for field in embed.fields)
+    assert all(
+        field.name is not None and field.value is not None and len(field.name) <= 256 and len(field.value) <= 1024
+        for field in embed.fields
+    )
     assert len(embed) <= 6000
 
     assert embed.fields[0].name == "@ServerGrouchi"
-    assert embed.fields[0].value.startswith("```\n@ServerGrouchi\n")
+    assert embed.fields[0].value is not None and embed.fields[0].value.startswith("```\n@ServerGrouchi\n")
     assert [(field.name, field.value) for field in embed.fields[1:]] == [
         ("@ServerGrouchi fame", HELP_COMMAND_DOCS.get_child(name="fame").summary),
         ("@ServerGrouchi defame", HELP_COMMAND_DOCS.get_child(name="defame").summary),
@@ -99,7 +91,7 @@ async def test_handle_help_works_in_dm():
 
     await handle_help(bot=bot, context=dm_context)
 
-    args, kwargs = _assert_non_pinging_reply(dm_context)
+    args, kwargs = assert_non_pinging_reply(dm_context)
     assert args == ()
     embed = kwargs["embed"]
     assert isinstance(embed, discord.Embed)

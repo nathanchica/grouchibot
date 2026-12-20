@@ -13,6 +13,7 @@ from services.context import GuildContext
 from services.timeout.actions import ApplyTimeoutResult, CancelTimeoutResult
 from services.timeout.errors import TimeoutServiceError
 from tests.factories import make_server_config, make_user_timeout
+from tests.handlers.helpers import assert_non_pinging_reply
 from utils.duration import DurationErrorCode
 from views.timeout.formatting import TIMEOUT_LIST_PAGE_SIZE, format_timeout_error_message
 from views.timeout.list_view import TimeoutListView
@@ -35,18 +36,6 @@ def _make_context(*, reply_message: MagicMock | None = None) -> MagicMock:
     context.author.id = 222
     context.reply = AsyncMock(return_value=reply_message or MagicMock(spec=discord.Message))
     return context
-
-
-def _assert_non_pinging_reply(context: MagicMock) -> tuple[tuple[object, ...], dict[str, object]]:
-    context.reply.assert_awaited_once()
-    args, kwargs = context.reply.await_args
-    assert kwargs["mention_author"] is False
-    allowed = kwargs["allowed_mentions"]
-    assert isinstance(allowed, discord.AllowedMentions)
-    assert not allowed.everyone
-    assert not allowed.users
-    assert not allowed.roles
-    return args, kwargs
 
 
 async def test_handle_timeout_returns_early_when_unauthorized():
@@ -77,7 +66,7 @@ async def test_handle_timeout_without_args_displays_usage_embed(raw_args: str | 
         await handle_timeout(bot=bot, context=context, args=raw_args)
 
     mock_apply.assert_not_awaited()
-    args, kwargs = _assert_non_pinging_reply(context)
+    args, kwargs = assert_non_pinging_reply(context)
     assert args == ()
     embed = kwargs["embed"]
     assert isinstance(embed, discord.Embed)
@@ -111,7 +100,7 @@ async def test_handle_timeout_success_formats_applied_message():
         await handle_timeout(bot=bot, context=context, args="<@333> 10m")
 
     mock_apply.assert_awaited_once_with(context=context, args="<@333> 10m")
-    args, _kwargs = _assert_non_pinging_reply(context)
+    args, _kwargs = assert_non_pinging_reply(context)
     assert args == (f"<@333> has been timed out until <t:{int(expires_at.timestamp())}:F>.",)
     assert is_mention_command_succeeded(context=context) is True
 
@@ -137,7 +126,7 @@ async def test_handle_timeout_formats_service_errors(service_error: TimeoutServi
     ):
         await handle_timeout(bot=bot, context=context, args="bad")
 
-    args, _kwargs = _assert_non_pinging_reply(context)
+    args, _kwargs = assert_non_pinging_reply(context)
     assert args == (format_timeout_error_message(error=service_error),)
     assert is_mention_command_succeeded(context=context) is False
 
@@ -190,7 +179,7 @@ async def test_handle_cancel_timeout_success_and_not_active(canceled: bool, expe
         await handle_cancel_timeout(context=context, target="<@333>")
 
     mock_cancel.assert_awaited_once_with(context=context, target="<@333>")
-    args, _kwargs = _assert_non_pinging_reply(context)
+    args, _kwargs = assert_non_pinging_reply(context)
     assert args == (expected_message,)
     assert is_mention_command_succeeded(context=context) is True
 
@@ -223,7 +212,7 @@ async def test_handle_cancel_timeout_formats_service_errors(service_error: Timeo
     ):
         await handle_cancel_timeout(context=context, target=None)
 
-    args, _kwargs = _assert_non_pinging_reply(context)
+    args, _kwargs = assert_non_pinging_reply(context)
     assert args == (format_timeout_error_message(error=service_error),)
     assert is_mention_command_succeeded(context=context) is False
 
@@ -275,7 +264,7 @@ async def test_handle_list_timeouts_formats_service_error_and_propagates_unexpec
         ctx=GuildContext.from_command(context=context),
         extra="unexpected",
     )
-    args, _kwargs = _assert_non_pinging_reply(context)
+    args, _kwargs = assert_non_pinging_reply(context)
     assert args == ("Usage: `timeout list`",)
 
     err_context = _make_context()
@@ -313,7 +302,7 @@ async def test_handle_list_timeouts_single_page_replies_with_embed_only(count: i
     ):
         await handle_list_timeouts(context=context)
 
-    args, kwargs = _assert_non_pinging_reply(context)
+    args, kwargs = assert_non_pinging_reply(context)
     assert args == ()
     assert "view" not in kwargs
     embed = kwargs["embed"]
@@ -347,7 +336,7 @@ async def test_handle_list_timeouts_multipage_replies_with_view_and_binds_messag
     ):
         await handle_list_timeouts(context=context)
 
-    args, kwargs = _assert_non_pinging_reply(context)
+    args, kwargs = assert_non_pinging_reply(context)
     assert args == ()
     embed = kwargs["embed"]
     assert isinstance(embed, discord.Embed)

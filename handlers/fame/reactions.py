@@ -2,6 +2,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Protocol, runtime_checkable
 
 import discord
 from cachetools import LRUCache
@@ -41,6 +42,13 @@ class FameReplyEditOutcome(StrEnum):
     TERMINAL_ERROR = "terminal_error"
 
 
+@runtime_checkable
+class _PartialMessageChannel(Protocol):
+    """Channel or partial messageable that can construct a `discord.PartialMessage`."""
+
+    def get_partial_message(self, message_id: int, /) -> discord.PartialMessage: ...
+
+
 async def edit_fame_reply_message(
     *,
     bot: discord.Client,
@@ -50,7 +58,7 @@ async def edit_fame_reply_message(
     channel = bot.get_channel(update.channel_id)
     if channel is None:
         channel = bot.get_partial_messageable(update.channel_id, guild_id=update.server_id)
-    if not hasattr(channel, "get_partial_message"):
+    if not isinstance(channel, _PartialMessageChannel):
         return FameReplyEditOutcome.TERMINAL_ERROR
 
     content = format_fame_reply_message(

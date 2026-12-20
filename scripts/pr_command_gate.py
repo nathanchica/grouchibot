@@ -344,7 +344,9 @@ def evaluate_gate(
             )
             return GateResult(should_run=False, pr_number=pr_number, reason="pr_not_open")
 
-        head_sha = str((pr_data.get("head") or {}).get("sha") or "").strip()
+        head_data = pr_data.get("head")
+        raw_head_sha = head_data.get("sha") if isinstance(head_data, dict) else None
+        head_sha = raw_head_sha.strip() if isinstance(raw_head_sha, str) else ""
         if not COMMIT_SHA_PATTERN.fullmatch(head_sha):
             raise GitHubApiError(message=f"Pull request #{pr_number} metadata missing valid head commit SHA.")
 
@@ -362,7 +364,9 @@ def evaluate_gate(
             reason="accepted",
         )
 
-    base_ref = (pr_data.get("base") or {}).get("ref")
+    base_data = pr_data.get("base")
+    raw_base_ref = base_data.get("ref") if isinstance(base_data, dict) else None
+    base_ref = raw_base_ref if isinstance(raw_base_ref, str) else None
     if not is_merged or base_ref != target_branch:
         add_comment_reaction(ctx=ctx, comment_id=comment_id, content="confused", request_fn=request_fn)
         if not is_merged:

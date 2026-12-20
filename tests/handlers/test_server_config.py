@@ -17,6 +17,7 @@ from handlers.server_config import (
     handle_show_server_config,
 )
 from tests.factories import make_daily_levelup_config, make_server_config
+from tests.handlers.helpers import assert_non_pinging_reply
 from views.server_config.daily_levelup_editor import DailyLevelupConfigEditView
 from views.server_config.editor import ServerConfigEditView
 from views.server_config.formatting import SELF_LOCKOUT_ERROR
@@ -73,16 +74,12 @@ def _make_bot() -> MagicMock:
     return MagicMock(spec=commands.Bot)
 
 
-def _assert_non_pinging_reply(context: MagicMock) -> tuple[tuple[object, ...], dict[str, object]]:
-    context.reply.assert_awaited_once()
-    args, kwargs = context.reply.await_args
-    assert kwargs["mention_author"] is False
-    allowed = kwargs["allowed_mentions"]
-    assert isinstance(allowed, discord.AllowedMentions)
-    assert not allowed.everyone
-    assert not allowed.users
-    assert not allowed.roles
-    return args, kwargs
+def _embed_fields_map(embed: discord.Embed) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for field in embed.fields:
+        assert field.name is not None and field.value is not None
+        fields[field.name] = field.value
+    return fields
 
 
 async def test_handle_server_config_usage_delegates_to_reply_admin_group_usage():
@@ -139,14 +136,14 @@ async def test_handle_show_server_config_replies_with_formatted_config_embed():
     ):
         await handle_show_server_config(context=context)
 
-    args, kwargs = _assert_non_pinging_reply(context)
+    args, kwargs = assert_non_pinging_reply(context)
     assert args == ()
     assert "view" not in kwargs
     embed = kwargs["embed"]
     assert isinstance(embed, discord.Embed)
     assert embed.title == "Server Configuration"
     assert embed.color is not None and embed.color.value == EmbedColor.GOLD.hex_value
-    fields = {field.name: field.value for field in embed.fields}
+    fields = _embed_fields_map(embed)
     assert list(fields) == [
         "Embed Color",
         "Admin Roles",
@@ -196,7 +193,7 @@ async def test_handle_edit_server_config_replies_with_edit_view_and_binds_messag
     with patch("handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)):
         await handle_edit_server_config(bot=bot, context=context)
 
-    args, kwargs = _assert_non_pinging_reply(context)
+    args, kwargs = assert_non_pinging_reply(context)
     assert args == ()
     assert "embed" not in kwargs
     view = kwargs["view"]
@@ -229,7 +226,7 @@ async def test_handle_reset_server_config_blocks_self_lockout_before_sending_vie
     with patch("handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)):
         await handle_reset_server_config(context=context)
 
-    args, kwargs = _assert_non_pinging_reply(context)
+    args, kwargs = assert_non_pinging_reply(context)
     assert args == (SELF_LOCKOUT_ERROR,)
     assert "view" not in kwargs
     assert "embed" not in kwargs
@@ -253,7 +250,7 @@ async def test_handle_reset_server_config_sends_confirmation_prompt_and_binds_me
     with patch("handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)):
         await handle_reset_server_config(context=context)
 
-    args, kwargs = _assert_non_pinging_reply(context)
+    args, kwargs = assert_non_pinging_reply(context)
     assert args == ()
     embed = kwargs["embed"]
     assert isinstance(embed, discord.Embed)
@@ -331,13 +328,13 @@ async def test_handle_show_daily_levelup_config_formats_embed_and_permission_war
     ):
         await handle_show_daily_levelup_config(context=context)
 
-    args, kwargs = _assert_non_pinging_reply(context)
+    args, kwargs = assert_non_pinging_reply(context)
     assert args == ()
     embed = kwargs["embed"]
     assert isinstance(embed, discord.Embed)
     assert embed.title == "Daily Level-Up Configuration"
     assert embed.color is not None and embed.color.value == EmbedColor.TEAL.hex_value
-    fields = {field.name: field.value for field in embed.fields}
+    fields = _embed_fields_map(embed)
     assert "Active" in fields["Status"]
     assert fields["Announcement Channel"] == "<#777>"
     assert fields["Allowed Roles"] == "<@&999>"
@@ -380,7 +377,7 @@ async def test_handle_edit_daily_levelup_config_replies_with_editor_and_binds_me
     ):
         await handle_edit_daily_levelup_config(bot=bot, context=context)
 
-    _, kwargs = _assert_non_pinging_reply(context)
+    _, kwargs = assert_non_pinging_reply(context)
     view = kwargs["view"]
     assert isinstance(view, DailyLevelupConfigEditView)
     assert view.author_id == context.author.id
@@ -420,7 +417,7 @@ async def test_handle_reset_daily_levelup_config_sends_confirmation_prompt_and_b
     ):
         await handle_reset_daily_levelup_config(context=context)
 
-    _, kwargs = _assert_non_pinging_reply(context)
+    _, kwargs = assert_non_pinging_reply(context)
     embed = kwargs["embed"]
     assert isinstance(embed, discord.Embed)
     assert embed.title == "Reset Daily Level-Up Settings?"

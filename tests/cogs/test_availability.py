@@ -6,6 +6,7 @@ from discord.ext import commands
 
 from cogs.availability import AvailabilityCog, setup
 from services.availability.types import AvailabilityClearScope
+from tests.cogs.helpers import invoke_cog_command
 
 
 def _make_bot() -> MagicMock:
@@ -82,21 +83,21 @@ async def test_availability_cog_delegates_to_handlers() -> None:
     context = MagicMock(spec=commands.Context)
 
     with patch("cogs.availability.handle_slash_availability_view", new=AsyncMock()) as mock_view:
-        await cog.view_availability_slash.callback(cog, interaction, user=member, public=True)
+        await invoke_cog_command(cog.view_availability_slash, cog, interaction, user=member, public=True)
     mock_view.assert_awaited_once_with(interaction=interaction, user=member, public=True)
 
     with patch("cogs.availability.handle_slash_availability_edit", new=AsyncMock()) as mock_edit:
-        await cog.edit_availability_slash.callback(cog, interaction)
+        await invoke_cog_command(cog.edit_availability_slash, cog, interaction)
     mock_edit.assert_awaited_once_with(interaction=interaction)
 
     with patch("cogs.availability.handle_slash_availability_special", new=AsyncMock()) as mock_special:
-        await cog.special_availability_slash.callback(cog, interaction)
+        await invoke_cog_command(cog.special_availability_slash, cog, interaction)
     mock_special.assert_awaited_once_with(interaction=interaction)
 
     scope_choice = app_commands.Choice(name="Weekly schedule only", value="weekly")
     with patch("cogs.availability.handle_slash_availability_clear", new=AsyncMock()) as mock_clear:
-        await cog.clear_availability_slash.callback(cog, interaction, scope=scope_choice)
-        await cog.clear_availability_slash.callback(cog, interaction)
+        await invoke_cog_command(cog.clear_availability_slash, cog, interaction, scope=scope_choice)
+        await invoke_cog_command(cog.clear_availability_slash, cog, interaction)
     assert mock_clear.await_count == 2
     assert mock_clear.await_args_list[0].kwargs == {"interaction": interaction, "scope": "weekly"}
     assert mock_clear.await_args_list[1].kwargs == {
@@ -105,13 +106,13 @@ async def test_availability_cog_delegates_to_handlers() -> None:
     }
 
     with patch("cogs.availability.handle_slash_availability_pause", new=AsyncMock()) as mock_pause:
-        await cog.pause_availability_slash.callback(cog, interaction, user=member)
+        await invoke_cog_command(cog.pause_availability_slash, cog, interaction, user=member)
     mock_pause.assert_awaited_once_with(interaction=interaction, user=member)
 
     with patch("cogs.availability.handle_slash_availability_unpause", new=AsyncMock()) as mock_unpause:
-        await cog.unpause_availability_slash.callback(cog, interaction, user=member)
+        await invoke_cog_command(cog.unpause_availability_slash, cog, interaction, user=member)
     mock_unpause.assert_awaited_once_with(interaction=interaction, user=member)
 
     with patch("cogs.availability.handle_mention_availability", new=AsyncMock()) as mock_mention:
-        await cog.availability_group.callback(cog, context, args="view")
+        await invoke_cog_command(cog.availability_group, cog, context, args="view")
     mock_mention.assert_awaited_once_with(bot=bot, context=context, args="view")

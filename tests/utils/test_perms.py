@@ -44,7 +44,7 @@ def test_has_any_role_rejects_string_or_bytes_iterable(bad_role_ids: str | bytes
     member = _make_member(role_ids=[111])
 
     with pytest.raises(TypeError, match="iterable of role ID strings"):
-        has_any_role(user=member, role_ids=bad_role_ids)  # type: ignore[arg-type]
+        has_any_role(user=member, role_ids=bad_role_ids)
 
 
 def test_has_moderate_members_permission_checks_strict_boolean_flags() -> None:
@@ -76,7 +76,7 @@ def test_is_server_admin_rejects_string_admin_role_ids() -> None:
     member = _make_member(role_ids=[111])
 
     with pytest.raises(TypeError, match="iterable of role ID strings"):
-        is_server_admin(user=member, admin_role_ids="111")  # type: ignore[arg-type]
+        is_server_admin(user=member, admin_role_ids="111")
 
 
 def test_is_role_blocked_handles_roles_snowflakelist_and_invalid_iterables() -> None:
@@ -94,7 +94,7 @@ def test_is_role_blocked_handles_roles_snowflakelist_and_invalid_iterables() -> 
 
     for bad_role_ids in ("111", b"111"):
         with pytest.raises(TypeError, match="iterable of role ID strings"):
-            is_role_blocked(user=member, blocked_role_ids=bad_role_ids)  # type: ignore[arg-type]
+            is_role_blocked(user=member, blocked_role_ids=bad_role_ids)
 
 
 def test_has_member_role_data_distinguishes_members_from_users() -> None:

@@ -202,7 +202,7 @@ def build_deploy_comment_body(
 
 def select_merged_pull_requests(
     *,
-    pulls: Sequence[dict[str, Any]],
+    pulls: Sequence[object],
     sha: str,
     target_branch: str,
 ) -> list[MatchedPullRequest]:
@@ -212,8 +212,10 @@ def select_merged_pull_requests(
         for pr in pulls
         if isinstance(pr, dict)
         and pr.get("merged_at")
-        and (pr.get("base") or {}).get("ref") == target_branch
+        and isinstance((base := pr.get("base")), dict)
+        and base.get("ref") == target_branch
         and isinstance(pr.get("number"), int)
+        and not isinstance(pr.get("number"), bool)
     ]
 
     exact_matches = [pr for pr in merged_for_branch if pr.get("merge_commit_sha") == sha]
@@ -310,7 +312,10 @@ def fetch_latest_branch_head_sha(
         return None
     if not isinstance(data, dict):
         return None
-    sha = (data.get("object") or {}).get("sha")
+    obj = data.get("object")
+    if not isinstance(obj, dict):
+        return None
+    sha = obj.get("sha")
     return sha if isinstance(sha, str) and sha else None
 
 
@@ -332,7 +337,12 @@ def find_existing_deploy_comment_id(
                 continue
             body = comment.get("body")
             comment_id = comment.get("id")
-            if isinstance(body, str) and marker in body and isinstance(comment_id, int):
+            if (
+                isinstance(body, str)
+                and marker in body
+                and isinstance(comment_id, int)
+                and not isinstance(comment_id, bool)
+            ):
                 return comment_id
         if len(comments) < 100:
             return None

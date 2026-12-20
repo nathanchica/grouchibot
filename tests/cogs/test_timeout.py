@@ -5,6 +5,7 @@ import pytest
 from discord.ext import commands
 
 from cogs.timeout import TimeoutCog, setup
+from tests.cogs.helpers import invoke_cog_command
 
 
 def _make_bot() -> MagicMock:
@@ -52,9 +53,8 @@ async def test_timeout_commands_delegate_to_handlers(
     context = MagicMock(spec=commands.Context)
 
     with patch(f"cogs.timeout.{handler_attr}", new=AsyncMock()) as mock_handler:
-        command = getattr(cog, method_name)
         kwargs = {} if value is None else {param_name: value}
-        await command.callback(cog, context, **kwargs)
+        await invoke_cog_command(getattr(cog, method_name), cog, context, **kwargs)
 
     expected_kwargs: dict[str, object] = {"bot": bot} if uses_bot else {}
     expected_kwargs["context"] = context

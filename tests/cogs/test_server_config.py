@@ -5,6 +5,7 @@ import pytest
 from discord.ext import commands
 
 from cogs.server_config import ServerConfigCog, setup
+from tests.cogs.helpers import invoke_cog_command
 
 
 def _make_bot() -> MagicMock:
@@ -66,8 +67,7 @@ async def test_config_commands_delegate_to_handlers(method_name: str, handler_at
     context = MagicMock(spec=commands.Context)
 
     with patch(f"cogs.server_config.{handler_attr}", new=AsyncMock()) as mock_handler:
-        command = getattr(cog, method_name)
-        await command.callback(cog, context)
+        await invoke_cog_command(getattr(cog, method_name), cog, context)
 
     expected_kwargs = {"bot": bot, "context": context} if uses_bot else {"context": context}
     mock_handler.assert_awaited_once_with(**expected_kwargs)

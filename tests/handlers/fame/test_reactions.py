@@ -429,7 +429,7 @@ async def test_handle_fame_reaction_routes_tracked_author_message_regardless_of_
             patch("handlers.fame.reactions.load_reaction_server_config", new=AsyncMock(return_value=cfg)),
             patch(
                 "handlers.fame.reactions.resolve_fame_join_reaction",
-                new=AsyncMock(return_value=FameJoinReactionCheck(status=blocking_status)),  # type: ignore[arg-type]
+                new=AsyncMock(return_value=FameJoinReactionCheck(status=blocking_status)),
             ),
             patch("handlers.fame.reactions.record_fame_join_reaction", new=AsyncMock()) as mock_record_reply,
             patch("handlers.fame.reactions.resolve_reaction_fame_delta", new=AsyncMock()) as mock_general_delta,
@@ -909,6 +909,7 @@ async def test_reaction_fast_path_and_debouncer_record_metrics():
     await debouncer.aclose()
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters, _, _ = flush_mock.await_args.args
     counter_map = {c.metric_key: (c.delta, c.user_type) for c in counters}
     assert counter_map["reaction.fast_path.dropped"] == (1, MetricUserType.SYSTEM)
@@ -939,6 +940,7 @@ async def test_reaction_fast_path_and_debouncer_record_metrics():
         await handle_fame_reaction(bot=bot, payload=matching_payload)
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters_passed, _, _ = flush_mock.await_args.args
     assert {c.metric_key: c.delta for c in counters_passed}["reaction.fast_path.passed"] == 1
 
@@ -1006,6 +1008,7 @@ async def test_reaction_fast_path_and_debouncer_record_metrics():
     await ooo_debouncer.aclose()
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters_extra, _, _ = flush_mock.await_args.args
     extra_map = {c.metric_key: c.delta for c in counters_extra}
     assert extra_map["reaction.fast_path.dropped"] == 3

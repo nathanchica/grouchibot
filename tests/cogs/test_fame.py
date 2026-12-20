@@ -15,6 +15,7 @@ from services.fame.common import (
     SLASH_RAISE_FAME,
     FameActionSpec,
 )
+from tests.cogs.helpers import invoke_cog_command
 from utils.lock import KeyedAsyncLock
 
 
@@ -102,8 +103,7 @@ async def test_slash_adjust_fame_commands_delegate_to_handler(
     target = MagicMock(spec=discord.Member)
 
     with patch("cogs.fame.handle_slash_adjust_fame", new=AsyncMock()) as mock_handler:
-        command = getattr(cog, method_name)
-        await command.callback(cog, interaction, target)
+        await invoke_cog_command(getattr(cog, method_name), cog, interaction, target)
 
     mock_handler.assert_awaited_once_with(
         interaction=interaction,
@@ -119,7 +119,7 @@ async def test_slash_set_fame_delegates_to_handler():
     target = MagicMock(spec=discord.Member)
 
     with patch("cogs.fame.handle_slash_set_fame", new=AsyncMock()) as mock_handler:
-        await cog.set_fame.callback(cog, interaction, user=target, value=42)
+        await invoke_cog_command(cog.set_fame, cog, interaction, user=target, value=42)
 
     mock_handler.assert_awaited_once_with(
         interaction=interaction,
@@ -137,9 +137,9 @@ async def test_slash_check_fame_delegates_to_handler(use_default: bool):
 
     with patch("cogs.fame.handle_slash_check_fame", new=AsyncMock()) as mock_handler:
         if use_default:
-            await cog.check_fame.callback(cog, interaction)
+            await invoke_cog_command(cog.check_fame, cog, interaction)
         else:
-            await cog.check_fame.callback(cog, interaction, target)
+            await invoke_cog_command(cog.check_fame, cog, interaction, target)
 
     mock_handler.assert_awaited_once_with(
         interaction=interaction,
@@ -153,7 +153,7 @@ async def test_slash_board_delegates_to_handler():
     interaction = MagicMock(spec=discord.Interaction)
 
     with patch("cogs.fame.handle_slash_fame_board", new=AsyncMock()) as mock_handler:
-        await cog.board.callback(cog, interaction)
+        await invoke_cog_command(cog.board, cog, interaction)
 
     mock_handler.assert_awaited_once_with(
         interaction=interaction,
@@ -188,7 +188,7 @@ async def test_mention_fame_groups_delegate_to_handler(
 
     with patch("cogs.fame.handle_mention_fame", new=AsyncMock()) as mock_handler:
         kwargs = {} if args is None else {"args": args}
-        await getattr(cog, method_name).callback(cog, context, **kwargs)
+        await invoke_cog_command(getattr(cog, method_name), cog, context, **kwargs)
 
     mock_handler.assert_awaited_once_with(
         bot=bot,
@@ -224,7 +224,7 @@ async def test_mention_fame_subcommands_delegate_to_handlers(
 
     with patch(f"cogs.fame.{handler_attr}", new=AsyncMock()) as mock_handler:
         kwargs = {} if value is None else {param_name: value}
-        await getattr(cog, method_name).callback(cog, context, **kwargs)
+        await invoke_cog_command(getattr(cog, method_name), cog, context, **kwargs)
 
     expected_kwargs: dict[str, object] = {"bot": bot} if uses_bot else {}
     expected_kwargs["context"] = context

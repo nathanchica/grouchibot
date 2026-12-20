@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from dataclasses import dataclass
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -28,6 +29,7 @@ from handlers.common import (
     mark_mention_command_succeeded,
     reply_admin_group_usage,
     reply_mention_usage,
+    require_mention_guild,
     run_autocomplete_lookup,
     run_guild_autocomplete_lookup,
     truncate_autocomplete_label,
@@ -37,6 +39,7 @@ from handlers.common import (
 from services.common import AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS
 from services.errors import AdminPermissionError, DatabaseUnavailableError
 from tests.factories import make_server_config
+from tests.handlers.helpers import assert_non_pinging_reply
 from utils.constants import ADMIN_PERMISSION_ERROR, GUILD_ONLY_ERROR, SERVER_CONFIG_LOAD_ERROR
 
 _UNSET = object()
@@ -65,18 +68,6 @@ def _make_bot(*, display_name: str = "grouchibot") -> MagicMock:
     return bot
 
 
-def _assert_non_pinging_reply(context: MagicMock) -> tuple[tuple[object, ...], dict[str, object]]:
-    context.reply.assert_awaited_once()
-    args, kwargs = context.reply.await_args
-    assert kwargs["mention_author"] is False
-    allowed = kwargs["allowed_mentions"]
-    assert isinstance(allowed, discord.AllowedMentions)
-    assert not allowed.everyone
-    assert not allowed.users
-    assert not allowed.roles
-    return args, kwargs
-
-
 async def test_validate_interaction_guild():
     dm_interaction = MagicMock(spec=discord.Interaction)
     dm_interaction.guild = None
@@ -95,10 +86,22 @@ async def test_validate_interaction_guild():
     guild_interaction.response.send_message.assert_not_awaited()
 
 
+async def test_require_mention_guild():
+    dm_context = _make_context(guild=None)
+    assert await require_mention_guild(context=dm_context) is None
+    assert get_command_metric_outcome(target=dm_context) is MetricOutcome.REJECTED
+    args, _kwargs = assert_non_pinging_reply(dm_context)
+    assert args == (GUILD_ONLY_ERROR,)
+
+    guild_context = _make_context()
+    assert await require_mention_guild(context=guild_context) is guild_context.guild
+    guild_context.reply.assert_not_awaited()
+
+
 async def test_validate_mention_guild():
     dm_context = _make_context(guild=None)
     assert await validate_mention_guild(context=dm_context) is False
-    args, _kwargs = _assert_non_pinging_reply(dm_context)
+    args, _kwargs = assert_non_pinging_reply(dm_context)
     assert args == (GUILD_ONLY_ERROR,)
 
     guild_context = _make_context()
@@ -114,7 +117,7 @@ async def test_authorize_guild_admin_server_config_rejects_dm_before_service_cal
 
     assert result is None
     mock_authorize.assert_not_awaited()
-    args, _kwargs = _assert_non_pinging_reply(context)
+    args, _kwargs = assert_non_pinging_reply(context)
     assert args == (GUILD_ONLY_ERROR,)
 
 
@@ -137,7 +140,7 @@ async def test_authorize_guild_admin_server_config_handles_permission_error():
         result = await authorize_guild_admin_server_config(context=context)
 
     assert result is None
-    args, _kwargs = _assert_non_pinging_reply(context)
+    args, _kwargs = assert_non_pinging_reply(context)
     assert args == (ADMIN_PERMISSION_ERROR,)
 
 
@@ -172,7 +175,7 @@ async def test_authorize_guild_admin_server_config_logs_and_replies_on_non_db_er
         result = await authorize_guild_admin_server_config(context=context)
 
     assert result is None
-    args, _kwargs = _assert_non_pinging_reply(context)
+    args, _kwargs = assert_non_pinging_reply(context)
     assert args == (SERVER_CONFIG_LOAD_ERROR,)
     assert "Failed to load server config for server 111" in caplog.text
 
@@ -201,7 +204,7 @@ async def test_reply_mention_usage_in_guild_and_dm():
         await reply_mention_usage(bot=bot, context=guild_context, doc=SERVER_CONFIG_COMMAND_DOCS, command_path="config")
 
     mock_color.assert_awaited_once_with(guild_id=111)
-    args, kwargs = _assert_non_pinging_reply(guild_context)
+    args, kwargs = assert_non_pinging_reply(guild_context)
     assert args == ()
     embed = kwargs["embed"]
     assert isinstance(embed, discord.Embed)
@@ -216,7 +219,7 @@ async def test_reply_mention_usage_in_guild_and_dm():
         await reply_mention_usage(bot=bot, context=dm_context, doc=SERVER_CONFIG_COMMAND_DOCS, command_path="config")
 
     mock_dm_color.assert_awaited_once_with(guild_id=None)
-    dm_args, dm_kwargs = _assert_non_pinging_reply(dm_context)
+    dm_args, dm_kwargs = assert_non_pinging_reply(dm_context)
     assert dm_args == ()
     dm_embed = dm_kwargs["embed"]
     assert isinstance(dm_embed, discord.Embed)
@@ -232,14 +235,14 @@ async def test_reply_mention_usage_top_level_omits_command_path():
         await reply_mention_usage(bot=bot, context=guild_context, doc=SERVER_CONFIG_COMMAND_DOCS)
 
     mock_color.assert_awaited_once_with(guild_id=111)
-    args, kwargs = _assert_non_pinging_reply(guild_context)
+    args, kwargs = assert_non_pinging_reply(guild_context)
     assert args == ()
     embed = kwargs["embed"]
     assert isinstance(embed, discord.Embed)
     assert embed.title == "config"
     assert embed.color is not None and embed.color.value == EmbedColor.GREEN.hex_value
     assert embed.fields[0].name == "@GuildBot"
-    assert embed.fields[0].value.startswith("```\n@GuildBot\n")
+    assert embed.fields[0].value is not None and embed.fields[0].value.startswith("```\n@GuildBot\n")
     assert embed.fields[1].name == "@GuildBot show [view]"
 
 
@@ -278,7 +281,7 @@ async def test_reply_admin_group_usage_authorizes_and_uses_config_color():
 
     mock_auth.assert_awaited_once_with(context=authorized_context)
     mock_get_color.assert_not_awaited()
-    args, kwargs = _assert_non_pinging_reply(authorized_context)
+    args, kwargs = assert_non_pinging_reply(authorized_context)
     assert args == ()
     embed = kwargs["embed"]
     assert isinstance(embed, discord.Embed)
@@ -433,9 +436,15 @@ async def test_shared_autocomplete_choice_and_guild_lookup_helpers():
     assert len(choice.name) == 100
     assert choice.value == "val"
 
+    @dataclass(frozen=True)
+    class _StubEntry:
+        alias: str
+        name: str
+        access: PartyAccess
+
     entries = [
-        SimpleNamespace(alias="priv", name="Z" * 120, access=PartyAccess.PRIVATE),
-        *[SimpleNamespace(alias=f"a{i}", name=f"Entry {i}", access=PartyAccess.PUBLIC) for i in range(30)],
+        _StubEntry(alias="priv", name="Z" * 120, access=PartyAccess.PRIVATE),
+        *[_StubEntry(alias=f"a{i}", name=f"Entry {i}", access=PartyAccess.PUBLIC) for i in range(30)],
     ]
     choices = build_aliased_autocomplete_choices(entries=entries)
     assert len(choices) == 25

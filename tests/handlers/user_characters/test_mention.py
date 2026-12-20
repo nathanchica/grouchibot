@@ -164,6 +164,7 @@ async def test_handle_mention_characters_add_remove_and_list():
 
         assert get_mention_metric_command(context=add_context) == "characters.add"
         assert is_mention_command_succeeded(context=add_context) is True
+        assert mock_prepare.await_args is not None
         assert mock_prepare.await_args.kwargs["user"] is add_context.author
         assert mock_prepare.await_args.kwargs["raw_name"] == expected_raw_name
         assert isinstance(mock_prepare.await_args.kwargs["ctx"], GuildContext)
@@ -226,6 +227,7 @@ async def test_handle_mention_characters_add_remove_and_list():
         await handle_mention_characters(bot=bot, context=remove_context, args="remove Hero")
     assert get_mention_metric_command(context=remove_context) == "characters.remove"
     assert is_mention_command_succeeded(context=remove_context) is True
+    assert mock_remove.await_args is not None
     assert mock_remove.await_args.kwargs["raw_name"] == "Hero"
     assert remove_context.reply.await_args.args == (format_character_removed_message(result=remove_res),)
 
@@ -268,6 +270,7 @@ async def test_handle_mention_characters_add_remove_and_list():
     ):
         await handle_mention_characters(bot=bot, context=list_server_context, args="list")
     mock_server_load.assert_awaited_once()
+    assert mock_server_load.await_args is not None
     assert isinstance(mock_server_load.await_args.kwargs["ctx"], GuildContext)
     assert mock_server_load.await_args.kwargs["ctx"].guild_id == 111
     assert get_mention_metric_command(context=list_server_context) == "characters.list"
@@ -345,6 +348,7 @@ async def test_handle_mention_characters_add_remove_and_list():
     ):
         await handle_mention_characters(bot=bot, context=list_self_context, args="list <@222000000000000001>")
     mock_load.assert_awaited_once()
+    assert mock_load.await_args is not None
     assert mock_load.await_args.kwargs["user"] is list_self_context.author
     assert mock_load.await_args.kwargs["use_cache"] is True
     assert mock_load.await_args.kwargs["include_classicrank"] is True
@@ -384,6 +388,7 @@ async def test_handle_mention_characters_add_remove_and_list():
     ):
         await handle_mention_characters(bot=bot, context=list_other_context, args="list <@333000000000000001>")
     mock_other_load.assert_awaited_once()
+    assert mock_other_load.await_args is not None
     assert mock_other_load.await_args.kwargs["user"] is target_member
     assert mock_other_load.await_args.kwargs["use_cache"] is True
     assert mock_other_load.await_args.kwargs["include_classicrank"] is True
@@ -536,6 +541,7 @@ async def test_handle_mention_characters_admin_add_remove_and_authorization():
     auth_mock.assert_awaited_once_with(context=context)
     assert get_mention_metric_command(context=context) == "characters.admin_add"
     assert is_mention_command_succeeded(context=context) is True
+    assert prepare_mock.await_args is not None
     assert prepare_mock.await_args.kwargs["user"] is target
     assert prepare_mock.await_args.kwargs["actor"] is context.author
     sent_view = context.reply.await_args.kwargs["view"]
@@ -559,6 +565,7 @@ async def test_handle_mention_characters_admin_add_remove_and_authorization():
     ):
         await handle_mention_characters(bot=bot, context=context, args="<@555000000000000001> remove Hero")
     assert get_mention_metric_command(context=context) == "characters.admin_remove"
+    assert remove_mock.await_args is not None
     assert remove_mock.await_args.kwargs["user"] is target
     assert remove_mock.await_args.kwargs["actor"] is context.author
     assert is_mention_command_succeeded(context=context) is True
@@ -645,6 +652,7 @@ async def test_handle_mention_characters_admin_add_remove_and_authorization():
     auth_mock.assert_not_awaited()
     resolve_mock.assert_not_awaited()
     assert get_mention_metric_command(context=context) == "characters.add"
+    assert prepare_mock.await_args is not None
     assert prepare_mock.await_args.kwargs["user"] is context.author
     context.reply.await_args.kwargs["view"].stop()
 

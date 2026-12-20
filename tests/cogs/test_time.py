@@ -6,6 +6,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from cogs.time import TimeCog, setup
+from tests.cogs.helpers import invoke_cog_command
 
 
 async def test_setup_registers_time_cog_and_slash_command():
@@ -36,11 +37,12 @@ async def test_time_command_sends_utc_and_local_timestamp_embed():
 
     with patch("cogs.time.datetime") as mock_datetime:
         mock_datetime.now.return_value = fixed_now
-        await cog.time_command.callback(cog, interaction)
+        await invoke_cog_command(cog.time_command, cog, interaction)
 
     mock_datetime.now.assert_called_once_with(UTC)
     interaction.response.send_message.assert_awaited_once()
     interaction.followup.send.assert_not_awaited()
+    assert interaction.response.send_message.await_args is not None
     assert interaction.response.send_message.await_args.args == ()
     embed = interaction.response.send_message.await_args.kwargs["embed"]
     assert isinstance(embed, discord.Embed)

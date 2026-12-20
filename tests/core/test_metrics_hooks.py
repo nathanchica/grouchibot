@@ -87,6 +87,7 @@ async def test_on_command_error_handles_timeouts_db_errors_command_not_found_and
         "core.metrics_hooks.check_user_restriction", new=AsyncMock(return_value=timeout_restriction)
     ) as mock_nf_check:
         await bot.on_command_error(timed_out_nf_ctx, commands.CommandNotFound("unknowncmd"))
+    assert mock_nf_check.await_args is not None
     assert mock_nf_check.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
     assert timed_out_nf_ctx.reply.await_args.args == (format_timeout_notice(expires_at=expires_at),)
     assert timed_out_nf_ctx.reply.await_args.kwargs["delete_after"] == RESTRICTED_REPLY_DELETE_AFTER_SECONDS
@@ -333,6 +334,7 @@ async def test_bot_records_slash_mention_and_autocomplete_metrics():
         await bot.on_command_error(unknown_ctx, commands.CommandNotFound())
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters, actors, _ = flush_mock.await_args.args
     counter_map = {(c.metric_key, c.user_type): c.delta for c in counters}
     assert counter_map[("cmd.slash.fame.raise.ok", MetricUserType.ADMIN)] == 1
@@ -443,6 +445,7 @@ async def test_bot_cold_cache_classifies_custom_admin_after_restriction_check_an
             await bot.on_command_error(unknown_ctx, commands.CommandNotFound())
 
         await collector.flush_once()
+        assert flush_mock.await_args is not None
         counters, _, _ = flush_mock.await_args.args
         counter_map = {(c.metric_key, c.user_type): c.delta for c in counters}
         assert counter_map[("cmd.autocomplete.party.join.ok", MetricUserType.ADMIN)] == 1

@@ -159,8 +159,9 @@ class GrouchiBot(MetricsHooksMixin, commands.Bot):
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
 
-    async def on_ready(self):
-        logger.info("Logged in as %s (ID: %s)", self.user, self.user.id)
+    async def on_ready(self) -> None:
+        user_id = self.user.id if self.user is not None else None
+        logger.info("Logged in as %s (ID: %s)", self.user, user_id)
         logger.info("Grouchibot is online and ready!")
 
         if self.metrics_collector is not None:

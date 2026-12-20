@@ -79,6 +79,7 @@ async def test_collector_buffers_merges_and_flushes_only_when_dirty():
     assert collector.buffered_actor_count == 0
     flush_mock.assert_awaited_once()
 
+    assert flush_mock.await_args is not None
     counters_arg, actors_arg, _ = flush_mock.await_args.args
     assert {c.server_id for c in counters_arg} == {GLOBAL_METRIC_SERVER_ID, 111}
     assert actors_arg[0].user_type is MetricActorType.ADMIN
@@ -139,6 +140,7 @@ async def test_collector_snapshot_runs_once_per_utc_day_unless_forced():
     current_time = current_time + timedelta(days=1)
     assert await collector.capture_snapshot_if_due() is True
     assert snapshot_mock.await_count == 3
+    assert snapshot_mock.await_args is not None
     assert snapshot_mock.await_args.args[0] == date(2026, 12, 10)
 
 
@@ -398,6 +400,7 @@ async def test_collector_passive_only_buffering_caps_and_active_piggyback():
     assert collector.has_active_activity is True
     await collector.flush_once(only_if_active=True)
     assert flush_mock.await_count == 2
+    assert flush_mock.await_args is not None
     last_counters, _, _ = flush_mock.await_args.args
     assert {c.metric_key for c in last_counters} == {
         MetricName.REACTION_FAST_PATH_DROPPED.value,

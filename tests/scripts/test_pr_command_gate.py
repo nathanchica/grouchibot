@@ -679,3 +679,53 @@ def test_pr_command_workflows_grant_pr_write_permissions(
     for job_name in restricted_jobs:
         assert job_name in permissions_by_job
         assert "write" not in permissions_by_job[job_name].values()
+
+
+def test_evaluate_gate_handles_malformed_non_dict_head_and_base_payloads():
+    ctx = _sample_ctx()
+
+    def fake_run_tests_request(
+        *, url: str, token: str, method: str = "GET", payload: dict[str, Any] | None = None
+    ) -> Any:
+        if "/permission" in url:
+            return {"permission": "admin"}
+        if "/pulls/88" in url:
+            return {"state": "open", "merged": False, "merged_at": None, "head": "not-a-dict"}
+        return {"id": 1}
+
+    with pytest.raises(GitHubApiError, match="missing valid head commit SHA"):
+        evaluate_gate(
+            ctx=ctx,
+            expected_command="run-tests",
+            comment_body="!run-tests",
+            comment_id=101,
+            comment_author="owner",
+            comment_author_type="User",
+            pr_number=88,
+            request_fn=fake_run_tests_request,
+        )
+
+    calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def fake_deploy_request(*, url: str, token: str, method: str = "GET", payload: dict[str, Any] | None = None) -> Any:
+        calls.append((method, url, payload))
+        if "/permission" in url:
+            return {"permission": "admin"}
+        if "/pulls/42" in url:
+            return {"merged": True, "merged_at": "2026-12-18T00:00:00Z", "base": "not-a-dict"}
+        return {"id": 1}
+
+    result = evaluate_gate(
+        ctx=ctx,
+        expected_command="deploy",
+        comment_body="!deploy",
+        comment_id=102,
+        comment_author="owner",
+        comment_author_type="User",
+        pr_number=42,
+        request_fn=fake_deploy_request,
+    )
+    assert result.should_run is False
+    assert result.reason == "pr_not_merged"
+    assert calls[3][2] is not None
+    assert "merged into `unknown`, not `main`" in calls[3][2]["body"]

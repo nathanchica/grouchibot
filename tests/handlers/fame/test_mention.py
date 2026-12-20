@@ -27,6 +27,7 @@ from services.fame.mentions import (
     MentionFameResult,
 )
 from services.fame.parser import FameMentionParseResult
+from tests.handlers.helpers import assert_non_pinging_reply
 from utils.constants import GENERIC_ERROR
 from utils.lock import KeyedAsyncLock
 from utils.user import ResolvedUserProfile
@@ -76,18 +77,6 @@ def _make_context(
         msg.edit = AsyncMock()
     context.reply = AsyncMock(return_value=msg)
     return context
-
-
-def _assert_non_pinging_reply(context: MagicMock) -> tuple[tuple[object, ...], dict[str, object]]:
-    context.reply.assert_awaited_once()
-    args, kwargs = context.reply.await_args
-    assert kwargs["mention_author"] is False
-    allowed = kwargs["allowed_mentions"]
-    assert isinstance(allowed, discord.AllowedMentions)
-    assert not allowed.everyone
-    assert not allowed.users
-    assert not allowed.roles
-    return args, kwargs
 
 
 async def test_handle_mention_fame_returns_early_outside_guild():
@@ -223,7 +212,7 @@ async def test_handle_mention_fame_failure_outcomes(outcome: MentionFameResult, 
             command_path="fame",
         )
 
-    args, kwargs = _assert_non_pinging_reply(context)
+    args, kwargs = assert_non_pinging_reply(context)
     assert args == (expected_message,)
     assert "view" not in kwargs
     assert is_mention_command_succeeded(context=context) is False
@@ -284,7 +273,7 @@ async def test_handle_mention_fame_success_single_target_raise_and_finalize_orde
         args="<@333> great carry!",
         spec=MENTION_RAISE_FAME,
     )
-    args, kwargs = _assert_non_pinging_reply(context)
+    args, kwargs = assert_non_pinging_reply(context)
     assert args == (
         "<@222> has raised <@333>'s level of fame. "
         "React to <@222>'s message with 👍 to also raise their level of fame.",
@@ -293,6 +282,7 @@ async def test_handle_mention_fame_success_single_target_raise_and_finalize_orde
     assert "embed" not in kwargs
     assert events == ["persist", "react"]
     mock_save.assert_awaited_once()
+    assert mock_save.await_args is not None
     assert mock_save.await_args.kwargs["message_id"] == 888
     assert mock_save.await_args.kwargs["reply_message_id"] == 999
     assert mock_save.await_args.kwargs["channel_id"] == 555
@@ -348,11 +338,12 @@ async def test_handle_mention_fame_success_party_drop_and_failure_fallbacks():
             command_path="fame",
         )
 
-    party_args, _party_kwargs = _assert_non_pinging_reply(party_context)
+    party_args, _party_kwargs = assert_non_pinging_reply(party_context)
     assert party_args == (
         "<@222> has raised <@333>'s level of fame. "
         "React to <@222>'s message with <:fame:777> to also raise their level of fame.",
     )
+    assert mock_save.await_args is not None
     assert mock_save.await_args.kwargs["message_id"] == 889
     assert mock_save.await_args.kwargs["reply_message_id"] == 1001
     assert mock_save.await_args.kwargs["target_ids"] == [222, 333]
@@ -390,7 +381,7 @@ async def test_handle_mention_fame_success_party_drop_and_failure_fallbacks():
             command_path="defame",
         )
 
-    drop_args, drop_kwargs = _assert_non_pinging_reply(drop_context)
+    drop_args, drop_kwargs = assert_non_pinging_reply(drop_context)
     assert drop_args == ("<@222> has dropped <@333> and <@444>'s level of fame.",)
     assert "view" not in drop_kwargs
     mock_drop_save.assert_not_awaited()
@@ -427,6 +418,7 @@ async def test_handle_mention_fame_success_party_drop_and_failure_fallbacks():
             doc=FAME_COMMAND_DOCS,
             command_path="fame",
         )
+    assert mock_no_reply_save.await_args is not None
     assert mock_no_reply_save.await_args.kwargs["message_id"] == 891
     assert mock_no_reply_save.await_args.kwargs["reply_message_id"] is None
     no_reply_author.add_reaction.assert_awaited_once_with(custom_emoji)
@@ -535,7 +527,7 @@ async def test_handle_mention_fame_check_failure_and_incomplete_success(
     ):
         await handle_mention_fame_check(context=context, args=None)
 
-    args, _kwargs = _assert_non_pinging_reply(context)
+    args, _kwargs = assert_non_pinging_reply(context)
     assert args == (expected_message,)
 
 
@@ -555,7 +547,7 @@ async def test_handle_mention_fame_check_success_replies_with_embed():
         await handle_mention_fame_check(context=context, args="<@333>")
 
     mock_exec.assert_awaited_once_with(context=context, args="<@333>")
-    args, kwargs = _assert_non_pinging_reply(context)
+    args, kwargs = assert_non_pinging_reply(context)
     assert args == ()
     embed = kwargs["embed"]
     assert isinstance(embed, discord.Embed)
@@ -627,7 +619,7 @@ async def test_handle_mention_fame_board_failure_outcomes(
     ):
         await handle_mention_fame_board(bot=bot, context=context, extra="page 2")
 
-    args, kwargs = _assert_non_pinging_reply(context)
+    args, kwargs = assert_non_pinging_reply(context)
     assert args == (expected_message,)
     assert "view" not in kwargs
     assert is_mention_command_succeeded(context=context) is False
@@ -671,7 +663,7 @@ async def test_handle_mention_fame_board_single_page_empty_and_graphic_reply():
         embed_color=EmbedColor.GOLD.hex_value,
         guild=context.guild,
     )
-    args, kwargs = _assert_non_pinging_reply(context)
+    args, kwargs = assert_non_pinging_reply(context)
     assert args == ()
     assert "view" not in kwargs
     assert "embed" not in kwargs
@@ -701,7 +693,7 @@ async def test_handle_mention_fame_board_single_page_empty_and_graphic_reply():
         ),
     ):
         await handle_mention_fame_board(bot=bot, context=empty_ctx, extra=None)
-    _, empty_kwargs = _assert_non_pinging_reply(empty_ctx)
+    _, empty_kwargs = assert_non_pinging_reply(empty_ctx)
     assert empty_kwargs["embed"] is empty_embed
     assert "file" not in empty_kwargs
 
@@ -737,7 +729,7 @@ async def test_handle_mention_fame_board_multipage_replies_with_board_view_and_s
     ):
         await handle_mention_fame_board(bot=bot, context=context)
 
-    args, kwargs = _assert_non_pinging_reply(context)
+    args, kwargs = assert_non_pinging_reply(context)
     assert args == ()
     assert "embed" not in kwargs
     assert kwargs["file"] is board_file

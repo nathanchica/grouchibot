@@ -106,7 +106,7 @@ async def handle_slash_characters_remove_autocomplete(
     ]
 
 
-def _try_normalize_classicrank_lookup_name(*, raw_name: object) -> str | None:
+def _try_normalize_classicrank_lookup_name(*, raw_name: str) -> str | None:
     """Normalizes a character name for ClassicRank lookup, returning None when invalid."""
     try:
         return normalize_classicrank_lookup_name(raw_name=raw_name)

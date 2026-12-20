@@ -11,7 +11,7 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 from urllib.parse import quote
 
 from discord import app_commands
@@ -277,7 +277,7 @@ def _format_param_signature(*, param: SlashParamSpec) -> str:
 
 def _extract_slash_command_spec(
     *,
-    command: app_commands.Command[object, ..., object],
+    command: app_commands.Command[Any, ..., Any],
     parent_path: str,
     inherited_guild_only: bool,
 ) -> SlashCommandSpec:
@@ -309,7 +309,7 @@ def _extract_slash_command_spec(
 
 def _walk_app_commands(
     *,
-    nodes: Sequence[app_commands.Command[object, ..., object] | app_commands.Group],
+    nodes: Sequence[app_commands.Command[Any, ..., Any] | app_commands.Group | app_commands.ContextMenu],
     parent_path: str,
     inherited_guild_only: bool,
     out: list[SlashCommandSpec],
@@ -325,7 +325,7 @@ def _walk_app_commands(
                 inherited_guild_only=next_guild_only,
                 out=out,
             )
-        else:
+        elif isinstance(node, app_commands.Command):
             out.append(
                 _extract_slash_command_spec(
                     command=node,

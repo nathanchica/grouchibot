@@ -1,8 +1,10 @@
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import discord
 import pytest
+from discord.ext import commands
 
 from core.command_resolution import (
     extract_interaction_option_value,
@@ -17,9 +19,13 @@ from data.metrics.constants import MetricUserType
 from handlers.common import set_mention_metric_command
 
 
-def _interaction(*, id: object = 1, command_name: object = None, data: object = None) -> SimpleNamespace:
+def _interaction(*, id: object = 1, command_name: object = None, data: object = None) -> discord.Interaction:
     command = SimpleNamespace(qualified_name=command_name) if command_name is not None else None
-    return SimpleNamespace(id=id, command=command, data=data)
+    return cast(discord.Interaction, SimpleNamespace(id=id, command=command, data=data))
+
+
+def _context(*, command: object = None) -> commands.Context[Any]:
+    return cast(commands.Context[Any], SimpleNamespace(command=command))
 
 
 def test_interaction_timing_key_uses_int_id_and_falls_back_to_object_identity():
@@ -71,14 +77,14 @@ def test_extract_interaction_option_value(data: object, expected: object):
 
 
 def test_resolve_mention_command_name_prefers_custom_then_qualified_then_unknown():
-    context = SimpleNamespace(command=SimpleNamespace(qualified_name="Party Add"))
+    context = _context(command=SimpleNamespace(qualified_name="Party Add"))
     assert resolve_mention_command_name(context) == "party.add"
 
     set_mention_metric_command(context=context, command_key="Custom Name")
     assert resolve_mention_command_name(context) == "custom.name"
 
-    assert resolve_mention_command_name(SimpleNamespace(command=None)) == "unknown"
-    assert resolve_mention_command_name(SimpleNamespace(command=SimpleNamespace(qualified_name=" "))) == "unknown"
+    assert resolve_mention_command_name(_context(command=None)) == "unknown"
+    assert resolve_mention_command_name(_context(command=SimpleNamespace(qualified_name=" "))) == "unknown"
 
 
 @pytest.mark.parametrize(
