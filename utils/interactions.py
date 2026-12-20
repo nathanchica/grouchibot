@@ -1,7 +1,7 @@
 import logging
 from collections.abc import Sequence
 from enum import StrEnum
-from typing import Final
+from typing import Any, Final
 
 import discord
 from discord.ext import commands
@@ -91,7 +91,7 @@ async def send_non_pinging_reply(
     if file is not None and files is not None:
         raise ValueError("Cannot pass both file and files to send_non_pinging_reply.")
 
-    kwargs: dict[str, object] = {
+    kwargs: dict[str, Any] = {
         "mention_author": False,
         "allowed_mentions": discord.AllowedMentions.none(),
     }

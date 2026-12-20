@@ -5,7 +5,6 @@ from typing import Annotated, Final
 from pydantic import BeforeValidator, Field, model_validator
 
 from data.common.validators import (
-    MAX_BIGINT,
     DataInputModel,
     FromAttributesInputModel,
     NonNegativeBigInt,
@@ -27,6 +26,7 @@ from data.metrics.types import (
     CounterIncrementInput,
     GuildSnapshotInput,
 )
+from utils.constants import MAX_BIGINT
 
 _METRIC_KEY_RE: Final[re.Pattern[str]] = re.compile(METRIC_KEY_PATTERN)
 

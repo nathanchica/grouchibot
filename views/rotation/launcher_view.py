@@ -4,6 +4,7 @@ import discord
 
 from data.rotation.models import Rotation
 from services.rotation.types import EditRotationResult, RotationId
+from utils.interactions import send_deferred_ephemeral_notice
 from utils.text import escape_discord_text
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
@@ -12,7 +13,6 @@ from views.common import (
     authorize_caller_interaction,
     edit_view_from_interaction,
     safe_edit_layout_view,
-    send_deferred_ephemeral_notice,
 )
 from views.rotation.formatting.common import (
     ROTATION_NO_LONGER_EXISTS_ERROR,

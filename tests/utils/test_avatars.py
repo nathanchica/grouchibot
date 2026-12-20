@@ -2,7 +2,7 @@ import asyncio
 import io
 import random
 from collections.abc import Sequence
-from typing import Any, cast
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -22,8 +22,6 @@ from utils.avatars import (
     GROUP_AVATAR_FILENAME,
     _decode_circular_avatar,
     _download_avatar_url,
-    _extract_asset_url,
-    _resolve_avatar_urls,
     build_group_avatar_file,
     clear_avatar_cache,
     extract_asset_url,
@@ -71,24 +69,29 @@ def _reset_avatar_cache():
 
 
 def test_extract_asset_url_and_resolve_avatar_urls():
-    assert _extract_asset_url(None) is None
-    assert _extract_asset_url(MagicMock(url="   ")) is None
-    assert _extract_asset_url(MagicMock(url="  https://example.com/a.png  ")) == "https://example.com/a.png"
+    assert extract_asset_url(asset=None) is None
+    assert extract_asset_url(asset=MagicMock(url="   ")) is None
+    assert extract_asset_url(asset=MagicMock(url="  https://example.com/a.png  ")) == "https://example.com/a.png"
 
     default_asset = discord.Asset._from_default_avatar(None, 2)
     member = MagicMock(spec=discord.Member)
     member.display_avatar = default_asset
     member.default_avatar = default_asset
-    assert _resolve_avatar_urls(member) == ("https://cdn.discordapp.com/embed/avatars/2.png?size=128",)
+    assert resolve_avatar_urls(member=member) == ("https://cdn.discordapp.com/embed/avatars/2.png?size=128",)
 
     broken_asset = MagicMock(spec=discord.Asset)
     broken_asset.url = "https://cdn.discordapp.com/fallback.png"
     broken_asset.with_size.side_effect = ValueError("bad size")
-    assert _extract_asset_url(broken_asset) == "https://cdn.discordapp.com/fallback.png"
+    assert extract_asset_url(asset=broken_asset) == "https://cdn.discordapp.com/fallback.png"
+
+    # Unwired MagicMock(spec=discord.Asset) returns a MagicMock from with_size().with_format().url; fall back to .url.
+    unwired_asset = MagicMock(spec=discord.Asset)
+    unwired_asset.url = "https://cdn.discordapp.com/raw_fallback.png"
+    assert extract_asset_url(asset=unwired_asset) == "https://cdn.discordapp.com/raw_fallback.png"
 
     two_url_member = _make_member(url="https://example.com/p.png", default_url="https://example.com/d.png")
-    assert _resolve_avatar_urls(two_url_member) == ("https://example.com/p.png", "https://example.com/d.png")
-    assert _resolve_avatar_urls(_make_member(url=None, default_url=None)) == ()
+    assert resolve_avatar_urls(member=two_url_member) == ("https://example.com/p.png", "https://example.com/d.png")
+    assert resolve_avatar_urls(member=_make_member(url=None, default_url=None)) == ()
 
 
 async def test_build_group_avatar_file_returns_none_for_fewer_than_two_members():
@@ -535,9 +538,10 @@ def test_resolve_avatar_urls_and_decode_circular_avatar_custom_size():
     member = _make_member(url="https://example.com/p.png", default_url="https://example.com/d.png")
     assert resolve_avatar_urls(member=member) == ("https://example.com/p.png", "https://example.com/d.png")
 
-    for bad_size in (0, -1, True, 38.5):
+    bad_sizes: tuple[Any, ...] = (0, -1, True, 38.5, float("nan"), "38")
+    for bad_size in bad_sizes:
         with pytest.raises(ValueError, match="size must be positive"):
-            _decode_circular_avatar(raw_bytes=_make_png_bytes(), size=cast(Any, bad_size))
+            _decode_circular_avatar(raw_bytes=_make_png_bytes(), size=bad_size)
     with pytest.raises(ValueError, match=f"size must not exceed {AVATAR_MAX_ASSET_SIZE}"):
         _decode_circular_avatar(raw_bytes=_make_png_bytes(), size=AVATAR_MAX_ASSET_SIZE + 1)
 
@@ -550,11 +554,12 @@ def test_resolve_avatar_urls_and_decode_circular_avatar_custom_size():
 
 async def test_fetch_circular_avatars_handles_empty_fallbacks_caching_and_concurrency():
     with patch("utils.avatars._download_avatar_url", new=AsyncMock()) as mock_dl:
-        for bad_size in (0, -1, True, 38.5):
+        bad_sizes: tuple[Any, ...] = (0, -1, True, 38.5, float("nan"), "38")
+        for bad_size in bad_sizes:
             with pytest.raises(ValueError, match="size must be positive"):
                 await fetch_circular_avatars(
                     avatar_urls_by_key={"1": ["https://example.com/a.png"]},
-                    size=cast(Any, bad_size),
+                    size=bad_size,
                 )
         with pytest.raises(ValueError, match=f"size must not exceed {AVATAR_MAX_ASSET_SIZE}"):
             await fetch_circular_avatars(
@@ -646,19 +651,21 @@ def test_extract_asset_url_and_resolve_avatar_urls_custom_size_normalization():
         "https://cdn.discordapp.com/embed/avatars/1.png?size=256",
     )
 
-    for bad_size in (0, -1, True, 128.5):
+    bad_sizes: tuple[Any, ...] = (0, -1, True, 128.5, float("nan"), "128")
+    for bad_size in bad_sizes:
         with pytest.raises(ValueError, match="size must be positive"):
-            extract_asset_url(asset=None, size=cast(Any, bad_size))
+            extract_asset_url(asset=None, size=bad_size)
         with pytest.raises(ValueError, match="size must be positive"):
-            resolve_avatar_urls(member=member, size=cast(Any, bad_size))
+            resolve_avatar_urls(member=member, size=bad_size)
 
 
 async def test_fetch_member_avatar_image_handles_square_crop_fallbacks_and_errors():
     member = _make_member(url="https://example.com/primary.png", default_url="https://example.com/default.png")
     with patch("utils.avatars._download_avatar_url", new=AsyncMock()) as mock_dl:
-        for bad_size in (0, -5, True, 64.5):
+        bad_sizes: tuple[Any, ...] = (0, -5, True, 64.5, float("nan"), "64")
+        for bad_size in bad_sizes:
             with pytest.raises(ValueError, match="size must be positive"):
-                await fetch_member_avatar_image(member=member, size=cast(Any, bad_size))
+                await fetch_member_avatar_image(member=member, size=bad_size)
         with pytest.raises(ValueError, match=f"size must not exceed {AVATAR_MAX_ASSET_SIZE}"):
             await fetch_member_avatar_image(member=member, size=AVATAR_MAX_ASSET_SIZE + 1)
 

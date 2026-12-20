@@ -2,6 +2,7 @@ import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -186,28 +187,27 @@ async def test_retry_config_validation():
     async def _noop(_session):
         return None
 
-    with pytest.raises(ValueError, match="max_attempts"):
-        await retry.run_read(_noop, max_attempts=0)
-    with pytest.raises(ValueError, match="max_attempts"):
-        await retry.run_read(_noop, max_attempts=True)
-    with pytest.raises(ValueError, match="max_attempts"):
-        await retry.run_read(_noop, max_attempts=1.5)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="initial_wait_seconds"):
-        await retry.run_read(_noop, initial_wait_seconds=-0.1)
-    with pytest.raises(ValueError, match="initial_wait_seconds"):
-        await retry.run_read(_noop, initial_wait_seconds=True)
-    with pytest.raises(ValueError, match="initial_wait_seconds"):
-        await retry.run_read(_noop, initial_wait_seconds=float("nan"))
+    bad_attempts: tuple[Any, ...] = (0, True, 1.5, float("nan"), float("inf"), "3")
+    for bad in bad_attempts:
+        with pytest.raises(ValueError, match="max_attempts"):
+            await retry.run_read(_noop, max_attempts=bad)
+
+    bad_initial: tuple[Any, ...] = (-0.1, True, float("nan"), "0.5", object())
+    for bad in bad_initial:
+        with pytest.raises(ValueError, match="initial_wait_seconds"):
+            await retry.run_read(_noop, initial_wait_seconds=bad)
+
     with pytest.raises(ValueError, match="max_wait_seconds"):
         await retry.run_transaction(_noop, initial_wait_seconds=1.0, max_wait_seconds=0.5)
-    with pytest.raises(ValueError, match="max_wait_seconds"):
-        await retry.run_transaction(_noop, max_wait_seconds=float("inf"))
-    with pytest.raises(ValueError, match="jitter_seconds"):
-        await retry.run_transaction(_noop, jitter_seconds=-0.01)
-    with pytest.raises(ValueError, match="jitter_seconds"):
-        await retry.run_transaction(_noop, jitter_seconds=False)
-    with pytest.raises(ValueError, match="jitter_seconds"):
-        await retry.run_transaction(_noop, jitter_seconds=float("nan"))
+    bad_max_wait: tuple[Any, ...] = (float("inf"), "1.0", object())
+    for bad in bad_max_wait:
+        with pytest.raises(ValueError, match="max_wait_seconds"):
+            await retry.run_transaction(_noop, max_wait_seconds=bad)
+
+    bad_jitter: tuple[Any, ...] = (-0.01, False, float("nan"), "0.1", object())
+    for bad in bad_jitter:
+        with pytest.raises(ValueError, match="jitter_seconds"):
+            await retry.run_transaction(_noop, jitter_seconds=bad)
 
 
 async def test_run_transaction_resets_commit_started_across_attempts(monkeypatch):

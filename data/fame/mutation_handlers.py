@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data.common.errors import DuplicateRecordError, is_unique_violation
 from data.common.retry import run_transaction
 from data.common.types import SnowflakeInput
-from data.common.validators import MAX_BIGINT, MIN_BIGINT
 from data.fame import executors
 from data.fame.constants import (
     FameSource,
@@ -22,6 +21,7 @@ from data.fame.validators import (
     RecordFameMessageReactionInput,
     SetUsersFameInput,
 )
+from utils.constants import MAX_BIGINT, MIN_BIGINT
 
 
 def _checked_bigint_delta(*, new_total: int, previous_total: int) -> int:

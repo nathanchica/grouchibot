@@ -7,7 +7,7 @@ import discord
 import pytest
 
 from data.server_config.constants import EmbedColor
-from services.common import UserRestriction
+from services.common import BlockedRoleRestriction, TimeoutRestriction
 from services.server_config.actions import EmojiPickerReactionOutcome
 from services.server_config.errors import ServerConfigError
 from tests.factories import make_server_config
@@ -140,14 +140,14 @@ async def test_emoji_picker_handles_retry_then_saved_reaction_and_cleans_up_reac
         (
             EmojiPickerReactionOutcome(
                 status="restricted",
-                restriction=UserRestriction.timeout(expires_at=datetime(2025, 8, 1, 12, 0, tzinfo=UTC)),
+                restriction=TimeoutRestriction(expires_at=datetime(2025, 8, 1, 12, 0, tzinfo=UTC)),
             ),
             format_timeout_notice(expires_at=datetime(2025, 8, 1, 12, 0, tzinfo=UTC)),
         ),
         (
             EmojiPickerReactionOutcome(
                 status="restricted",
-                restriction=UserRestriction.blocked_role(),
+                restriction=BlockedRoleRestriction(),
             ),
             BOT_ACCESS_DENIED_ERROR,
         ),

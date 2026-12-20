@@ -2,13 +2,18 @@ from collections import OrderedDict
 from collections.abc import Hashable
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from typing import Final, TypeGuard
 
 from utils.lock import KeyedAsyncLock
 from utils.types import UNSET, UnsetType
+from utils.validation import is_strict_int, is_strict_int_or_str
 
 DEFAULT_IDEMPOTENCY_TTL: Final[timedelta] = timedelta(minutes=20)
 DEFAULT_IDEMPOTENCY_MAXSIZE: Final[int] = 4096
+
+
+def _is_timedelta(value: object) -> TypeGuard[timedelta]:
+    return isinstance(value, timedelta)
 
 
 def _resolve_utc_now(*, curr_time: datetime | None = None) -> datetime:
@@ -19,7 +24,7 @@ def _resolve_utc_now(*, curr_time: datetime | None = None) -> datetime:
 
 def build_message_idempotency_key(*, guild_id: int | str | None, message_id: int | str) -> tuple[str, str]:
     """Returns a normalized `(scope, message_id)` key for message-scoped idempotency."""
-    if isinstance(message_id, bool) or not isinstance(message_id, int | str):
+    if not is_strict_int_or_str(message_id):
         raise ValueError("message_id must be an int or non-empty string")
     normalized_message_id = str(message_id).strip()
     if not normalized_message_id:
@@ -27,7 +32,7 @@ def build_message_idempotency_key(*, guild_id: int | str | None, message_id: int
 
     if guild_id is None:
         scope = "dm"
-    elif isinstance(guild_id, bool) or not isinstance(guild_id, int | str):
+    elif not is_strict_int_or_str(guild_id):
         raise ValueError("guild_id must be an int, non-empty string, or None")
     else:
         scope = str(guild_id).strip()
@@ -43,7 +48,7 @@ def extract_message_idempotency_key(
 ) -> tuple[str, str] | None:
     """Extracts `(scope, message_id)` from a message/guild pair, returning None if message ID is invalid."""
     raw_message_id = getattr(message, "id", None)
-    if isinstance(raw_message_id, bool) or not isinstance(raw_message_id, int | str):
+    if not is_strict_int_or_str(raw_message_id):
         return None
     normalized_message_id = str(raw_message_id).strip()
     if not normalized_message_id:
@@ -51,7 +56,7 @@ def extract_message_idempotency_key(
 
     resolved_guild = getattr(message, "guild", None) if isinstance(guild, UnsetType) else guild
     raw_guild_id = getattr(resolved_guild, "id", None) if resolved_guild is not None else None
-    if isinstance(raw_guild_id, bool) or not isinstance(raw_guild_id, int | str):
+    if not is_strict_int_or_str(raw_guild_id):
         guild_id: str | None = None
     else:
         guild_id = str(raw_guild_id).strip() or None
@@ -67,9 +72,9 @@ class IdempotencyCache[K: Hashable]:
         ttl: timedelta = DEFAULT_IDEMPOTENCY_TTL,
         maxsize: int = DEFAULT_IDEMPOTENCY_MAXSIZE,
     ) -> None:
-        if not isinstance(ttl, timedelta) or ttl <= timedelta(0):
+        if not _is_timedelta(ttl) or ttl <= timedelta(0):
             raise ValueError("ttl must be positive")
-        if isinstance(maxsize, bool) or not isinstance(maxsize, int) or maxsize <= 0:
+        if not is_strict_int(maxsize) or maxsize <= 0:
             raise ValueError("maxsize must be a positive integer")
         self.ttl = ttl
         self.maxsize = maxsize

@@ -1,6 +1,6 @@
 import io
 from pathlib import Path
-from typing import Any, cast, get_args
+from typing import Any, get_args
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -136,8 +136,10 @@ def test_render_boom_avatar_png_handles_synthetic_wide_tall_and_transparent_over
     with pytest.raises(ValueError, match=f"max_overlay_size must not exceed {AVATAR_MAX_ASSET_SIZE}"):
         _render_boom_avatar_png(avatar=avatar, max_overlay_size=AVATAR_MAX_ASSET_SIZE + 1)
 
-    with pytest.raises(ValueError, match="max_overlay_size must be positive"):
-        _render_boom_avatar_png(avatar=avatar, max_overlay_size=cast(Any, 20.5))
+    bad_overlay_sizes: tuple[Any, ...] = (20.5, float("nan"))
+    for bad_overlay_size in bad_overlay_sizes:
+        with pytest.raises(ValueError, match="max_overlay_size must be positive"):
+            _render_boom_avatar_png(avatar=avatar, max_overlay_size=bad_overlay_size)
 
 
 async def test_build_boom_avatar_file_happy_path_and_failures(tmp_path: Path, caplog: pytest.LogCaptureFixture):
@@ -167,11 +169,12 @@ async def test_build_boom_avatar_file_happy_path_and_failures(tmp_path: Path, ca
     )
 
     with patch("views.boom.fetch_member_avatar_image", new=AsyncMock()) as mock_fetch:
-        for bad_size in (0, -1, True, 128.5):
+        bad_sizes: tuple[Any, ...] = (0, -1, True, 128.5, float("nan"))
+        for bad_size in bad_sizes:
             with pytest.raises(ValueError, match="avatar_size must be positive"):
-                await build_boom_avatar_file(member=member, avatar_size=cast(Any, bad_size))
+                await build_boom_avatar_file(member=member, avatar_size=bad_size)
             with pytest.raises(ValueError, match="max_overlay_size must be positive"):
-                await build_boom_avatar_file(member=member, max_overlay_size=cast(Any, bad_size))
+                await build_boom_avatar_file(member=member, max_overlay_size=bad_size)
         with pytest.raises(ValueError, match=f"avatar_size must not exceed {AVATAR_MAX_ASSET_SIZE}"):
             await build_boom_avatar_file(member=member, avatar_size=AVATAR_MAX_ASSET_SIZE + 1)
         with pytest.raises(ValueError, match=f"max_overlay_size must not exceed {AVATAR_MAX_ASSET_SIZE}"):

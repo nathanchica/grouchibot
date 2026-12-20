@@ -14,6 +14,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageOps, UnidentifiedImageError
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from utils.cache import AsyncTTLCache
 from utils.metrics import increment_metric
+from utils.validation import is_strict_int
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +51,7 @@ def _build_circle_mask(*, size: int) -> Image.Image:
 
 def validate_avatar_size(*, size: int, name: str = "size", max_size: int | None = AVATAR_MAX_ASSET_SIZE) -> None:
     """Validates that `size` is a positive non-bool int within `max_size`."""
-    if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+    if not is_strict_int(size) or size <= 0:
         raise ValueError(f"{name} must be positive")
     if max_size is not None and size > max_size:
         raise ValueError(f"{name} must not exceed {max_size}")
@@ -83,16 +84,14 @@ def extract_asset_url(*, asset: object, size: int = AVATAR_FETCH_ASSET_SIZE) -> 
     if isinstance(asset, discord.Asset):
         try:
             formatted = asset.with_size(normalized_size).with_format("png")
-            if isinstance(formatted.url, str) and formatted.url.strip():
-                return formatted.url.strip()
+            # Guard against MagicMock(spec=discord.Asset) stubs whose chained .url is not a str.
+            formatted_url: object = getattr(formatted, "url", None)
+            if isinstance(formatted_url, str) and (stripped := formatted_url.strip()):
+                return stripped
         except Exception:
             logger.debug("Could not format Discord asset URL %r; falling back to raw URL", asset, exc_info=True)
     raw_url = getattr(asset, "url", None)
     return raw_url.strip() if isinstance(raw_url, str) and raw_url.strip() else None
-
-
-def _extract_asset_url(asset: object) -> str | None:
-    return extract_asset_url(asset=asset)
 
 
 def resolve_avatar_urls(*, member: object, size: int = AVATAR_FETCH_ASSET_SIZE) -> tuple[str, ...]:
@@ -104,10 +103,6 @@ def resolve_avatar_urls(*, member: object, size: int = AVATAR_FETCH_ASSET_SIZE) 
         if url is not None and url not in urls:
             urls.append(url)
     return tuple(urls)
-
-
-def _resolve_avatar_urls(member: object) -> tuple[str, ...]:
-    return resolve_avatar_urls(member=member)
 
 
 async def _download_avatar_url(*, url: str, timeout_seconds: float) -> bytes:
@@ -222,7 +217,7 @@ async def _fetch_fallback_payloads(
             return index, None
 
     fallback_results = await asyncio.gather(
-        *(_fetch_fallback(index, fallback_urls[index]) for index in retry_indices if fallback_urls[index] is not None)
+        *(_fetch_fallback(index, url) for index in retry_indices if (url := fallback_urls[index]) is not None)
     )
     for index, fallback_bytes in fallback_results:
         payloads[index] = fallback_bytes
@@ -384,7 +379,7 @@ async def fetch_circular_avatars(
     keys: list[str] = []
     candidate_urls: list[tuple[str, ...]] = []
     for key, raw_urls in avatar_urls_by_key.items():
-        deduped = tuple(dict.fromkeys(url.strip() for url in raw_urls if isinstance(url, str) and url.strip()))
+        deduped = tuple(dict.fromkeys(url.strip() for url in raw_urls if url.strip()))
         if deduped:
             keys.append(key)
             candidate_urls.append(deduped)

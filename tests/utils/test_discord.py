@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
@@ -170,11 +171,12 @@ def test_validate_guild_channel_selection() -> None:
         GuildChannelSelectionResult(is_valid=True, channel_id=None)
     )
 
-    for bad_guild_id in (True, 0, -5, "111"):
+    bad_guild_ids: tuple[Any, ...] = (True, 0, -5, 111.5, float("nan"), "111", None)
+    for bad_guild_id in bad_guild_ids:
         with pytest.raises(ValueError, match="guild_id"):
             validate_guild_channel_selection(
                 channel=None,
-                guild_id=bad_guild_id,  # type: ignore[arg-type]
+                guild_id=bad_guild_id,
                 allowed_types=allowed,
             )
 

@@ -7,7 +7,11 @@ from sqlalchemy.exc import OperationalError
 
 from data.common.errors import RoleOverlapError
 from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
-from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, UserRestriction
+from services.common import (
+    COLD_START_RESTRICTION_LOOKUP_SECONDS,
+    BlockedRoleRestriction,
+    TimeoutRestriction,
+)
 from services.context import GuildContext
 from services.errors import (
     AdminPermissionError,
@@ -391,8 +395,8 @@ async def test_process_emoji_picker_reaction_restriction_auth_and_load_errors():
     ctx = GuildContext.from_guild(guild=guild, curr_time=NOW)
     admin = _make_member(roles=[999])
     expires = datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC)
-    timeout_restriction = UserRestriction.timeout(expires_at=expires)
-    blocked_restriction = UserRestriction.blocked_role()
+    timeout_restriction = TimeoutRestriction(expires_at=expires)
+    blocked_restriction = BlockedRoleRestriction()
 
     with pytest.raises(ValueError, match=r"GuildContext\.guild is required"):
         await process_emoji_picker_reaction(

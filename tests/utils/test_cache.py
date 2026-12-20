@@ -1,8 +1,34 @@
 import asyncio
+from typing import Any
 
 import pytest
 
 from utils.cache import AsyncTTLCache
+
+
+def test_async_ttl_cache_validates_maxsize_and_ttl() -> None:
+    bad_maxsizes: tuple[Any, ...] = (0, -1, True, False, 2.5, float("nan"), float("inf"), "4", None)
+    for bad_maxsize in bad_maxsizes:
+        with pytest.raises(ValueError, match="maxsize"):
+            AsyncTTLCache(maxsize=bad_maxsize, ttl=10.0)
+
+    bad_ttls: tuple[Any, ...] = (0, -5, True, False, float("nan"), float("inf"), -float("inf"), "10", None)
+    for bad_ttl in bad_ttls:
+        with pytest.raises(ValueError, match="ttl"):
+            AsyncTTLCache(maxsize=4, ttl=bad_ttl)
+
+
+async def test_async_ttl_cache_supports_non_coroutine_awaitable_loader() -> None:
+    cache: AsyncTTLCache[str, int] = AsyncTTLCache(maxsize=4, ttl=60.0)
+    loop = asyncio.get_running_loop()
+
+    def _future_loader() -> asyncio.Future[int]:
+        fut: asyncio.Future[int] = loop.create_future()
+        fut.set_result(42)
+        return fut
+
+    assert await cache.get_or_load("k", loader=_future_loader) == 42
+    assert cache.peek("k") == (True, 42)
 
 
 async def test_async_ttl_cache_peek_hit_miss_and_ttl():

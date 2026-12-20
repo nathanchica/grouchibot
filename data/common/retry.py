@@ -16,6 +16,7 @@ from data.common.errors import (
 )
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from utils.metrics import increment_metric
+from utils.validation import is_strict_int, is_strict_number
 
 logger = logging.getLogger("grouchibot.data.retry")
 
@@ -31,7 +32,7 @@ DEFAULT_PING_RETRY_JITTER_SECONDS: Final[float] = 0.5
 
 
 def _validate_non_negative_float(value: float, *, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
+    if not is_strict_number(value) or not math.isfinite(value) or value < 0:
         raise ValueError(f"{name} must be a non-negative finite number")
     return float(value)
 
@@ -44,7 +45,7 @@ def _resolve_retry_config(
     jitter_seconds: float | None,
 ) -> tuple[int, float, float, float]:
     resolved_attempts = DEFAULT_DB_RETRY_MAX_ATTEMPTS if max_attempts is None else max_attempts
-    if isinstance(resolved_attempts, bool) or not isinstance(resolved_attempts, int) or resolved_attempts < 1:
+    if not is_strict_int(resolved_attempts) or resolved_attempts < 1:
         raise ValueError("max_attempts must be an integer of at least 1")
 
     resolved_initial = _validate_non_negative_float(

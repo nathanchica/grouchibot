@@ -55,8 +55,10 @@ def get_bot_mention_label(
     fallback: str = "@grouchibot",
 ) -> str:
     """Returns the bot's `@display_name` label for command usage embed headings."""
-    if guild is not None and guild.me is not None:
-        return f"@{guild.me.display_name}"
+    # discord.py types Guild.me as non-optional Member, though uncached guilds and test stubs can yield None.
+    guild_me: discord.Member | None = getattr(guild, "me", None) if guild is not None else None
+    if guild_me is not None:
+        return f"@{guild_me.display_name}"
     if bot.user is not None:
         return f"@{bot.user.display_name}"
     return fallback

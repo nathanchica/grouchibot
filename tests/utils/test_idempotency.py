@@ -1,5 +1,6 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest.mock import MagicMock
 
 import discord
@@ -17,13 +18,15 @@ from utils.lock import KeyedAsyncLock
 
 
 def test_idempotency_cache_validates_params_and_enforces_ttl_lru_unmark_and_clear() -> None:
-    for bad_ttl in (timedelta(0), timedelta(seconds=-5), 60):
+    bad_ttls: tuple[Any, ...] = (timedelta(0), timedelta(seconds=-5), 60, float("nan"), None)
+    for bad_ttl in bad_ttls:
         with pytest.raises(ValueError, match="ttl"):
-            IdempotencyCache(ttl=bad_ttl)  # type: ignore[arg-type]
+            IdempotencyCache(ttl=bad_ttl)
 
-    for bad_maxsize in (0, -1, True, 2.5, "10"):
+    bad_maxsizes: tuple[Any, ...] = (0, -1, True, 2.5, float("nan"), float("inf"), "10")
+    for bad_maxsize in bad_maxsizes:
         with pytest.raises(ValueError, match="maxsize"):
-            IdempotencyCache(maxsize=bad_maxsize)  # type: ignore[arg-type]
+            IdempotencyCache(maxsize=bad_maxsize)
 
     cache: IdempotencyCache[tuple[str, str]] = IdempotencyCache(ttl=DEFAULT_IDEMPOTENCY_TTL, maxsize=2)
     assert len(cache) == 0
@@ -83,13 +86,15 @@ def test_build_and_extract_message_idempotency_key() -> None:
     assert build_message_idempotency_key(guild_id=" 111 ", message_id=" 900 ") == ("111", "900")
     assert build_message_idempotency_key(guild_id=None, message_id=900) == ("dm", "900")
 
-    for bad_msg_id in (None, True, False, "", "   "):
+    bad_msg_ids: tuple[Any, ...] = (None, True, False, 1.5, float("nan"), object(), "", "   ")
+    for bad_msg_id in bad_msg_ids:
         with pytest.raises(ValueError, match="message_id"):
-            build_message_idempotency_key(guild_id=111, message_id=bad_msg_id)  # type: ignore[arg-type]
+            build_message_idempotency_key(guild_id=111, message_id=bad_msg_id)
 
-    for bad_guild_id in (True, False, "", "   "):
+    bad_guild_ids: tuple[Any, ...] = (True, False, 1.5, float("nan"), object(), "", "   ")
+    for bad_guild_id in bad_guild_ids:
         with pytest.raises(ValueError, match="guild_id"):
-            build_message_idempotency_key(guild_id=bad_guild_id, message_id=900)  # type: ignore[arg-type]
+            build_message_idempotency_key(guild_id=bad_guild_id, message_id=900)
 
     guild_msg = MagicMock(spec=discord.Message)
     guild_msg.id = 9001

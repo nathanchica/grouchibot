@@ -16,7 +16,11 @@ from core.command_errors import (
     UserRestrictedCheckFailure,
 )
 from core.metrics_hooks import MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH, RESTRICTED_REPLY_DELETE_AFTER_SECONDS
-from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, UserRestriction
+from services.common import (
+    COLD_START_RESTRICTION_LOOKUP_SECONDS,
+    BlockedRoleRestriction,
+    TimeoutRestriction,
+)
 from services.errors import (
     DatabaseUnavailableError,
     RestrictionVerificationError,
@@ -33,7 +37,7 @@ async def test_on_command_error_handles_timeouts_db_errors_command_not_found_and
     bot = GrouchiBot(connect_db=False)
     guild = make_mock_guild()
     expires_at = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
-    timeout_restriction = UserRestriction.timeout(expires_at=expires_at)
+    timeout_restriction = TimeoutRestriction(expires_at=expires_at)
 
     # UserRestrictedCheckFailure (timeout) -> non-pinging auto-deleting notice
     timeout_ctx = make_mock_context(guild=guild)
@@ -45,7 +49,7 @@ async def test_on_command_error_handles_timeouts_db_errors_command_not_found_and
 
     # UserRestrictedCheckFailure (blocked role) -> generic non-pinging auto-deleting notice
     blocked_ctx = make_mock_context(guild=guild)
-    await bot.on_command_error(blocked_ctx, UserRestrictedCheckFailure(restriction=UserRestriction.blocked_role()))
+    await bot.on_command_error(blocked_ctx, UserRestrictedCheckFailure(restriction=BlockedRoleRestriction()))
     blocked_ctx.reply.assert_awaited_once()
     assert blocked_ctx.reply.await_args.args == (BOT_ACCESS_DENIED_ERROR,)
     assert blocked_ctx.reply.await_args.kwargs["mention_author"] is False
@@ -88,7 +92,7 @@ async def test_on_command_error_handles_timeouts_db_errors_command_not_found_and
     assert timed_out_nf_ctx.reply.await_args.kwargs["delete_after"] == RESTRICTED_REPLY_DELETE_AFTER_SECONDS
 
     blocked_nf_ctx = make_mock_context(guild=guild, invoked_with="unknowncmd")
-    with patch("core.metrics_hooks.check_user_restriction", new=AsyncMock(return_value=UserRestriction.blocked_role())):
+    with patch("core.metrics_hooks.check_user_restriction", new=AsyncMock(return_value=BlockedRoleRestriction())):
         await bot.on_command_error(blocked_nf_ctx, commands.CommandNotFound("unknowncmd"))
     assert blocked_nf_ctx.reply.await_args.args == (BOT_ACCESS_DENIED_ERROR,)
     assert blocked_nf_ctx.reply.await_args.kwargs["delete_after"] == RESTRICTED_REPLY_DELETE_AFTER_SECONDS

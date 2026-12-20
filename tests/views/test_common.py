@@ -1,6 +1,7 @@
 import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
@@ -8,7 +9,12 @@ import pytest
 from pydantic import ValidationError
 
 from data.server_config.constants import DEFAULT_EMBED_COLOR
-from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, UserRestriction
+from services.common import (
+    COLD_START_RESTRICTION_LOOKUP_SECONDS,
+    BlockedRoleRestriction,
+    TimeoutRestriction,
+    UserRestriction,
+)
 from services.errors import (
     AdminPermissionError,
     DatabaseUnavailableError,
@@ -87,8 +93,8 @@ def test_format_timeout_notice_and_sanitize_db_error_message() -> None:
     assert format_timeout_notice(expires_at=expires_at) == (
         f"You are timed out from using bot commands until <t:{int(expires_at.timestamp())}:F>."
     )
-    assert format_user_restriction_notice(restriction=UserRestriction.blocked_role()) == BOT_ACCESS_DENIED_ERROR
-    assert format_user_restriction_notice(restriction=UserRestriction.timeout(expires_at=expires_at)) == (
+    assert format_user_restriction_notice(restriction=BlockedRoleRestriction()) == BOT_ACCESS_DENIED_ERROR
+    assert format_user_restriction_notice(restriction=TimeoutRestriction(expires_at=expires_at)) == (
         format_timeout_notice(expires_at=expires_at)
     )
 
@@ -147,7 +153,7 @@ async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error
     monkeypatch.setattr(
         common_views,
         "check_user_restriction",
-        AsyncMock(return_value=UserRestriction.timeout(expires_at=expires_at)),
+        AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
     )
     assert not await authorize_caller_interaction(
         interaction=_make_interaction(guild_id=1, user_id=10),  # type: ignore[arg-type]
@@ -157,7 +163,7 @@ async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error
     monkeypatch.setattr(
         common_views,
         "check_user_restriction",
-        AsyncMock(return_value=UserRestriction.blocked_role()),
+        AsyncMock(return_value=BlockedRoleRestriction()),
     )
     assert not await authorize_caller_interaction(
         interaction=_make_interaction(guild_id=1, user_id=10),  # type: ignore[arg-type]
@@ -206,7 +212,7 @@ async def test_authorize_guild_user_interaction_allows_any_unrestricted_guild_us
     monkeypatch.setattr(
         common_views,
         "check_user_restriction",
-        AsyncMock(return_value=UserRestriction.timeout(expires_at=expires_at)),
+        AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
     )
     assert not await authorize_guild_user_interaction(
         interaction=_make_interaction(guild_id=1, user_id=42),  # type: ignore[arg-type]
@@ -215,7 +221,7 @@ async def test_authorize_guild_user_interaction_allows_any_unrestricted_guild_us
     monkeypatch.setattr(
         common_views,
         "check_user_restriction",
-        AsyncMock(return_value=UserRestriction.blocked_role()),
+        AsyncMock(return_value=BlockedRoleRestriction()),
     )
     assert not await authorize_guild_user_interaction(
         interaction=_make_interaction(guild_id=1, user_id=42),  # type: ignore[arg-type]
@@ -265,7 +271,7 @@ async def test_precheck_and_deferred_mode_auth_routing(monkeypatch: pytest.Monke
     ephemeral_edit = AsyncMock()
     monkeypatch.setattr(utils_interactions, "send_ephemeral_followup_notice", followup_notice)
     monkeypatch.setattr(utils_interactions, "edit_ephemeral_deferred_error", ephemeral_edit)
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=UserRestriction.blocked_role()))
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=BlockedRoleRestriction()))
     assert (
         await authorize_caller_interaction(
             interaction=valid_ix,  # type: ignore[arg-type]
@@ -287,6 +293,7 @@ async def test_precheck_and_deferred_mode_auth_routing(monkeypatch: pytest.Monke
     )
     assert followup_notice.await_count == 2
     assert followup_notice.await_args_list[1].kwargs == {"interaction": valid_ix, "message": GENERIC_ERROR}
+    assert mock_deferred_check.await_args is not None
     assert mock_deferred_check.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
 
     mock_ephemeral_check = AsyncMock(side_effect=TimeoutLookupError("db down"))
@@ -300,6 +307,7 @@ async def test_precheck_and_deferred_mode_auth_routing(monkeypatch: pytest.Monke
         is False
     )
     ephemeral_edit.assert_awaited_once_with(interaction=valid_ix, message=GENERIC_ERROR)
+    assert mock_ephemeral_check.await_args is not None
     assert mock_ephemeral_check.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
 
     mock_undeferred_check = AsyncMock(return_value=None)
@@ -312,6 +320,7 @@ async def test_precheck_and_deferred_mode_auth_routing(monkeypatch: pytest.Monke
         )
         is True
     )
+    assert mock_undeferred_check.await_args is not None
     assert "timeout" not in mock_undeferred_check.await_args.kwargs
 
 
@@ -517,8 +526,10 @@ def test_view_context_factories_backfill_and_to_guild_context() -> None:
     guild = SimpleNamespace(id=111)
     user = SimpleNamespace(id=222)
 
-    with pytest.raises(TypeError, match="author_id must be an int"):
-        ViewContext(author_id=True)
+    bad_author_ids: tuple[Any, ...] = (True, "222", 2.5, float("nan"), None)
+    for bad_author_id in bad_author_ids:
+        with pytest.raises(TypeError, match="author_id must be an int"):
+            ViewContext(author_id=bad_author_id)
 
     ix = SimpleNamespace(guild=guild, user=user, client=bot)
     from_ix = ViewContext.from_interaction(interaction=ix, embed_color=0xABCDEF)  # type: ignore[arg-type]
@@ -619,7 +630,7 @@ async def test_ui_interaction_metrics_and_dau_recorded_post_authorization_and_de
         response=SimpleNamespace(is_done=MagicMock(return_value=False), send_message=AsyncMock()),
         followup=SimpleNamespace(send=AsyncMock()),
     )
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=UserRestriction.blocked_role()))
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=BlockedRoleRestriction()))
     assert await authorize_guild_user_interaction(interaction=restricted_ix) is False  # type: ignore[arg-type]
 
     # 2. Caller-denied user is NOT counted in ui.component.invoked or DAU
@@ -677,6 +688,7 @@ async def test_ui_interaction_metrics_and_dau_recorded_post_authorization_and_de
     assert await authorize_admin_server_config(interaction=admin_ix, author_id=50) is admin_cfg  # type: ignore[arg-type]
 
     await collector.flush_once()
+    assert flush_mock.await_args is not None
     counters, actors, _ = flush_mock.await_args.args
     counter_map = {(c.metric_key, c.user_type): c.delta for c in counters}
     assert counter_map[(MetricName.UI_INTERACTION_RESTRICTED, MetricUserType.REGULAR)] == 1
@@ -707,14 +719,15 @@ def test_build_default_channel_and_role_values() -> None:
 
 def test_shared_user_display_pagination_and_card_helpers() -> None:
     assert require_positive_int(value=5, name="page_size") == 5
-    for bad in (0, -1, True, "5"):
+    bad_positive_ints: tuple[Any, ...] = (0, -1, True, "5", 5.5, float("nan"), None)
+    for bad in bad_positive_ints:
         with pytest.raises(ValueError, match="page_size must be positive"):
             require_positive_int(value=bad, name="page_size")
 
     with pytest.raises(ValueError, match="max_length must be positive"):
         format_user_display_name(user_id=100, max_length=0)
     with pytest.raises(ValueError, match="max_length must be positive"):
-        format_user_display_name(user_id=100, max_length=True)  # type: ignore[arg-type]
+        format_user_display_name(user_id=100, max_length=True)
 
     assert format_user_display_name(user_id=100, display_name="Alice") == "Alice"
     assert format_user_display_name(user_id=100, display_name="   ") == "User 100"
@@ -810,7 +823,7 @@ def test_shared_user_display_pagination_and_card_helpers() -> None:
             format_select_option_text(
                 text="Hello",
                 fallback="Fallback",
-                max_length=bad_max_len,  # type: ignore[arg-type]
+                max_length=bad_max_len,
             )
 
 
@@ -840,7 +853,7 @@ def test_build_user_allowed_mentions() -> None:
 
     for bad_max in (0, -1, True):
         with pytest.raises(ValueError, match="max_mentions must be positive"):
-            build_user_allowed_mentions(user_ids=(101,), max_mentions=bad_max)  # type: ignore[arg-type]
+            build_user_allowed_mentions(user_ids=(101,), max_mentions=bad_max)
 
     with pytest.raises(ValueError, match="cannot exceed"):
         build_user_allowed_mentions(user_ids=(101,), max_mentions=MAX_DISCORD_ALLOWED_USER_MENTIONS + 1)

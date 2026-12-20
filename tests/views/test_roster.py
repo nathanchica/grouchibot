@@ -6,7 +6,7 @@ import discord
 import pytest
 
 from data.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
-from services.common import UserRestriction, UserRestrictionKind
+from services.common import BlockedRoleRestriction, TimeoutRestriction
 from utils.constants import BOT_ACCESS_DENIED_ERROR
 from views import common as common_views
 from views.common import CALLER_ONLY_USER_CONTROL_ERROR, ViewContext, format_timeout_notice
@@ -447,7 +447,7 @@ async def test_character_roster_view_pagination_guards_and_timeouts(
         monkeypatch.setattr(
             common_views,
             "check_user_restriction",
-            AsyncMock(return_value=UserRestriction(kind=UserRestrictionKind.BLOCKED_ROLE)),
+            AsyncMock(return_value=BlockedRoleRestriction()),
         )
         blocked_inter = _make_interaction(user_id=100)
         await view.next_button.callback(blocked_inter)  # type: ignore[arg-type]
@@ -457,7 +457,7 @@ async def test_character_roster_view_pagination_guards_and_timeouts(
         monkeypatch.setattr(
             common_views,
             "check_user_restriction",
-            AsyncMock(return_value=UserRestriction(kind=UserRestrictionKind.TIMEOUT, expires_at=expires_at)),
+            AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
         )
         timeout_inter = _make_interaction(user_id=100)
         await view.next_button.callback(timeout_inter)  # type: ignore[arg-type]

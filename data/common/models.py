@@ -11,6 +11,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from data.client import validate_postgresql_server_version
 from data.common.validators import ensure_utc_datetime
+from utils.validation import is_datetime
 
 POSTGRES_NAMING_CONVENTION: Final[dict[str, str]] = {
     "ix": "ix_%(table_name)s_%(column_0_N_name)s",
@@ -31,7 +32,7 @@ class UTCDateTime(TypeDecorator[datetime]):
         """Normalizes bound Python datetimes to timezone-aware UTC (naive treated as UTC)."""
         if value is None:
             return None
-        if not isinstance(value, datetime):
+        if not is_datetime(value):
             raise TypeError(f"Expected datetime or None, got {type(value).__name__}")
         return ensure_utc_datetime(value)
 

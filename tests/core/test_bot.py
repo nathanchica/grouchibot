@@ -20,7 +20,11 @@ from core.command_errors import (
 from core.command_tree import GrouchiCommandTree
 from core.metrics_hooks import RESTRICTED_REPLY_DELETE_AFTER_SECONDS
 from handlers.common import mark_mention_command_succeeded
-from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, UserRestriction
+from services.common import (
+    COLD_START_RESTRICTION_LOOKUP_SECONDS,
+    BlockedRoleRestriction,
+    TimeoutRestriction,
+)
 from services.errors import (
     DatabaseUnavailableError,
     RestrictionVerificationError,
@@ -94,7 +98,7 @@ async def test_check_user_not_restricted_paths():
     )
 
     timeout = make_timeout()
-    timeout_restriction = UserRestriction.timeout(expires_at=timeout.expires_at)
+    timeout_restriction = TimeoutRestriction(expires_at=timeout.expires_at)
     with (
         patch("core.bot.check_user_restriction", new=AsyncMock(return_value=timeout_restriction)),
         pytest.raises(UserRestrictedCheckFailure) as exc_info,
@@ -102,7 +106,7 @@ async def test_check_user_not_restricted_paths():
         await bot._check_user_not_restricted(ctx)
     assert exc_info.value.restriction == timeout_restriction
 
-    blocked_restriction = UserRestriction.blocked_role()
+    blocked_restriction = BlockedRoleRestriction()
     with (
         patch("core.bot.check_user_restriction", new=AsyncMock(return_value=blocked_restriction)),
         pytest.raises(UserRestrictedCheckFailure) as blocked_exc,
@@ -376,7 +380,7 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
         return msg
 
     expires_at = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
-    timeout_restriction = UserRestriction.timeout(expires_at=expires_at)
+    timeout_restriction = TimeoutRestriction(expires_at=expires_at)
 
     with (
         patch("core.bot.check_user_restriction", new=AsyncMock(return_value=timeout_restriction)),
@@ -397,7 +401,7 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
     mock_show.assert_not_awaited()
 
     with (
-        patch("core.bot.check_user_restriction", new=AsyncMock(return_value=UserRestriction.blocked_role())),
+        patch("core.bot.check_user_restriction", new=AsyncMock(return_value=BlockedRoleRestriction())),
         patch("cogs.server_config.handle_show_server_config", new=AsyncMock()) as mock_show,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):

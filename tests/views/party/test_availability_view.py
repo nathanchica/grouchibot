@@ -9,7 +9,7 @@ import pytest
 from data.classicrank.types import ClassicRankCharacter
 from data.party.constants import PartyAccess, PartyCategory
 from data.party.types import PartySummary
-from services.common import UserRestriction, UserRestrictionKind
+from services.common import BlockedRoleRestriction, TimeoutRestriction
 from services.party.types import AvailablePartyMemberEntry, PartyAvailabilityResult
 from utils.constants import BOT_ACCESS_DENIED_ERROR
 from views import common as common_views
@@ -226,7 +226,7 @@ async def test_party_availability_view_pagination_caller_guards_and_timeout(
         monkeypatch.setattr(
             common_views,
             "check_user_restriction",
-            AsyncMock(return_value=UserRestriction(kind=UserRestrictionKind.BLOCKED_ROLE)),
+            AsyncMock(return_value=BlockedRoleRestriction()),
         )
         blocked_inter = _make_interaction(user_id=100)
         await view.next_button.callback(blocked_inter)  # type: ignore[arg-type]
@@ -237,7 +237,7 @@ async def test_party_availability_view_pagination_caller_guards_and_timeout(
         monkeypatch.setattr(
             common_views,
             "check_user_restriction",
-            AsyncMock(return_value=UserRestriction(kind=UserRestrictionKind.TIMEOUT, expires_at=expires_at)),
+            AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
         )
         timeout_inter = _make_interaction(user_id=100)
         await view.next_button.callback(timeout_inter)  # type: ignore[arg-type]

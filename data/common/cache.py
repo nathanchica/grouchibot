@@ -1,4 +1,5 @@
 from collections.abc import Awaitable, Callable, Hashable, Mapping
+from enum import Enum
 from typing import Final, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,7 +10,13 @@ from data.common.errors import is_commit_ambiguous_error
 from data.common.retry import run_transaction
 from utils.lock import KeyedAsyncLock
 
-_MISSING: Final[object] = object()
+
+class _Missing(Enum):
+    TOKEN = "missing"
+
+
+# Single-member enum sentinel lets Pyright narrow cache hits to V without type: ignore.
+_MISSING: Final[_Missing] = _Missing.TOKEN
 
 
 def should_invalidate_cache_on_error(*, exc: BaseException) -> bool:
@@ -65,19 +72,16 @@ class AuthoritativeCache[K: Hashable, V]:
             self._entries[key] = value
         self._dirty.discard(key)
 
-    def _lookup_in_scope(self, *, scope: ClientCacheScope, key: K) -> tuple[bool, V | None]:
+    def _lookup_in_scope(self, *, scope: ClientCacheScope, key: K) -> V | _Missing:
         if self._loaded_scope == scope:
             if key in self._dirty:
-                return False, None
+                return _MISSING
             stored = self._entries.get(key, _MISSING)
-            if stored is not _MISSING:
-                return True, stored  # type: ignore[return-value]
-            return True, self._default_factory(key)
+            if not isinstance(stored, _Missing):
+                return stored
+            return self._default_factory(key)
 
-        stored = self._fallback.get((scope, key), _MISSING)
-        if stored is not _MISSING:
-            return True, stored  # type: ignore[return-value]
-        return False, None
+        return self._fallback.get((scope, key), _MISSING)
 
     def _probe(
         self,
@@ -85,20 +89,22 @@ class AuthoritativeCache[K: Hashable, V]:
         scope: ClientCacheScope,
         key: K,
         is_valid: Callable[[V], bool] | None,
-    ) -> tuple[Literal["hit", "bypass", "miss"], V | None]:
-        found, cached = self._lookup_in_scope(scope=scope, key=key)
-        if not found:
+    ) -> tuple[Literal["hit"], V] | tuple[Literal["bypass", "miss"], None]:
+        cached = self._lookup_in_scope(scope=scope, key=key)
+        if isinstance(cached, _Missing):
             return "miss", None
-        assert cached is not None or found
-        if is_valid is None or is_valid(cached):  # type: ignore[arg-type]
+        if is_valid is None or is_valid(cached):
             return "hit", cached
         if self._loaded_scope == scope:
             return "bypass", None
         return "miss", None
 
-    def peek(self, key: K) -> tuple[bool, V | None]:
+    def peek(self, key: K) -> tuple[Literal[True], V] | tuple[Literal[False], None]:
         """Synchronously returns `(found, value)` for `key` in the active scope, or `(False, None)`."""
-        return self._lookup_in_scope(scope=client.get_client_cache_scope(), key=key)
+        cached = self._lookup_in_scope(scope=client.get_client_cache_scope(), key=key)
+        if isinstance(cached, _Missing):
+            return False, None
+        return True, cached
 
     def peek_active_entries(
         self,
@@ -154,22 +160,22 @@ class AuthoritativeCache[K: Hashable, V]:
     ) -> V:
         """Returns a cached value for `key`, or runs `loader()` while guarding against stale writes."""
         scope = client.get_client_cache_scope()
-        status, cached = self._probe(scope=scope, key=key, is_valid=is_valid)
-        if status == "hit":
+        probe = self._probe(scope=scope, key=key, is_valid=is_valid)
+        if probe[0] == "hit":
             if on_hit is not None:
                 on_hit()
-            return cached  # type: ignore[return-value]
+            return probe[1]
 
-        bypass = status == "bypass"
+        bypass = probe[0] == "bypass"
         if not bypass:
             async with self._locks.acquire(key):
                 scope = client.get_client_cache_scope()
-                status, cached = self._probe(scope=scope, key=key, is_valid=is_valid)
-                if status == "hit":
+                probe = self._probe(scope=scope, key=key, is_valid=is_valid)
+                if probe[0] == "hit":
                     if on_hit is not None:
                         on_hit()
-                    return cached  # type: ignore[return-value]
-                if status == "bypass":
+                    return probe[1]
+                if probe[0] == "bypass":
                     bypass = True
                 else:
                     if on_miss is not None:
@@ -258,8 +264,8 @@ class AuthoritativeCache[K: Hashable, V]:
             if key in self._dirty:
                 return False
             stored = self._entries.get(key, _MISSING)
-            current = self._default_factory(key) if stored is _MISSING else stored  # type: ignore[assignment]
-            updated = updater(current)  # type: ignore[arg-type]
+            current = self._default_factory(key) if isinstance(stored, _Missing) else stored
+            updated = updater(current)
             if updated is None:
                 return False
             self._inflight.pop(key, None)
@@ -268,9 +274,9 @@ class AuthoritativeCache[K: Hashable, V]:
 
         fallback_key = (active_scope, key)
         stored = self._fallback.get(fallback_key, _MISSING)
-        if stored is _MISSING:
+        if isinstance(stored, _Missing):
             return False
-        updated = updater(stored)  # type: ignore[arg-type]
+        updated = updater(stored)
         if updated is None:
             return False
         self._inflight.pop(key, None)
@@ -321,11 +327,13 @@ class AuthoritativeCache[K: Hashable, V]:
         self._record_mutation(key=key, scope=active_scope)
         self._inflight.pop(key, None)
         if self._loaded_scope == active_scope:
-            had_entry = self._entries.pop(key, _MISSING) is not _MISSING
+            existing = self._entries.pop(key, _MISSING)
+            had_entry = not isinstance(existing, _Missing)
             was_clean = key not in self._dirty
             self._dirty.add(key)
             return had_entry or was_clean
-        return self._fallback.pop((active_scope, key), _MISSING) is not _MISSING
+        existing_fallback = self._fallback.pop((active_scope, key), _MISSING)
+        return not isinstance(existing_fallback, _Missing)
 
     def clear(self, *, scope: ClientCacheScope | None = None) -> bool:
         """Clears all authoritative and fallback cache state when `scope` still matches."""

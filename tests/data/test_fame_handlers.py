@@ -10,7 +10,6 @@ from sqlalchemy.exc import IntegrityError
 
 from data import client
 from data.common.errors import DuplicateRecordError
-from data.common.validators import MAX_BIGINT, MIN_BIGINT
 from data.fame import executors
 from data.fame.constants import FameSource, FameTransactionType
 from data.fame.models import FameMessage, FameMessageTarget, UserFameTotal
@@ -27,6 +26,7 @@ from data.fame.queries import (
     get_user_fame_totals,
     has_fame_transaction,
 )
+from utils.constants import MAX_BIGINT, MIN_BIGINT
 
 
 @pytest.fixture(autouse=True)

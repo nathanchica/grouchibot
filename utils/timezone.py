@@ -1,5 +1,6 @@
 import re
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -314,7 +315,7 @@ def _popularity_sort_key(*, iana: str) -> tuple[int, str]:
     return (_POPULAR_RANK.get(iana, len(POPULAR_TIMEZONES)), iana)
 
 
-def _canonicalize_cldr_zone(*, zone: str, zone_aliases: dict[str, str]) -> str:
+def _canonicalize_cldr_zone(*, zone: str, zone_aliases: Mapping[str, str]) -> str:
     current = zone
     seen: set[str] = set()
     while current in zone_aliases and current not in seen:
@@ -328,10 +329,10 @@ def _canonicalize_cldr_zone(*, zone: str, zone_aliases: dict[str, str]) -> str:
 @lru_cache(maxsize=1)
 def _get_catalog() -> _TimezoneCatalog:
     locale = _get_en_locale()
-    cldr_zone_aliases: dict[str, str] = get_global("zone_aliases")
-    cldr_windows_mapping: dict[str, str] = get_global("windows_zone_mapping")
-    cldr_meta_zones: dict[str, str] = get_global("meta_zones")
-    cldr_territory_zones: dict[str, list[str]] = get_global("territory_zones")
+    cldr_zone_aliases: Mapping[str, str] = get_global("zone_aliases")
+    cldr_windows_mapping: Mapping[str, str] = get_global("windows_zone_mapping")
+    cldr_meta_zones: Mapping[str, str] = get_global("meta_zones")
+    cldr_territory_zones: Mapping[str, list[str]] = get_global("territory_zones")
 
     raw_catalog_zones = {tz for tz in available_timezones() if _is_catalog_zone(iana=tz)}
     deprecated_zones: set[str] = set()
@@ -486,8 +487,8 @@ def format_utc_offset(*, offset: timedelta | None) -> str:
 
 def get_timezone_info(*, iana: str, curr_time: datetime | None = None) -> TimezoneInfo:
     """Returns localized display metadata and current local time for a canonical IANA timezone."""
-    if not isinstance(iana, str) or not iana.strip() or iana in EXCLUDED_IANA_TIMEZONES:
-        raise InvalidTimezoneError(code=TimezoneErrorCode.NOT_FOUND, raw_value=str(iana) if iana is not None else None)
+    if not iana.strip() or iana in EXCLUDED_IANA_TIMEZONES:
+        raise InvalidTimezoneError(code=TimezoneErrorCode.NOT_FOUND, raw_value=iana)
 
     stripped = iana.strip()
     catalog = _get_catalog()
@@ -583,7 +584,7 @@ def _fuzzy_suggest(*, norm_query: str, limit: int, score_cutoff: float) -> tuple
 
 def resolve_timezone(*, raw_timezone: str | None, curr_time: datetime | None = None) -> str:
     """Resolves user timezone text (IANA, abbreviation, city, or region) into a canonical IANA key."""
-    if raw_timezone is None or not isinstance(raw_timezone, str) or not raw_timezone.strip():
+    if raw_timezone is None or not raw_timezone.strip():
         raise InvalidTimezoneError(code=TimezoneErrorCode.MISSING)
 
     cleaned = " ".join(raw_timezone.strip().split())
@@ -673,7 +674,7 @@ def search_timezones(
     resolved_limit = max(1, min(limit, MAX_TIMEZONE_AUTOCOMPLETE_RESULTS))
     ref_utc = datetime.now(UTC) if curr_time is None else ensure_utc_datetime(curr_time)
 
-    cleaned = " ".join(query.strip().split()) if isinstance(query, str) else ""
+    cleaned = " ".join(query.strip().split())
     if not cleaned:
         return [get_timezone_info(iana=tz, curr_time=ref_utc) for tz in POPULAR_TIMEZONES[:resolved_limit]]
 
