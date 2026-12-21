@@ -20,6 +20,7 @@ from data.client import DatabaseNotInitializedError
 from data.rotation.constants import RotationStatus
 
 PG_UNIQUE_VIOLATION_SQLSTATE: Final[str] = "23505"
+PG_FOREIGN_KEY_VIOLATION_SQLSTATE: Final[str] = "23503"
 PG_CHECK_VIOLATION_SQLSTATE: Final[str] = "23514"
 PG_EXCLUSION_VIOLATION_SQLSTATE: Final[str] = "23P01"
 PG_SERIALIZATION_FAILURE_SQLSTATE: Final[str] = "40001"
@@ -412,6 +413,15 @@ def is_exclusion_violation(*, exc: BaseException, constraint_name: str | None = 
     return _is_pg_violation(
         exc=exc,
         sqlstate=PG_EXCLUSION_VIOLATION_SQLSTATE,
+        constraint_name=constraint_name,
+    )
+
+
+def is_foreign_key_violation(*, exc: BaseException, constraint_name: str | None = None) -> bool:
+    """Returns True when `exc` is a PostgreSQL foreign-key violation (`23503`), optionally matching constraint."""
+    return _is_pg_violation(
+        exc=exc,
+        sqlstate=PG_FOREIGN_KEY_VIOLATION_SQLSTATE,
         constraint_name=constraint_name,
     )
 

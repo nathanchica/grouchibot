@@ -194,7 +194,7 @@ def test_status_horizon_and_block_write_validators():
             curr_time=now,
         )
 
-    # RotationBlockWrite is now a Pydantic DataInputModel enforcing source/state and 30m alignment.
+    # RotationBlockWrite enforces 30m alignment and rejects creating unconfirmed claim/seed blocks.
     valid_block = RotationBlockWrite(
         slot_id=slot_id,
         block_start_utc=_utc(6, 30),
@@ -202,14 +202,15 @@ def test_status_horizon_and_block_write_validators():
         source=RotationBlockSource.CLAIM,
         state=RotationBlockState.CONFIRMED,
     )
-    with pytest.raises(ValidationError, match="cannot have state 'unconfirmed'"):
-        RotationBlockWrite(
-            slot_id=slot_id,
-            block_start_utc=_utc(6, 30),
-            user_id=5,
-            source=RotationBlockSource.SEED,
-            state=RotationBlockState.UNCONFIRMED,
-        )
+    for locked_source in (RotationBlockSource.CLAIM, RotationBlockSource.SEED):
+        with pytest.raises(ValidationError, match="cannot have state 'unconfirmed'"):
+            RotationBlockWrite(
+                slot_id=slot_id,
+                block_start_utc=_utc(7, 0),
+                user_id=5,
+                source=locked_source,
+                state=RotationBlockState.UNCONFIRMED,
+            )
     with pytest.raises(ValidationError) as exc_info:
         RotationBlockWrite(
             slot_id=slot_id,

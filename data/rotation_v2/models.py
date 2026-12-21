@@ -421,8 +421,6 @@ class RotationBlock(TimestampMixin, RotationV2Base):
         CheckConstraint("server_id > 0", name="server_id_positive"),
         CheckConstraint("user_id > 0", name="user_id_positive"),
         CheckConstraint(_grid_30m_check_sql(column_name="block_start_utc"), name="block_start_30m_grid"),
-        # Claimed and pre-seeded blocks are locked immediately and never start unconfirmed.
-        CheckConstraint("source NOT IN ('claim', 'seed') OR state != 'unconfirmed'", name="claim_seed_confirmed"),
         Index("ix_rotation_blocks_rotation_start", "rotation_id", "block_start_utc"),
         Index("ix_rotation_blocks_user_start", "user_id", "block_start_utc"),
         Index(

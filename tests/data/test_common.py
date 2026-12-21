@@ -37,6 +37,7 @@ from data.common.errors import (
     is_check_violation,
     is_database_error,
     is_exclusion_violation,
+    is_foreign_key_violation,
     is_retryable_concurrency_error,
     is_retryable_connection_error,
     is_retryable_database_error,
@@ -100,6 +101,16 @@ def test_pg_error_inspection_and_database_error_detection():
     assert is_exclusion_violation(exc=integrity_excl, constraint_name="excl_rotation_shifts_slot_time")
     assert not is_exclusion_violation(exc=integrity_excl, constraint_name="excl_rotation_shifts_server_user_time")
     assert not is_unique_violation(exc=integrity_excl)
+
+    orig_fk = FakePGError(sqlstate="23503", constraint_name="fk_rotation_slot_priorities_rotation_member")
+    integrity_fk = IntegrityError("stmt", {}, orig_fk)
+    assert is_foreign_key_violation(exc=integrity_fk)
+    assert is_foreign_key_violation(
+        exc=integrity_fk,
+        constraint_name="fk_rotation_slot_priorities_rotation_member",
+    )
+    assert not is_foreign_key_violation(exc=integrity_fk, constraint_name="other_fk")
+    assert not is_foreign_key_violation(exc=integrity_unique)
 
     status_err = RotationStatusConflictError(
         current_status=RotationStatus.RUNNING,

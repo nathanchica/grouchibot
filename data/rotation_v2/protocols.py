@@ -4,6 +4,7 @@ Repositories expose composable persistence operations returning frozen DTOs;
 domain policies, capacity limits, and post-commit effects live in `services/rotation_v2/`.
 """
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from types import TracebackType
 from typing import Protocol, Self
@@ -307,7 +308,14 @@ class RotationCheckinRepository(Protocol):
         curr_time: datetime,
     ) -> RotationCheckinRecord: ...
 
-    async def resolve(self, payload: ResolveCheckinInput) -> RotationCheckinRecord: ...
+    async def resolve(self, payload: ResolveCheckinInput) -> RotationCheckinRecord:
+        """Atomically resolves a `pinged` check-in to a terminal status.
+
+        Already-terminal rows are returned unchanged. Callers that need to know whether
+        this call performed the transition must serialize under `lock_for_update` and check
+        the prior status before resolving.
+        """
+        ...
 
     async def cancel_all_for_rotation(self, *, rotation_id: UUID, resolved_at: datetime) -> tuple[UUID, ...]: ...
 
@@ -339,7 +347,14 @@ class RotationFillRequestRepository(Protocol):
 
     async def update_progress(self, payload: UpdateFillRequestProgressInput) -> RotationFillRequestRecord: ...
 
-    async def close(self, payload: CloseFillRequestInput) -> RotationFillRequestRecord: ...
+    async def close(self, payload: CloseFillRequestInput) -> RotationFillRequestRecord:
+        """Atomically closes an active fill request without overwriting terminal rows.
+
+        Already-terminal rows are returned unchanged. Callers that need to know whether
+        this call performed the transition must serialize under `lock_for_update` and check
+        the prior status before closing.
+        """
+        ...
 
     async def cancel_all_for_rotation(self, *, rotation_id: UUID, curr_time: datetime) -> tuple[UUID, ...]: ...
 
@@ -407,6 +422,11 @@ class RotationUnitOfWork(Protocol):
     async def rollback(self) -> None: ...
 
     @property
+    def is_committed(self) -> bool:
+        """Returns True after `commit()` has succeeded for the active transaction."""
+        ...
+
+    @property
     def rotations(self) -> RotationRepository: ...
 
     @property
@@ -439,7 +459,10 @@ class RotationChannelCacheProtocol(Protocol):
         ...
 
     def put_binding(self, binding: CachedRotationChannelBinding) -> bool:
-        """Stores `binding` and evicts any prior channel entry for the same `rotation_id` on channel moves."""
+        """Updates an already-cached clean server map with `binding` (no-op on uncached/dirty servers).
+
+        Evicts any prior channel entry for the same `rotation_id` on channel moves.
+        """
         ...
 
     def put_server_bindings(
@@ -457,7 +480,9 @@ class RotationChannelCacheProtocol(Protocol):
         server_id: int,
         rotation_id: UUID,
         status: RotationStatus,
-    ) -> bool: ...
+    ) -> bool:
+        """Updates status when `server_id` is clean/cached; invalidates the server map if `rotation_id` is missing."""
+        ...
 
     def delete_binding(
         self,
@@ -466,10 +491,29 @@ class RotationChannelCacheProtocol(Protocol):
         rotation_id: UUID | None = None,
         channel_id: int | None = None,
     ) -> bool:
-        """Removes cached bindings matching `rotation_id` or `channel_id`.
+        """Removes matching bindings from an already-cached clean server map (no-op on uncached/dirty servers).
 
         Implementations must raise `ValueError` when both `rotation_id` and `channel_id` are `None`.
         """
         ...
 
     def invalidate_server(self, *, server_id: int) -> bool: ...
+
+    async def get_or_load_server_bindings(
+        self,
+        *,
+        server_id: int,
+        loader: Callable[[], Awaitable[tuple[CachedRotationChannelBinding, ...]]],
+    ) -> dict[int, CachedRotationChannelBinding]:
+        """Returns `{channel_id: binding}` for `server_id`, invoking `loader` only on cache miss."""
+        ...
+
+    async def get_or_load_binding(
+        self,
+        *,
+        server_id: int,
+        channel_id: int,
+        loader: Callable[[], Awaitable[tuple[CachedRotationChannelBinding, ...]]],
+    ) -> CachedRotationChannelBinding | None:
+        """Returns the cached binding for `(server_id, channel_id)`, loading the server map on miss."""
+        ...
