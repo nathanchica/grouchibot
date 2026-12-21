@@ -292,7 +292,9 @@ class RotationBlockWrite(DataInputModel):
 
     @model_validator(mode="after")
     def _validate_source_state(self) -> Self:
-        # Claimed and pre-seeded blocks are locked immediately and never start unconfirmed.
+        # Creation/upsert enforces initial confirmation for claims and seeds; SQL (models.py),
+        # update_blocks_state, and RotationShiftRun stay relaxed so mid-shift cover splits can
+        # revert existing returning tails to unconfirmed for check-ins.
         if (
             self.source in (RotationBlockSource.CLAIM, RotationBlockSource.SEED)
             and self.state is RotationBlockState.UNCONFIRMED

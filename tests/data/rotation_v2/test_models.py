@@ -160,7 +160,8 @@ def test_v2_blocks_checkins_fills_opt_outs_and_playtime_ddl():
     assert "CONSTRAINT pk_rotation_blocks PRIMARY KEY (slot_id, block_start_utc)" in blocks_sql
     assert "CONSTRAINT uq_rotation_blocks_server_user_block UNIQUE (server_id, user_id, block_start_utc)" in blocks_sql
     assert "starts_new_stint BOOLEAN DEFAULT false NOT NULL" in blocks_sql
-    assert "source NOT IN ('claim', 'seed') OR state != 'unconfirmed'" in blocks_sql
+    assert "claim_seed_confirmed" not in blocks_sql
+    assert "source NOT IN ('claim', 'seed') OR state != 'unconfirmed'" not in blocks_sql
     assert "source IN ('auto', 'manual', 'claim', 'seed')" in blocks_sql
     assert "state IN ('unconfirmed', 'confirmed', 'needs_cover')" in blocks_sql
     block_indexes = _compile_index_ddls("rotation_blocks")

@@ -594,3 +594,47 @@ async def test_authoritative_cache_peek_active_entries_non_mutating(
     assert cache.peek_active_entries(scope=(True, 999)) == []
     scoped_client[0] = (True, 2)
     assert cache.peek_active_entries() == []
+
+
+async def test_authoritative_cache_update_if_cached_discards_inflight_load(
+    scoped_client: list[tuple[bool, int]],
+):
+    del scoped_client
+    cache: AuthoritativeCache[int, _Entry] = AuthoritativeCache(
+        default_factory=lambda _key: _Entry(version=0),
+    )
+
+    # Fallback mode: update_if_cached returning False on an uncached key still cancels inflight get_or_load.
+    fb_started = asyncio.Event()
+    fb_release = asyncio.Event()
+
+    async def _stale_fallback() -> _Entry:
+        fb_started.set()
+        await fb_release.wait()
+        return _Entry(version=1, items=(1,))
+
+    fb_task = asyncio.create_task(cache.get_or_load(1, loader=_stale_fallback))
+    await fb_started.wait()
+    assert cache.update_if_cached(1, updater=lambda e: _Entry(version=e.version + 1)) is False
+    fb_release.set()
+    assert (await fb_task).version == 1
+    assert cache.peek(1) == (False, None)
+
+    # Authoritative dirty mode: update_if_cached returning False still cancels inflight reload.
+    assert await cache.load_all(loader=AsyncMock(return_value={1: _Entry(version=1, items=(1,))})) is True
+    assert cache.invalidate(1) is True
+
+    auth_started = asyncio.Event()
+    auth_release = asyncio.Event()
+
+    async def _stale_auth() -> _Entry:
+        auth_started.set()
+        await auth_release.wait()
+        return _Entry(version=2, items=(2,))
+
+    auth_task = asyncio.create_task(cache.get_or_load(1, loader=_stale_auth))
+    await auth_started.wait()
+    assert cache.update_if_cached(1, updater=lambda e: _Entry(version=e.version + 1)) is False
+    auth_release.set()
+    assert (await auth_task).version == 2
+    assert cache.peek(1) == (False, None)

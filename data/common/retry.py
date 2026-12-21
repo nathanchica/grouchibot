@@ -67,7 +67,7 @@ def _resolve_retry_config(
     return resolved_attempts, resolved_initial, resolved_max, resolved_jitter
 
 
-def _format_operation_name(operation: object, *, operation_name: str | None = None) -> str:
+def format_operation_name(operation: object, *, operation_name: str | None = None) -> str:
     if operation_name is not None:
         stripped = operation_name.strip()
         if stripped:
@@ -156,7 +156,7 @@ async def run_with_retry[T](
         return is_retryable_database_error(exc=exc, allow_connection_errors=allow_connection_errors)
 
     retry_predicate = _default_should_retry if should_retry is None else should_retry
-    operation_label = _format_operation_name(operation, operation_name=operation_name)
+    operation_label = format_operation_name(operation, operation_name=operation_name)
     last_attempt_number = 0
     last_exc_was_retryable = False
 
@@ -228,7 +228,7 @@ async def run_read[T](
         initial_wait_seconds=initial_wait_seconds,
         max_wait_seconds=max_wait_seconds,
         jitter_seconds=jitter_seconds,
-        operation_name=_format_operation_name(operation, operation_name=operation_name),
+        operation_name=format_operation_name(operation, operation_name=operation_name),
     )
 
 
@@ -268,7 +268,7 @@ async def run_transaction[T](
             initial_wait_seconds=initial_wait_seconds,
             max_wait_seconds=max_wait_seconds,
             jitter_seconds=jitter_seconds,
-            operation_name=_format_operation_name(operation, operation_name=operation_name),
+            operation_name=format_operation_name(operation, operation_name=operation_name),
         )
     except Exception as exc:
         if commit_started and not is_definite_rollback_error(exc=exc):

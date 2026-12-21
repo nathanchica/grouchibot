@@ -21,16 +21,13 @@ class RotationShiftRun:
     sources: tuple[RotationBlockSource, ...]
 
     def __post_init__(self) -> None:
-        """Validates source/state compatibility and 30-minute UTC grid bounds without the 18-hour policy cap."""
+        """Validates non-empty `sources` and 30-minute UTC grid bounds.
+
+        Initial confirmation for `claim`/`seed` blocks is enforced at creation time by services
+        so mid-shift cover splits can revert returning tails to `unconfirmed` for check-ins.
+        """
         if not self.sources:
             raise ValueError("sources must not be empty")
-        for source in self.sources:
-            # Claimed and pre-seeded blocks are locked immediately and cannot belong to an unconfirmed run.
-            if (
-                source in (RotationBlockSource.CLAIM, RotationBlockSource.SEED)
-                and self.state is RotationBlockState.UNCONFIRMED
-            ):
-                raise ValueError(f"Block with source '{source.value}' cannot have state 'unconfirmed'")
 
         # Normalize both boundaries to aware UTC :00/:30 ticks so block_count never floors a malformed span.
         start_utc = require_30m_grid(value=self.start_utc, field_name="start_utc")

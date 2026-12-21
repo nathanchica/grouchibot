@@ -259,6 +259,9 @@ class AuthoritativeCache[K: Hashable, V]:
             return False
 
         self._record_mutation(key=key, scope=active_scope)
+        # Clear any in-flight loader token before early exits so a pre-commit get_or_load
+        # cannot overwrite or negatively cache a post-commit update on a dirty or uncached key.
+        self._inflight.pop(key, None)
 
         if self._loaded_scope == active_scope:
             if key in self._dirty:
@@ -268,7 +271,6 @@ class AuthoritativeCache[K: Hashable, V]:
             updated = updater(current)
             if updated is None:
                 return False
-            self._inflight.pop(key, None)
             self._store_authoritative(key=key, value=updated)
             return True
 
@@ -279,7 +281,6 @@ class AuthoritativeCache[K: Hashable, V]:
         updated = updater(stored)
         if updated is None:
             return False
-        self._inflight.pop(key, None)
         self._fallback[fallback_key] = updated
         return True
 

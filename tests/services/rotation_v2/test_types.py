@@ -92,13 +92,13 @@ def test_rotation_shift_run_rejects_invalid_windows_and_sources():
         )
 
     for locked_source in (RotationBlockSource.CLAIM, RotationBlockSource.SEED):
-        with pytest.raises(ValueError, match="cannot have state 'unconfirmed'"):
-            RotationShiftRun(
-                rotation_id=rotation_id,
-                slot_id=slot_id,
-                user_id=5,
-                start_utc=_utc(6, 0),
-                end_utc=_utc(7, 0),
-                state=RotationBlockState.UNCONFIRMED,
-                sources=(RotationBlockSource.AUTO, locked_source),
-            )
+        tail_run = RotationShiftRun(
+            rotation_id=rotation_id,
+            slot_id=slot_id,
+            user_id=5,
+            start_utc=_utc(6, 0),
+            end_utc=_utc(7, 0),
+            state=RotationBlockState.UNCONFIRMED,
+            sources=(RotationBlockSource.AUTO, locked_source),
+        )
+        assert tail_run.block_count == 2
