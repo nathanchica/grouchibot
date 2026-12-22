@@ -107,12 +107,12 @@ def format_rotation_prerequisite_failure(
             return "no registered character (`/characters add`)"
         case RotationPrerequisiteFailure.AVAILABILITY_PAUSED:
             if for_self:
-                return "Unpause your availability with `/availability pause` (or `/availability edit`)."
+                return "Unpause your availability in `/availability`."
             return "availability paused"
         case RotationPrerequisiteFailure.MISSING_AVAILABILITY:
             if for_self:
-                return "Configure active hours with `/availability edit` or `/availability special`."
-            return "no active availability (`/availability edit` or `/availability special`)"
+                return "Configure active hours in `/availability`."
+            return "no active availability (`/availability`)"
         case _:
             assert_never(failure)
 

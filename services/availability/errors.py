@@ -61,7 +61,7 @@ class AvailabilityParseIssue:
 
 
 class AvailabilityFindTimeReason(StrEnum):
-    """Structured diagnostic reasons for `/availability find <when>` parse/validation failures."""
+    """Structured diagnostic reasons for availability find `<when>` parse/validation failures."""
 
     TOO_LONG = "too_long"
     SYNTAX_ERROR = "syntax_error"

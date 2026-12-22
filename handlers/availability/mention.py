@@ -25,7 +25,6 @@ from views.availability.availability_view import AvailabilityView
 from views.availability.formatting import (
     format_availability_error_message,
     format_availability_not_set_message,
-    format_availability_paused_message,
     format_mention_availability_redirect_message,
 )
 from views.common import ViewContext
@@ -63,16 +62,7 @@ async def _dispatch_mention_availability_action(
                 force_utc=True,
                 use_cache=True,
             )
-            if effective_view.target_is_paused:
-                sent = await send_non_pinging_reply(
-                    context=context,
-                    message=format_availability_paused_message(
-                        target_user_id=effective_view.target_user_id,
-                        is_self=effective_view.is_self,
-                        is_ephemeral=False,
-                    ),
-                )
-            elif not effective_view.target_has_availability:
+            if not effective_view.target_has_availability:
                 sent = await send_non_pinging_reply(
                     context=context,
                     message=format_availability_not_set_message(target_user_id=effective_view.target_user_id),

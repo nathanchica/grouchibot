@@ -514,7 +514,7 @@ class SaveAvailabilityResult:
 
 @dataclass(frozen=True, slots=True)
 class ParsedFindTime:
-    """Resolved UTC target timestamp for `/availability find`."""
+    """Resolved UTC target timestamp for availability find queries."""
 
     target_utc: datetime
     is_now: bool = False

@@ -370,7 +370,7 @@ def parse_availability_find_time(
     max_horizon_days: int = AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS,
     max_length: int = MAX_FIND_WHEN_INPUT_LENGTH,
 ) -> ParsedFindTime:
-    """Parses `/availability find <when>` text into a validated future/current UTC timestamp."""
+    """Parses availability find `<when>` text into a validated future/current UTC timestamp."""
     resolved_now_utc = ensure_utc_datetime(now_utc)
     tz = coerce_zoneinfo(timezone=timezone)
     max_horizon_int = require_positive_int(value=max_horizon_days, name="max_horizon_days")

@@ -42,7 +42,6 @@ from services.availability.types import (
     SaveAvailabilityResult,
     UpdateAvailabilityPauseResult,
     UserAvailabilityState,
-    require_non_negative_int,
     require_positive_int,
 )
 from services.errors import CommonErrorCode
@@ -62,17 +61,6 @@ AVAILABILITY_MODAL_TIMEOUT_SECONDS: Final[float] = 300.0
 AVAILABILITY_MAX_DISPLAY_ISSUES: Final[int] = 8
 AVAILABILITY_MAX_FURTHER_SPECIAL_LINES: Final[int] = 10
 AVAILABILITY_MAX_FEEDBACK_LINES: Final[int] = 12
-
-
-def format_weekly_hours_total(*, total_minutes: int) -> str:
-    """Formats a non-negative total minute count cleanly (e.g. `0m`, `30m`, `2h`, `25h 30m`)."""
-    minutes_int = require_non_negative_int(value=total_minutes, name="total_minutes")
-    hours, rem = divmod(minutes_int, 60)
-    if hours == 0:
-        return f"{rem}m"
-    if rem == 0:
-        return f"{hours}h"
-    return f"{hours}h {rem}m"
 
 
 def format_compact_minute_12h(*, minute: int) -> str:
@@ -187,52 +175,31 @@ def format_availability_not_set_message(*, target_user_id: int) -> str:
     return f"<@{target_user_id}> hasn't set their availability yet."
 
 
-def format_availability_paused_message(
-    *,
-    target_user_id: int,
-    is_self: bool = False,
-    is_ephemeral: bool = False,
-) -> str:
-    """Formats the plain non-pinging notice when a user's availability is currently paused."""
-    if is_self and is_ephemeral:
-        return "Your availabilities are currently paused. Use `/availability unpause` to unpause."
-    return f"<@{target_user_id}> has paused their availabilities."
+def format_availability_paused_banner(*, is_self: bool, can_unpause: bool) -> str:
+    """Formats the inline Discord blockquote alert banner shown on paused availability cards."""
+    if can_unpause and is_self:
+        return (
+            "> **Availabilities Paused**\n"
+            "> Your schedule is hidden from party availability searches and rotations. "
+            "Click **Unpause** below to resume."
+        )
+    if can_unpause:
+        return (
+            "> **Availabilities Paused**\n"
+            "> This schedule is hidden from party availability searches and rotations. "
+            "Click **Unpause** below to resume."
+        )
+    return "> **Availabilities Paused**\n> This schedule is hidden from party availability searches and rotations."
 
 
-def format_availability_pause_result_message(
-    *,
-    result: UpdateAvailabilityPauseResult,
-    target_user_id: int | None = None,
-) -> str:
-    """Formats the ephemeral confirmation/status message for `/availability pause` and `/availability unpause`."""
-    is_admin_target = target_user_id is not None
-    target_mention = f"<@{target_user_id}>" if target_user_id is not None else None
-
-    match result.outcome:
-        case AvailabilityPauseOutcome.PAUSED:
-            if is_admin_target:
-                return f"Paused {target_mention}'s availabilities. Use `/availability unpause` to unpause."
-            return "Paused your availabilities. Use `/availability unpause` to unpause."
-        case AvailabilityPauseOutcome.ALREADY_PAUSED:
-            if is_admin_target:
-                return (
-                    f"{target_mention}'s availabilities are currently paused. Use `/availability unpause` to unpause."
-                )
-            return "Your availabilities are currently paused. Use `/availability unpause` to unpause."
-        case AvailabilityPauseOutcome.UNPAUSED:
-            if is_admin_target:
-                return f"Unpaused {target_mention}'s availabilities."
-            return "Unpaused your availabilities."
-        case AvailabilityPauseOutcome.NOT_PAUSED:
-            if is_admin_target:
-                return f"{target_mention}'s availabilities are not currently paused."
-            return "Your availabilities are not currently paused."
-        case AvailabilityPauseOutcome.NO_AVAILABILITY:
-            if target_user_id is not None:
-                return format_availability_not_set_message(target_user_id=target_user_id)
-            return "You haven't set any availability yet."
-        case _:
-            assert_never(result.outcome)
+def format_availability_view_self_instructions() -> str:
+    """Formats the regular-text button guide displayed above the action row on private self-cards."""
+    return (
+        "Click **Edit Weekly** to change your recurring weekly availability, "
+        "**Edit Special** for specific dates or days off, "
+        "**Pause** / **Unpause** to temporarily hide your schedule, "
+        "or **Clear** to remove all saved hours."
+    )
 
 
 def format_availability_view_empty_body(
@@ -241,13 +208,6 @@ def format_availability_view_empty_body(
     is_ephemeral: bool,
 ) -> str:
     """Formats the empty-state body of an `AvailabilityView` while protecting target timezone privacy."""
-    if view.target_is_paused:
-        return format_availability_paused_message(
-            target_user_id=view.target_user_id,
-            is_self=view.is_self,
-            is_ephemeral=is_ephemeral,
-        )
-
     not_set_message = format_availability_not_set_message(target_user_id=view.target_user_id)
     if not view.is_self:
         return not_set_message
@@ -256,21 +216,18 @@ def format_availability_view_empty_body(
         if is_ephemeral:
             return (
                 "You haven't set a timezone yet.\n"
-                "Use `/settings timezone <timezone>` first, then run `/availability edit` to set your hours."
+                "Use `/settings timezone <timezone>` first, then run `/availability` to set your hours."
             )
-        return f"{not_set_message}\nUse `/settings timezone <timezone>` and `/availability edit` to get started."
+        return f"{not_set_message}\nUse `/settings timezone <timezone>` and `/availability` to get started."
 
     if is_ephemeral:
-        return (
-            "You haven't set any availability yet.\n"
-            "Use `/availability edit` for weekly hours or `/availability special` for specific dates."
-        )
+        return "You haven't set any availability yet."
     return not_set_message
 
 
 def format_availability_view_footer(*, view: EffectiveAvailabilityView) -> str | None:
     """Formats the muted footer line with display timezone and optional last-updated timestamp."""
-    if not view.target_has_availability or view.target_is_paused:
+    if not view.target_has_availability:
         return None
     parts = [f"Times shown in {format_availability_timezone_label(view=view)}"]
     if view.updated_at is not None:
@@ -385,7 +342,10 @@ def format_availability_edit_confirmed_message(
         message = "Special hours saved." if result.changed else "Your special hours are unchanged."
 
     if result.availability.is_paused:
-        return f"{message}\nYour availabilities are currently paused. Use `/availability unpause` to unpause."
+        return (
+            f"{message}\n"
+            "Your availabilities are currently paused. Click **Unpause** on your availability card to resume."
+        )
     return message
 
 
@@ -408,8 +368,7 @@ def format_availability_clear_prompt(
     scope: AvailabilityClearScope,
     state: UserAvailabilityState,
 ) -> tuple[str, str]:
-    """Formats `(title, body)` for the `/availability clear` confirmation card."""
-    weekly_total = format_weekly_hours_total(total_minutes=state.total_weekly_minutes)
+    """Formats `(title, body)` for the availability clear confirmation card."""
     override_count = len(state.active_overrides)
     override_noun = "special date" if override_count == 1 else "special dates"
 
@@ -417,7 +376,7 @@ def format_availability_clear_prompt(
         case AvailabilityClearScope.ALL:
             parts: list[str] = []
             if state.has_weekly_windows:
-                parts.append(f"your recurring weekly schedule (**{weekly_total}**/week)")
+                parts.append("your recurring weekly schedule")
             if override_count > 0:
                 parts.append(f"**{override_count}** active {override_noun}")
             target_desc = format_english_list(items=parts) if parts else "any saved availability data"
@@ -429,14 +388,10 @@ def format_availability_clear_prompt(
             note = f" Your **{override_count}** active {override_noun} will be kept." if override_count > 0 else ""
             return (
                 "Clear Weekly Availability?",
-                f"Are you sure you want to clear your recurring weekly schedule (**{weekly_total}**/week)?{note}",
+                f"Are you sure you want to clear your recurring weekly schedule?{note}",
             )
         case AvailabilityClearScope.SPECIAL:
-            note = (
-                f" Your recurring weekly schedule (**{weekly_total}**/week) will be kept."
-                if state.has_weekly_windows
-                else ""
-            )
+            note = " Your recurring weekly schedule will be kept." if state.has_weekly_windows else ""
             return (
                 "Clear Special Hours?",
                 f"Are you sure you want to clear **{override_count}** active {override_noun}?{note}",
@@ -474,26 +429,66 @@ def format_availability_cleared_message(*, result: ClearUserAvailabilityResult) 
             assert_never(result.scope)
 
 
-def format_availability_display_update_failed_message(*, confirmation: str, changed: bool = True) -> str:
+def format_availability_pause_toggle_confirmation(
+    *,
+    result: UpdateAvailabilityPauseResult,
+    target_user_id: int | None = None,
+) -> str:
+    """Formats a short status line for an availability pause toggle (used if card refresh fails)."""
+    is_admin_target = target_user_id is not None
+    target_mention = f"<@{target_user_id}>" if target_user_id is not None else None
+
+    match result.outcome:
+        case AvailabilityPauseOutcome.PAUSED:
+            if is_admin_target:
+                return f"Paused {target_mention}'s availabilities."
+            return "Paused your availabilities."
+        case AvailabilityPauseOutcome.ALREADY_PAUSED:
+            if is_admin_target:
+                return f"{target_mention}'s availabilities are already paused."
+            return "Your availabilities are already paused."
+        case AvailabilityPauseOutcome.UNPAUSED:
+            if is_admin_target:
+                return f"Unpaused {target_mention}'s availabilities."
+            return "Unpaused your availabilities."
+        case AvailabilityPauseOutcome.NOT_PAUSED:
+            if is_admin_target:
+                return f"{target_mention}'s availabilities are not currently paused."
+            return "Your availabilities are not currently paused."
+        case AvailabilityPauseOutcome.NO_AVAILABILITY:
+            if target_user_id is not None:
+                return format_availability_not_set_message(target_user_id=target_user_id)
+            return "You haven't set any availability yet."
+        case _:
+            assert_never(result.outcome)
+
+
+def format_availability_display_update_failed_message(
+    *,
+    confirmation: str,
+    changed: bool = True,
+    is_self: bool = True,
+) -> str:
     """Appends a notice when a mutation succeeded but updating the parent card failed."""
     if changed:
-        return f"{confirmation}\n(Your availability was updated, but I couldn't refresh the card above.)"
+        owner_phrase = "Your availability" if is_self else "Their availability"
+        return f"{confirmation}\n({owner_phrase} was updated, but I couldn't refresh the card above.)"
     return f"{confirmation}\n(I couldn't refresh the card above.)"
 
 
 def format_mention_availability_redirect_message(*, action: AvailabilityMentionAction) -> str:
-    """Formats the mention-command notice directing users to slash commands for availability edits."""
+    """Formats the mention-command notice directing users to `/availability` for availability edits."""
     if action == "edit":
-        return "Please use `/availability edit` to edit your recurring weekly schedule."
+        return "Please use `/availability` and click **Edit Weekly** to edit your recurring weekly schedule."
     if action == "special":
-        return "Please use `/availability special` to manage special hours and one-time dates."
+        return "Please use `/availability` and click **Edit Special** to manage special hours and one-time dates."
     if action == "clear":
-        return "Please use `/availability clear` to clear your saved availability."
+        return "Please use `/availability` and click **Clear** to clear your saved availability."
     if action == "pause":
-        return "Please use `/availability pause` to pause your availabilities."
+        return "Please use `/availability` and click **Pause** to pause your availabilities."
     if action == "unpause":
-        return "Please use `/availability unpause` to unpause your availabilities."
-    return "Please use `/availability` slash commands to manage your availability."
+        return "Please use `/availability` and click **Unpause** to resume your availabilities."
+    return "Please use `/availability` to view and manage your availability."
 
 
 def _format_day_count(*, count: int) -> str:
@@ -566,12 +561,12 @@ def format_availability_parse_issue(*, issue: AvailabilityParseIssue) -> str:
             keyword = f"`{token_preview}`" if token_preview is not None else "unavailable keywords"
             return (
                 f"{prefix}{keyword} is not supported in weekly schedules; simply omit days you are unavailable "
-                "(or use `/availability special` for specific dates off)."
+                "(or use **Edit Special** in `/availability` for specific dates off)."
             )
         case AvailabilityParseIssueCode.WEEKDAY_NOT_ALLOWED_IN_SPECIAL:
             label = f"`{token_preview}`" if token_preview is not None else "recurring weekdays"
             return (
-                f"{prefix}Recurring weekday expression {label} belongs in `/availability edit`; "
+                f"{prefix}Recurring weekday expression {label} belongs in **Edit Weekly** (via `/availability`); "
                 "use specific calendar dates here (e.g. `Dec 18 6-11pm`)."
             )
         case AvailabilityParseIssueCode.AMBIGUOUS_NUMERIC_DATE:
@@ -638,7 +633,7 @@ def format_availability_find_time_error(
     reason: AvailabilityFindTimeReason,
     context: AvailabilityErrorContext,
 ) -> str:
-    """Formats a user-facing error message for `/availability find <when>` parse/validation errors."""
+    """Formats a user-facing error message for availability find `<when>` parse/validation errors."""
     token_preview = (format_code_preview(text=context.token) or None) if context.token else None
 
     match reason:

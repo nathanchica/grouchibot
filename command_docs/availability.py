@@ -5,7 +5,7 @@ from utils.documentation import CommandDoc
 AVAILABILITY_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     name="availability",
     aliases=("avail",),
-    summary="View personal availability schedules (edits use `/availability` slash commands).",
+    summary="View personal availability schedules (manage yours with `/availability`).",
     children=(
         CommandDoc(
             name="view",

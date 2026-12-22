@@ -90,12 +90,28 @@ def _ensure_guild_member_target(*, target: UserTarget, guild_id: int, action: st
     return target
 
 
+async def _fetch_current_guild_member(
+    *,
+    guild: discord.Guild | None,
+    user_id: int,
+    action: str,
+) -> discord.Member:
+    """Fetches a member over REST (never the cache) so delayed click-time checks are current."""
+    if guild is None:
+        raise AvailabilityError.member_not_found(user_id=user_id, action=action)
+    try:
+        return await guild.fetch_member(user_id)
+    except discord.NotFound as err:
+        raise AvailabilityError.member_not_found(user_id=user_id, action=action) from err
+
+
 async def _resolve_pause_action_target(
     *,
     user: UserTarget,
     actor: discord.User | discord.Member | None,
     ctx: GuildContext | None,
     action: str,
+    verify_member_via_rest: bool = False,
 ) -> _ResolvedAvailabilityActionTarget:
     user_id = resolve_user_target_id(target=user)
     actor_id = resolve_user_target_id(target=actor) if actor is not None else None
@@ -112,11 +128,18 @@ async def _resolve_pause_action_target(
 
     admin_action = f"admin_{action}"
     await authorize_server_admin(guild_id=ctx.guild_id, user=actor)
-    resolved_owner = _ensure_guild_member_target(
-        target=user,
-        guild_id=ctx.guild_id,
-        action=admin_action,
-    )
+    if verify_member_via_rest:
+        resolved_owner = await _fetch_current_guild_member(
+            guild=ctx.guild,
+            user_id=user_id,
+            action=admin_action,
+        )
+    else:
+        resolved_owner = _ensure_guild_member_target(
+            target=user,
+            guild_id=ctx.guild_id,
+            action=admin_action,
+        )
     _reject_bot_target(user=resolved_owner, action=admin_action)
     return _ResolvedAvailabilityActionTarget(
         owner_user_id=user_id,
@@ -155,7 +178,7 @@ async def _require_user_timezone_info(*, user_id: int, curr_time: datetime) -> T
 
 
 def parse_clear_scope(*, raw_scope: AvailabilityClearScope | str) -> AvailabilityClearScope:
-    """Validates and normalizes a `/availability clear` scope string or enum."""
+    """Validates and normalizes an availability clear scope string or enum."""
     if isinstance(raw_scope, AvailabilityClearScope):
         return raw_scope
     normalized = raw_scope.strip().lower()
@@ -339,22 +362,6 @@ async def load_availability_view(
             owner_state=owner_state,
         )
 
-    if target_snapshot.is_paused:
-        return EffectiveAvailabilityView(
-            target_user_id=target_id,
-            is_self=is_self,
-            target_has_timezone=True,
-            target_has_availability=True,
-            updated_at=target_snapshot.updated_at,
-            display_timezone=display_tz_info,
-            viewer_has_timezone=viewer_has_timezone,
-            effective_days=(),
-            further_special_days=(),
-            forced_utc=force_utc,
-            target_is_paused=True,
-            owner_state=owner_state,
-        )
-
     display_start_date = display_tz_info.local_time.date()
     effective_days = project_effective_display_days(
         weekly_windows=target_snapshot.weekly_windows,
@@ -383,7 +390,7 @@ async def load_availability_view(
         effective_days=effective_days,
         further_special_days=further_special_days,
         forced_utc=force_utc,
-        target_is_paused=False,
+        target_is_paused=target_snapshot.is_paused,
         owner_state=owner_state,
     )
 
@@ -587,12 +594,14 @@ async def _update_availability_pause_state(
     curr_time: datetime | None,
     actor: discord.User | discord.Member | None,
     locks: KeyedAsyncLock[int],
+    verify_target_member: bool = False,
 ) -> UpdateAvailabilityPauseResult:
     resolved = await _resolve_pause_action_target(
         user=user,
         actor=actor,
         ctx=ctx,
         action="pause" if is_paused else "unpause",
+        verify_member_via_rest=verify_target_member,
     )
     user_id = resolved.owner_user_id
     curr_time = resolve_action_now(curr_time=curr_time, ctx=ctx)
@@ -673,6 +682,7 @@ async def pause_user_availability(
     ctx: GuildContext | None = None,
     curr_time: datetime | None = None,
     actor: discord.User | discord.Member | None = None,
+    verify_target_member: bool = False,
     locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
 ) -> UpdateAvailabilityPauseResult:
     """Pauses a user's saved availability schedule (with server admin authorization for other users)."""
@@ -682,6 +692,7 @@ async def pause_user_availability(
         ctx=ctx,
         curr_time=curr_time,
         actor=actor,
+        verify_target_member=verify_target_member,
         locks=locks,
     )
 
@@ -692,6 +703,7 @@ async def unpause_user_availability(
     ctx: GuildContext | None = None,
     curr_time: datetime | None = None,
     actor: discord.User | discord.Member | None = None,
+    verify_target_member: bool = False,
     locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
 ) -> UpdateAvailabilityPauseResult:
     """Resumes a user's paused availability schedule (with server admin authorization for other users)."""
@@ -701,5 +713,6 @@ async def unpause_user_availability(
         ctx=ctx,
         curr_time=curr_time,
         actor=actor,
+        verify_target_member=verify_target_member,
         locks=locks,
     )

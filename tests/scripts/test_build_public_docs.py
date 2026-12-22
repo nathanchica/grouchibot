@@ -83,7 +83,7 @@ def test_format_slash_and_mention_commands_include_nested_args_and_choices() -> 
     slash_md = format_slash_commands_markdown(
         commands=[
             SlashCommandSpec(
-                full_path="availability clear",
+                full_path="example clear",
                 description="Clear your saved availability schedule",
                 guild_only=True,
                 parameters=(
@@ -114,7 +114,7 @@ def test_format_slash_and_mention_commands_include_nested_args_and_choices() -> 
             ),
         ]
     )
-    assert "`/availability clear [scope]` *(server channels only)*" in slash_md
+    assert "`/example clear [scope]` *(server channels only)*" in slash_md
     assert "Choices: `All`, `Weekly only`." in slash_md
     assert "`/party view <alias>` *(server channels only)*" in slash_md
     assert "`alias` (required, string, autocomplete): Party alias" in slash_md
