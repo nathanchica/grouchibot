@@ -6,19 +6,19 @@ Grouchibot uses **GitHub Actions** to run CI checks and deploy to the GCP Ubuntu
 ## Workflow Overview
 
 - **Reusable CI Checks** (`.github/workflows/ci.yml`): Runs `ruff check .`, `ruff format --check .`, `pyright`, and `pytest` on GitHub-hosted `ubuntu-latest` when invoked by `.github/workflows/run-tests.yml` or `.github/workflows/deploy.yml`.
-- **On-Demand PR Test Run** (`.github/workflows/run-tests.yml`): Triggered by commenting `!run-tests` on an open pull request (requires write/maintain/admin permission), or manually via `workflow_dispatch`. Checks out the PR head commit, runs Ruff lint/format checks, Pyright type checks, and `pytest`, and posts the result back to the PR.
-- **On-Demand Production Deploy** (`.github/workflows/deploy.yml`): Triggered by commenting `!deploy` (or `!deploy guild` / `!deploy global`, optional `--sync` flag supported) on a pull request that has already been merged into `main`, or manually via `workflow_dispatch`.
-  1. Validates the commenter has repository write/maintain/admin permission, the command syntax is valid, and the PR has been merged into `main` (`scripts/pr_command_gate.py`). Always tests and deploys the latest `main` head so commenting on an older merged PR cannot roll back production.
+- **On-Demand PR Test Run** (`.github/workflows/run-tests.yml`): Triggered by commenting `!run-tests` on an open pull request (requires write/maintain/admin permission), or manually via `workflow_dispatch`. Serializes the gate job per PR, rejects duplicate comments while a `ci/run-tests` run is already in flight for the PR head commit, publishes the `ci/run-tests` commit status (`pending`, then `success`, `failure`, or `error`, guarding against stale runs overwriting a newer run's status), runs Ruff lint/format checks, Pyright type checks, and `pytest`, and posts the result back to the PR.
+- **On-Demand Production Deploy** (`.github/workflows/deploy.yml`): Triggered by commenting `!deploy` (or `!deploy --sync` for global slash command sync) on a pull request that has already been merged into `main`, or manually via `workflow_dispatch`.
+  1. Validates the commenter has repository write/maintain/admin permission, the command syntax is valid, the PR has been merged into `main`, and the `ci/run-tests` status check passed on the PR head commit (`scripts/pr_command_gate.py`). Always tests and deploys the latest `main` head so commenting on an older merged PR cannot roll back production. (If a PR was intentionally merged without `!run-tests`, run the Deploy workflow manually via `workflow_dispatch`.)
   2. Runs the `CI` workflow first; deploys only if all checks pass.
   3. SSHs into the GCP VM, checks out/resets `main` to the exact tested commit SHA, and runs `scripts/deploy.sh`.
   4. Cleans up stale repo bytecode (`__pycache__` / `*.pyc` outside `.venv` and `.git`), `~/.cache/pip`, and user-owned `/tmp/pip-*` temp directories.
   5. Reinstalls `requirements.txt` (`--no-cache-dir`) only if `requirements.txt` changed.
   6. Runs `alembic upgrade head` (using `DIRECT_DATABASE_URL` when configured in `.env`, otherwise falling back to `DATABASE_URL`). This is a fast idempotent no-op when the database is already at `head`, or applies any pending migrations.
   7. Restarts `grouchibot.service` and verifies systemd reports `active (running)`.
-  8. On PR comment triggers, posts or updates a confirmation comment on the PR (`scripts/notify_pr_deploy.py`) showing the deployed commit, whether production is on the latest `main` head, slash command sync status (when `guild` or `global` was requested), and database migration status (or posts a failure comment if `ci` or `deploy` failed).
+  8. On PR comment triggers, posts or updates a confirmation comment on the PR (`scripts/notify_pr_deploy.py`) showing the deployed commit, whether production is on the latest `main` head, slash command sync status (when `--sync` was requested), and database migration status (or posts a failure comment if `ci` or `deploy` failed).
   9. If `ci` or `deploy` fails on `main` (and `ALERT_WEBHOOK_URL` is configured), sends a failure alert embed to Discord.
 - **On-Demand Public Docs Publish** (`.github/workflows/docs.yml`): Triggered by commenting `!publish-docs` on a PR merged into `main` (requires write/maintain/admin permission), or manually via `workflow_dispatch`. Posts the result back to the triggering PR when run from a comment.
-- **Manual Fallback** (`workflow_dispatch` on `.github/workflows/run-tests.yml`, `.github/workflows/deploy.yml`, and `.github/workflows/docs.yml`): Lets you manually run CI checks, deploys (including `sync_commands`: `none`, `guild`, or `global`), or public docs publishing directly from the GitHub Actions tab.
+- **Manual Fallback** (`workflow_dispatch` on `.github/workflows/run-tests.yml`, `.github/workflows/deploy.yml`, and `.github/workflows/docs.yml`): Lets you manually run CI checks, deploys (with an optional `sync_commands` checkbox for global slash command sync), or public docs publishing directly from the GitHub Actions tab.
 
 ---
 
@@ -230,17 +230,25 @@ Go to your GitHub repository → **Settings → Secrets and variables → Action
 
 > **Security tip:** Store these secrets inside the **`production` environment** (**Settings → Environments → `production`**) rather than as repository-wide secrets, and set **Deployment branches and tags** to **`main`** only. That prevents non-`main` branches from ever accessing `VM_SSH_KEY` during manual `workflow_dispatch` runs.
 
+### Requiring `!run-tests` Before Merging (Branch Protection / Rulesets)
+
+`!run-tests` publishes a GitHub commit status named `ci/run-tests` on the PR head commit. To block merges until `!run-tests` passes:
+
+1. Run `!run-tests` once on a PR so GitHub records the `ci/run-tests` status context.
+2. Go to **Settings → Rules → Rulesets** (or **Settings → Branches → Branch protection rules**) and edit or create a rule targeting `main`.
+3. Enable **Require status checks to pass before merging** and add **`ci/run-tests`**.
+
+Note: Branch protection rules and rulesets on GitHub require either a public repository or GitHub Pro/Team on private repositories.
+
 ---
 
 ## Syncing Slash Commands
 
 Normal `!deploy` runs skip `sync.py` so deploys stay fast and avoid Discord command-sync rate limits. When you add, rename, or remove slash commands:
 
-- Comment `!deploy guild` on a PR merged into `main` to deploy and run `.venv/bin/python sync.py` (syncs to `DISCORD_GUILD_ID` in the VM's `.env`).
-- Comment `!deploy global` on a PR merged into `main` to deploy and run `.venv/bin/python sync.py --global` (syncs globally to all servers; takes up to 1 hour to propagate).
-- Optional `--sync` syntax is also accepted (for example, `!deploy --sync guild`).
+- Comment `!deploy --sync` on a PR merged into `main` to deploy and run `.venv/bin/python sync.py --global` (syncs globally to all servers; takes up to 1 hour to propagate).
 
-Alternatively, open **Actions → Deploy → Run workflow** in GitHub as a manual fallback and choose `sync_commands` (`guild` or `global`), or SSH into the VM and run `.venv/bin/python sync.py --global` manually.
+Alternatively, open **Actions → Deploy → Run workflow** in GitHub as a manual fallback and check `sync_commands`, or SSH into the VM and run `.venv/bin/python sync.py --global` (or `.venv/bin/python sync.py` for a local guild sync using `DISCORD_GUILD_ID`) manually.
 
 ---
 

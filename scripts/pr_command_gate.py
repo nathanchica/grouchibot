@@ -30,7 +30,7 @@ ALLOWED_PERMISSIONS: Final[frozenset[str]] = frozenset({"admin", "maintain", "wr
 
 SUPPORTED_COMMANDS: Final[frozenset[str]] = frozenset({"deploy", "publish-docs", "run-tests"})
 DEPLOY_COMMAND_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"^!deploy(?:\s+(?:--sync\s+)?(?P<sync>none|guild|global))?$",
+    r"^!deploy(?:\s+(?P<sync>--sync))?$",
     re.IGNORECASE,
 )
 DEPLOY_PREFIX_PATTERN: Final[re.Pattern[str]] = re.compile(r"^!deploy(?:\s|$)", re.IGNORECASE)
@@ -39,9 +39,7 @@ PUBLISH_DOCS_PREFIX_PATTERN: Final[re.Pattern[str]] = re.compile(r"^!publish-doc
 RUN_TESTS_COMMAND_PATTERN: Final[re.Pattern[str]] = re.compile(r"^!run-tests$", re.IGNORECASE)
 RUN_TESTS_PREFIX_PATTERN: Final[re.Pattern[str]] = re.compile(r"^!run-tests(?:\s|$)", re.IGNORECASE)
 
-DEPLOY_USAGE_MESSAGE: Final[str] = (
-    "Usage: `!deploy`, `!deploy guild`, or `!deploy global` (optional `--sync` flag also supported)."
-)
+DEPLOY_USAGE_MESSAGE: Final[str] = "Usage: `!deploy` or `!deploy --sync` (syncs global slash commands)."
 PUBLISH_DOCS_USAGE_MESSAGE: Final[str] = "Usage: `!publish-docs` (no arguments)."
 RUN_TESTS_USAGE_MESSAGE: Final[str] = "Usage: `!run-tests` (no arguments)."
 NO_ARG_COMMAND_SPECS: Final[dict[str, tuple[re.Pattern[str], re.Pattern[str], str]]] = {
@@ -49,8 +47,15 @@ NO_ARG_COMMAND_SPECS: Final[dict[str, tuple[re.Pattern[str], re.Pattern[str], st
     "run-tests": (RUN_TESTS_COMMAND_PATTERN, RUN_TESTS_PREFIX_PATTERN, RUN_TESTS_USAGE_MESSAGE),
 }
 COMMIT_SHA_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
+CI_STATUS_CONTEXT: Final[str] = "ci/run-tests"
+COMMIT_STATUS_STATES: Final[frozenset[str]] = frozenset({"error", "failure", "pending", "success"})
+ACTIVE_WORKFLOW_RUN_STATUSES: Final[frozenset[str]] = frozenset(
+    {"queued", "in_progress", "waiting", "requested", "pending"}
+)
+MAX_STATUS_DESCRIPTION_LEN: Final[int] = 140
 
 CommandStatus = Literal["valid", "invalid_args", "ignore"]
+CommitStatusState = Literal["error", "failure", "pending", "success"]
 
 
 class GitHubApiError(RuntimeError):
@@ -97,6 +102,15 @@ class GateResult:
     reason: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class CommitStatusSnapshot:
+    """Latest GitHub commit status entry for a single status context."""
+
+    state: str
+    description: str = ""
+    target_url: str = ""
+
+
 def _parse_optional_int(raw: str, *, field_name: str) -> int | None:
     stripped = raw.strip()
     if not stripped:
@@ -107,14 +121,67 @@ def _parse_optional_int(raw: str, *, field_name: str) -> int | None:
         raise ValueError(f"Invalid integer for {field_name}: {stripped!r}") from exc
 
 
-def _build_run_link(*, ctx: GitHubContext) -> str | None:
+def _build_run_url(*, ctx: GitHubContext) -> str | None:
     if not ctx.run_id:
         return None
-    run_url = f"{ctx.server_url}/{ctx.repo}/actions/runs/{ctx.run_id}"
+    return f"{ctx.server_url}/{ctx.repo}/actions/runs/{ctx.run_id}"
+
+
+def _build_run_link(*, ctx: GitHubContext) -> str | None:
+    run_url = _build_run_url(ctx=ctx)
+    if run_url is None:
+        return None
     run_label = f"Run #{ctx.run_number}" if ctx.run_number else "View workflow run"
     if ctx.run_attempt and ctx.run_attempt != "1":
         run_label = f"{run_label} (attempt {ctx.run_attempt})"
     return f"[{run_label}]({run_url})"
+
+
+def _is_transient_api_error(exc: GitHubApiError) -> bool:
+    return exc.status_code is None or exc.status_code in TRANSIENT_HTTP_STATUSES
+
+
+def _normalize_commit_sha(sha: str, *, purpose: str) -> str:
+    normalized = sha.strip().lower()
+    if not COMMIT_SHA_PATTERN.fullmatch(normalized):
+        raise ValueError(f"Invalid commit SHA for {purpose}: {sha!r}")
+    return normalized
+
+
+def _normalize_status_context(context: str) -> str:
+    clean_context = context.strip()
+    if not clean_context:
+        raise ValueError("Commit status context must be non-empty.")
+    return clean_context
+
+
+def _extract_pr_head_sha(*, pr_data: dict[str, Any], pr_number: int) -> str:
+    head_data = pr_data.get("head")
+    raw_head_sha = head_data.get("sha") if isinstance(head_data, dict) else None
+    head_sha = raw_head_sha.strip() if isinstance(raw_head_sha, str) else ""
+    if not COMMIT_SHA_PATTERN.fullmatch(head_sha):
+        raise GitHubApiError(message=f"Pull request #{pr_number} metadata missing valid head commit SHA.")
+    return head_sha.lower()
+
+
+def _map_ci_result_to_status(ci_result: str) -> tuple[CommitStatusState, str]:
+    normalized = ci_result.strip().lower()
+    if normalized == "success":
+        return ("success", "Ruff, Pyright, and pytest passed.")
+    if normalized == "cancelled":
+        return ("error", "CI run was cancelled. Re-run !run-tests.")
+    if normalized == "skipped":
+        return ("error", "CI run was skipped (cancelled before starting). Re-run !run-tests.")
+    return ("failure", "CI checks failed. See workflow logs.")
+
+
+def _extract_run_id_from_url(*, ctx: GitHubContext, target_url: str) -> str | None:
+    clean_url = target_url.strip()
+    if not clean_url:
+        return None
+    prefix = f"{ctx.server_url}/{ctx.repo}/actions/runs/"
+    match = re.match(rf"^{re.escape(prefix)}(?P<run_id>\d+)(?:$|[/?#])", clean_url)
+    return match.group("run_id") if match else None
 
 
 def _build_commit_link(*, ctx: GitHubContext, sha: str | None = None) -> str | None:
@@ -124,6 +191,36 @@ def _build_commit_link(*, ctx: GitHubContext, sha: str | None = None) -> str | N
     short_sha = resolved_sha[:7]
     commit_url = f"{ctx.server_url}/{ctx.repo}/commit/{resolved_sha}"
     return f"[`{short_sha}`]({commit_url})"
+
+
+def _build_missing_ci_reason(
+    *,
+    ctx: GitHubContext,
+    head_sha: str,
+    status: CommitStatusSnapshot | None,
+) -> str:
+    commit_link = _build_commit_link(ctx=ctx, sha=head_sha) or f"`{head_sha[:7]}`"
+    run_suffix = f" ([latest run]({status.target_url}))" if status and status.target_url else ""
+
+    if status is None:
+        return (
+            f"Required status check `{CI_STATUS_CONTEXT}` was not found for PR head commit {commit_link}. "
+            "Run `!run-tests` on pull requests before merging, or run the Deploy workflow manually via "
+            "GitHub Actions (`workflow_dispatch`) if this PR was intentionally merged without `!run-tests`."
+        )
+    state_label = status.state or "unknown"
+    if state_label == "pending":
+        return (
+            f"Required status check `{CI_STATUS_CONTEXT}` is still `pending` for PR head commit {commit_link}"
+            f"{run_suffix}. Wait for it to pass before running `!deploy`, or run the Deploy workflow "
+            "manually via GitHub Actions (`workflow_dispatch`) if the status check is stuck."
+        )
+    return (
+        f"Required status check `{CI_STATUS_CONTEXT}` is `{state_label}` for PR head commit {commit_link}"
+        f"{run_suffix}. Fix the failure in a follow-up PR and run `!run-tests` there before merging and "
+        "running `!deploy` on that PR, or run the Deploy workflow manually via GitHub Actions "
+        "(`workflow_dispatch`) if you only need to re-run checks and deploy `main`."
+    )
 
 
 def _write_github_outputs(outputs: dict[str, str]) -> None:
@@ -150,7 +247,7 @@ def parse_pr_command(body: str, expected_command: str) -> ParsedCommand:
     if expected_command == "deploy":
         match = DEPLOY_COMMAND_PATTERN.fullmatch(normalized)
         if match:
-            sync_mode = (match.group("sync") or "none").lower()
+            sync_mode = "global" if match.group("sync") else "none"
             return ParsedCommand(status="valid", command="deploy", sync_commands=sync_mode)
         if DEPLOY_PREFIX_PATTERN.match(normalized):
             return ParsedCommand(status="invalid_args", command="deploy", message=DEPLOY_USAGE_MESSAGE)
@@ -280,6 +377,116 @@ def post_issue_comment(
     request_fn(url=url, token=ctx.token, method="POST", payload={"body": body})
 
 
+def set_commit_status(
+    *,
+    ctx: GitHubContext,
+    sha: str,
+    state: CommitStatusState,
+    description: str,
+    context: str = CI_STATUS_CONTEXT,
+    target_url: str | None = None,
+    request_fn: Callable[..., Any] = github_api_json,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> None:
+    """Publish a GitHub commit status on `sha`, retrying transient failures."""
+    # Validate inputs at runtime because type annotations are not enforced dynamically.
+    if state not in COMMIT_STATUS_STATES:
+        raise ValueError(f"Invalid commit status state: {state!r}")
+    normalized_sha = _normalize_commit_sha(sha, purpose="status update")
+    clean_context = _normalize_status_context(context)
+
+    clean_description = " ".join(description.split())
+    if len(clean_description) > MAX_STATUS_DESCRIPTION_LEN:
+        clean_description = clean_description[: MAX_STATUS_DESCRIPTION_LEN - 3] + "..."
+
+    payload: dict[str, Any] = {
+        "state": state,
+        "context": clean_context,
+        "description": clean_description,
+    }
+    raw_target_url = _build_run_url(ctx=ctx) if target_url is None else target_url
+    resolved_target_url = raw_target_url.strip() if raw_target_url else ""
+    if resolved_target_url:
+        payload["target_url"] = resolved_target_url
+
+    url = f"{ctx.api_url}/repos/{ctx.repo}/statuses/{normalized_sha}"
+    # Posting an identical commit status is safe to retry on transient network or 5xx errors.
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            request_fn(url=url, token=ctx.token, method="POST", payload=payload)
+            return
+        except GitHubApiError as exc:
+            if not _is_transient_api_error(exc) or attempt >= MAX_ATTEMPTS:
+                raise
+            sleep_fn(RETRY_BACKOFF_SECONDS * attempt)
+
+
+def fetch_commit_status(
+    *,
+    ctx: GitHubContext,
+    sha: str,
+    context: str = CI_STATUS_CONTEXT,
+    request_fn: Callable[..., Any] = github_api_json,
+) -> CommitStatusSnapshot | None:
+    """Return the latest commit status matching `context` for `sha`, or None if absent."""
+    normalized_sha = _normalize_commit_sha(sha, purpose="status lookup")
+    clean_context = _normalize_status_context(context)
+
+    url = f"{ctx.api_url}/repos/{ctx.repo}/commits/{normalized_sha}/status?per_page=100"
+    data = request_fn(url=url, token=ctx.token, method="GET")
+    if not isinstance(data, dict) or not isinstance(data.get("statuses"), list):
+        raise GitHubApiError(message=f"Unexpected payload from {url}: expected object with 'statuses' list.")
+
+    for item in data["statuses"]:
+        if isinstance(item, dict) and item.get("context") == clean_context:
+            state = str(item.get("state") or "").strip().lower()
+            description = str(item.get("description") or "").strip()
+            target_url = str(item.get("target_url") or "").strip()
+            return CommitStatusSnapshot(state=state, description=description, target_url=target_url)
+    return None
+
+
+def fetch_workflow_run_status(
+    *,
+    ctx: GitHubContext,
+    run_id: str,
+    request_fn: Callable[..., Any] = github_api_json,
+) -> str | None:
+    """Return the GitHub Actions workflow run `status` string for `run_id`, or None if not found."""
+    clean_run_id = run_id.strip()
+    if not clean_run_id.isdigit():
+        raise ValueError(f"Invalid workflow run ID: {run_id!r}")
+
+    url = f"{ctx.api_url}/repos/{ctx.repo}/actions/runs/{clean_run_id}"
+    try:
+        data = request_fn(url=url, token=ctx.token, method="GET")
+    except GitHubApiError as exc:
+        if exc.status_code == 404:
+            return None
+        raise
+    if not isinstance(data, dict):
+        raise GitHubApiError(message=f"Unexpected payload from {url}: expected JSON object.")
+    raw_status = data.get("status")
+    return raw_status.strip().lower() if isinstance(raw_status, str) and raw_status.strip() else None
+
+
+def _is_in_flight_ci_status(
+    *,
+    ctx: GitHubContext,
+    status: CommitStatusSnapshot | None,
+    request_fn: Callable[..., Any],
+) -> bool:
+    """Return True when `status` is `pending` and points to a different, still-active workflow run."""
+    if status is None or status.state != "pending":
+        return False
+    existing_run_id = _extract_run_id_from_url(ctx=ctx, target_url=status.target_url)
+    # Without a matching run ID in this repo, treat pending as stale so !run-tests cannot deadlock.
+    if existing_run_id is None or existing_run_id == ctx.run_id:
+        return False
+    run_status = fetch_workflow_run_status(ctx=ctx, run_id=existing_run_id, request_fn=request_fn)
+    return run_status in ACTIVE_WORKFLOW_RUN_STATUSES
+
+
 def evaluate_gate(
     *,
     ctx: GitHubContext,
@@ -331,8 +538,8 @@ def evaluate_gate(
             if is_merged:
                 reason_line = (
                     "This PR has already been merged. `!run-tests` only runs on open pull requests "
-                    "(run the Run Tests workflow manually from Actions for `main`, or comment `!deploy` "
-                    "to test and deploy `main`)."
+                    "(comment `!deploy` if `ci/run-tests` already passed on this PR's head commit, "
+                    "or run Run Tests / Deploy manually from GitHub Actions)."
                 )
             else:
                 reason_line = "This PR is closed. Reopen the PR before running `!run-tests`."
@@ -344,17 +551,45 @@ def evaluate_gate(
             )
             return GateResult(should_run=False, pr_number=pr_number, reason="pr_not_open")
 
-        head_data = pr_data.get("head")
-        raw_head_sha = head_data.get("sha") if isinstance(head_data, dict) else None
-        head_sha = raw_head_sha.strip() if isinstance(raw_head_sha, str) else ""
-        if not COMMIT_SHA_PATTERN.fullmatch(head_sha):
-            raise GitHubApiError(message=f"Pull request #{pr_number} metadata missing valid head commit SHA.")
-
         # Pin CI to the exact PR head SHA observed here so a later push cannot swap tested code.
-        normalized_sha = head_sha.lower()
+        normalized_sha = _extract_pr_head_sha(pr_data=pr_data, pr_number=pr_number)
         target_ref = f"refs/pull/{pr_number}/head"
 
-        # Step 6: Acknowledge accepted command with a thumbs-up reaction.
+        # Reject duplicate !run-tests comments while another run for this commit is still active.
+        existing_status = fetch_commit_status(
+            ctx=ctx,
+            sha=normalized_sha,
+            context=CI_STATUS_CONTEXT,
+            request_fn=request_fn,
+        )
+        if _is_in_flight_ci_status(ctx=ctx, status=existing_status, request_fn=request_fn):
+            add_comment_reaction(ctx=ctx, comment_id=comment_id, content="confused", request_fn=request_fn)
+            commit_link = _build_commit_link(ctx=ctx, sha=normalized_sha) or f"`{normalized_sha[:7]}`"
+            run_link_suffix = (
+                f" ([in-flight run]({existing_status.target_url}))"
+                if existing_status and existing_status.target_url
+                else ""
+            )
+            post_issue_comment(
+                ctx=ctx,
+                pr_number=pr_number,
+                body=(
+                    "### `!run-tests` already in flight\n\n"
+                    f"A `{CI_STATUS_CONTEXT}` run is already in progress for commit {commit_link}"
+                    f"{run_link_suffix}. Wait for it to finish before commenting `!run-tests` again."
+                ),
+                request_fn=request_fn,
+            )
+            return GateResult(should_run=False, pr_number=pr_number, reason="already_in_flight")
+
+        # Step 6: Mark the PR head commit pending first so a failed status update leaves no misleading +1 reaction.
+        set_commit_status(
+            ctx=ctx,
+            sha=normalized_sha,
+            state="pending",
+            description="Running Ruff, Pyright, and pytest.",
+            request_fn=request_fn,
+        )
         add_comment_reaction(ctx=ctx, comment_id=comment_id, content="+1", request_fn=request_fn)
         return GateResult(
             should_run=True,
@@ -383,6 +618,26 @@ def evaluate_gate(
             request_fn=request_fn,
         )
         return GateResult(should_run=False, pr_number=pr_number, reason="pr_not_merged")
+
+    # For deploys, require the PR head commit to have passed `!run-tests` before proceeding.
+    if expected_command == "deploy":
+        head_sha = _extract_pr_head_sha(pr_data=pr_data, pr_number=pr_number)
+        ci_status = fetch_commit_status(
+            ctx=ctx,
+            sha=head_sha,
+            context=CI_STATUS_CONTEXT,
+            request_fn=request_fn,
+        )
+        if ci_status is None or ci_status.state != "success":
+            add_comment_reaction(ctx=ctx, comment_id=comment_id, content="confused", request_fn=request_fn)
+            reason_line = _build_missing_ci_reason(ctx=ctx, head_sha=head_sha, status=ci_status)
+            post_issue_comment(
+                ctx=ctx,
+                pr_number=pr_number,
+                body=f"### Cannot run `!deploy` yet\n\n{reason_line}",
+                request_fn=request_fn,
+            )
+            return GateResult(should_run=False, pr_number=pr_number, reason="ci_not_passed")
 
     # Step 6: Acknowledge accepted command with a thumbs-up reaction.
     add_comment_reaction(ctx=ctx, comment_id=comment_id, content="+1", request_fn=request_fn)
@@ -521,6 +776,24 @@ def build_tests_notification_body(
             lines.append(f"- **Workflow Run:** {run_link}")
         return "\n".join(lines)
 
+    if normalized_result in {"cancelled", "skipped"}:
+        detail = (
+            "The requested CI run was cancelled before it started. Re-run `!run-tests` to update the status check."
+            if normalized_result == "skipped"
+            else "The requested CI run was cancelled. Re-run `!run-tests` to update the status check."
+        )
+        lines = [
+            "### ⚠️ CI Checks Cancelled",
+            "",
+            detail,
+            "",
+        ]
+        if commit_link:
+            lines.append(f"- **Commit:** {commit_link}")
+        if run_link:
+            lines.append(f"- **Workflow Run:** {run_link}")
+        return "\n".join(lines)
+
     lines = [
         "### ❌ CI Checks Failed",
         "",
@@ -543,12 +816,51 @@ def notify_tests_result(
     target_sha: str = "",
     request_fn: Callable[..., Any] = github_api_json,
 ) -> None:
-    """Post a CI test run outcome comment on `pr_number`."""
+    """Publish the `ci/run-tests` status on `target_sha` (when owned by this run) and comment on `pr_number`."""
+    resolved_target_sha = _normalize_commit_sha(target_sha, purpose="CI status update") if target_sha.strip() else ""
+    status_superseded = False
+    if resolved_target_sha:
+        current_run_url = _build_run_url(ctx=ctx)
+        if current_run_url is not None:
+            existing_status = fetch_commit_status(
+                ctx=ctx,
+                sha=resolved_target_sha,
+                context=CI_STATUS_CONTEXT,
+                request_fn=request_fn,
+            )
+            # Do not overwrite ci/run-tests if a different workflow run has taken ownership of this commit.
+            if (
+                existing_status is not None
+                and existing_status.target_url
+                and existing_status.target_url != current_run_url
+            ):
+                status_superseded = True
+                print(
+                    f"Skipping '{CI_STATUS_CONTEXT}' status update for {resolved_target_sha[:7]}: "
+                    f"owned by {existing_status.target_url} instead of {current_run_url}."
+                )
+
+        if not status_superseded:
+            status_state, status_description = _map_ci_result_to_status(ci_result)
+            # Update the commit status before commenting so the merge gate updates even if commenting fails.
+            set_commit_status(
+                ctx=ctx,
+                sha=resolved_target_sha,
+                state=status_state,
+                description=status_description,
+                request_fn=request_fn,
+            )
+
     body = build_tests_notification_body(
         ctx=ctx,
         ci_result=ci_result,
-        target_sha=target_sha,
+        target_sha=resolved_target_sha,
     )
+    if status_superseded:
+        body = (
+            f"{body}\n\n_Note: `{CI_STATUS_CONTEXT}` was left unchanged because another workflow run "
+            "owns the current status for this commit._"
+        )
     post_issue_comment(ctx=ctx, pr_number=pr_number, body=body, request_fn=request_fn)
 
 

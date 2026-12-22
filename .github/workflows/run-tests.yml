@@ -12,12 +12,17 @@ jobs:
   gate:
     name: Validate Run Tests Trigger
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.comment.user.type != 'Bot' && contains(github.event.comment.body, '!run-tests')) }}
+    concurrency:
+      group: run-tests-gate-pr-${{ github.event.issue.number || github.run_id }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
       issues: write
       pull-requests: write
+      statuses: write
     outputs:
       should_run: ${{ steps.eval_dispatch.outputs.should_run || steps.eval_comment.outputs.should_run }}
       pr_number: ${{ steps.eval_dispatch.outputs.pr_number || steps.eval_comment.outputs.pr_number }}
@@ -65,13 +70,14 @@ jobs:
   notify-pr:
     name: Comment Test Result on PR
     needs: [gate, ci]
-    if: ${{ !cancelled() && needs.gate.outputs.should_run == 'true' && github.event_name == 'issue_comment' && (needs.ci.result == 'success' || needs.ci.result == 'failure') }}
+    if: ${{ always() && needs.gate.outputs.should_run == 'true' && github.event_name == 'issue_comment' && (needs.ci.result == 'success' || needs.ci.result == 'failure' || needs.ci.result == 'cancelled' || needs.ci.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       issues: write
       pull-requests: write
+      statuses: write
 
     steps:
       - name: Checkout repository
