@@ -578,7 +578,19 @@ def test_remaining_input_models_and_autocomplete_limits():
         is RotationBlockState.CONFIRMED
     )
 
-    assert GetBlocksInput(rotation_id=rot_id, server_id=1, start_utc=_utc(6, 0), end_utc=_utc(8, 0)).slot_id is None
+    gb_default = GetBlocksInput(rotation_id=rot_id, server_id=1, start_utc=_utc(6, 0), end_utc=_utc(8, 0))
+    assert gb_default.slot_id is None
+    assert gb_default.team_id is None
+    assert (
+        GetBlocksInput(
+            rotation_id=rot_id,
+            server_id=1,
+            start_utc=_utc(6, 0),
+            end_utc=_utc(8, 0),
+            team_id=team_id,
+        ).team_id
+        == team_id
+    )
     with pytest.raises(ValidationError, match="end_utc must be after start_utc"):
         GetBlocksInput(rotation_id=rot_id, server_id=1, start_utc=_utc(8, 0), end_utc=_utc(8, 0))
 

@@ -305,9 +305,14 @@ class RotationCheckinRepository(Protocol):
         self,
         *,
         checkin_id: UUID,
-        message_id: int,
+        message_id: int | None,
         curr_time: datetime,
-    ) -> RotationCheckinRecord: ...
+    ) -> RotationCheckinRecord:
+        """Records or clears the Discord message ID on an active `pinged` check-in.
+
+        Already-terminal rows are returned unchanged.
+        """
+        ...
 
     async def resolve(self, payload: ResolveCheckinInput) -> RotationCheckinRecord:
         """Atomically resolves a `pinged` check-in to a terminal status.

@@ -119,7 +119,8 @@ class SchedulerWakeEffect:
         object.__setattr__(self, "wake_at_utc", ensure_utc_datetime(self.wake_at_utc))
 
 
-type RotationPostCommitEffect = ChannelBindingEffect | StickyBoardEffect | SchedulerWakeEffect
+type NonChannelPostCommitEffect = StickyBoardEffect | SchedulerWakeEffect
+type RotationPostCommitEffect = ChannelBindingEffect | NonChannelPostCommitEffect
 type StickyBoardEffectHandler = Callable[[StickyBoardEffect], Awaitable[object]]
 type SchedulerWakeEffectHandler = Callable[[SchedulerWakeEffect], Awaitable[object] | object]
 

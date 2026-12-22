@@ -176,13 +176,30 @@ async def test_checkin_repo_lifecycle_and_atomic_resolve():
     session.scalars.return_value = _scalars_result([checkin.id])
     assert await repo.cancel_all_for_rotation(rotation_id=rot_id, resolved_at=utc(6, 50)) == (checkin.id,)
 
-    # set_message_id happy path, invalid snowflake, and missing record
+    # set_message_id happy path (set + clear), active-status guard, invalid snowflake, and missing record
     session.scalar.side_effect = None
     session.scalar.return_value = checkin
     assert (await repo.set_message_id(checkin_id=checkin.id, message_id=999, curr_time=utc(6, 46))).id == checkin.id
+    msg_sql, _ = compile_pg(session.scalar.await_args.args[0])
+    assert "rotation_checkins.status =" in msg_sql
+    assert (await repo.set_message_id(checkin_id=checkin.id, message_id=None, curr_time=utc(6, 46))).id == checkin.id
     with pytest.raises(ValueError, match="message_id"):
         await repo.set_message_id(checkin_id=checkin.id, message_id=0, curr_time=utc(6, 46))
-    session.scalar.return_value = None
+
+    already_terminal = make_checkin(
+        rotation_id=rot_id,
+        slot_id=slot_id,
+        checkin_id=checkin.id,
+        status=RotationCheckinStatus.CONFIRMED,
+        resolved_at=utc(6, 48),
+    )
+    already_terminal.message_id = 555
+    session.scalar.side_effect = [None, already_terminal]
+    untouched = await repo.set_message_id(checkin_id=checkin.id, message_id=None, curr_time=utc(6, 50))
+    assert untouched.status is RotationCheckinStatus.CONFIRMED
+    assert untouched.message_id == 555
+
+    session.scalar.side_effect = [None, None]
     with pytest.raises(RotationCheckinNotFoundError):
         await repo.set_message_id(checkin_id=checkin.id, message_id=999, curr_time=utc(6, 46))
 
