@@ -45,6 +45,11 @@ class ClassicRankCharacterRecord(TimestampMixin, Base):
     last_checked: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True, default=None)
     level_updated: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True, default=None)
     profile_url: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    guild_name: Mapped[str | None] = mapped_column(
+        String(CLASSICRANK_TEXT_FIELD_MAX_LENGTH),
+        nullable=True,
+        default=None,
+    )
     source_as_of: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True, default=None)
     fetched_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, server_default=func.now())
 
@@ -63,6 +68,7 @@ class ClassicRankCharacterRecord(TimestampMixin, Base):
         CheckConstraint("fame_rank IS NULL OR fame_rank > 0", name="fame_rank_positive"),
         CheckConstraint("photo_url IS NULL OR photo_url ~ '[^[:space:]]'", name="photo_url_nonempty"),
         CheckConstraint("profile_url IS NULL OR profile_url ~ '[^[:space:]]'", name="profile_url_nonempty"),
+        CheckConstraint("guild_name IS NULL OR guild_name ~ '[^[:space:]]'", name="guild_name_nonempty"),
         Index("ix_classicrank_characters_world_fetched_at", "world", "fetched_at"),
     )
 
@@ -86,6 +92,7 @@ class ClassicRankCharacterRecord(TimestampMixin, Base):
             last_checked=self.last_checked,
             level_updated=self.level_updated,
             profile_url=self.profile_url,
+            guild_name=self.guild_name,
         )
 
     def clone(self) -> Self:
@@ -109,6 +116,7 @@ class ClassicRankCharacterRecord(TimestampMixin, Base):
             last_checked=self.last_checked,
             level_updated=self.level_updated,
             profile_url=self.profile_url,
+            guild_name=self.guild_name,
             source_as_of=self.source_as_of,
             fetched_at=self.fetched_at,
             created_at=self.created_at,

@@ -16,6 +16,7 @@ from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevel
 from data.user_characters.models import UserCharacter
 from services.classicrank import daily_levelups
 from services.classicrank.client import ClassicRankClient
+from services.classicrank.constants import CLASSICRANK_SITE_URL
 from services.classicrank.daily_levelups import (
     DailyHistoryCaptureResult,
     DailyLevelupPostResult,
@@ -438,8 +439,9 @@ def _make_history_record(
     world: str = "windia",
     fame: int = 10,
     overall_rank: int | None = 100,
+    recorded_at: datetime | None = None,
 ) -> ClassicRankDailyHistoryRecord:
-    recorded_at = datetime(utc_day.year, utc_day.month, utc_day.day, 0, 0, 5, tzinfo=UTC)
+    resolved_recorded_at = recorded_at or datetime(utc_day.year, utc_day.month, utc_day.day, 0, 0, 5, tzinfo=UTC)
     return ClassicRankDailyHistoryRecord(
         world=world,
         normalized_name=name.strip().casefold(),
@@ -447,7 +449,7 @@ def _make_history_record(
         level=level,
         fame=fame,
         overall_rank=overall_rank,
-        recorded_at=recorded_at,
+        recorded_at=resolved_recorded_at,
     )
 
 
@@ -807,7 +809,10 @@ async def test_post_guild_daily_levelups_single_and_multipage_embeds_and_attachm
     sent_embed = sent_kwargs["embed"]
     sent_file = sent_kwargs["file"]
     assert sent_embed.title == DAILY_LEVELUP_EMBED_TITLE
-    assert sent_embed.description == DEFAULT_DAILY_LEVELUP_MESSAGE
+    expected_source_footer = (
+        f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) ({curr_time.strftime('%Y-%m-%d %H:%M UTC')})"
+    )
+    assert sent_embed.description == f"{DEFAULT_DAILY_LEVELUP_MESSAGE}\n\n{expected_source_footer}"
     assert sent_embed.color.value == 0x33AAFF
     assert sent_embed.image.url == "attachment://daily_levelups_p1.png"
     assert sent_embed.footer.text is None
@@ -858,7 +863,7 @@ async def test_post_guild_daily_levelups_single_and_multipage_embeds_and_attachm
 
     page1_kwargs = channel.send.await_args_list[0].kwargs
     page2_kwargs = channel.send.await_args_list[1].kwargs
-    assert page1_kwargs["embed"].description == "Big gains today!"
+    assert page1_kwargs["embed"].description == f"Big gains today!\n\n{expected_source_footer}"
     assert page1_kwargs["embed"].image.url == "attachment://daily_levelups_p1.png"
     assert page1_kwargs["embed"].footer.text == "Page 1/2"
     assert page1_kwargs["file"].filename == "daily_levelups_p1.png"
@@ -1554,9 +1559,45 @@ async def test_build_daily_levelup_preview_sample_and_live_diff_without_db_write
     assert live_preview.is_sample is False
     assert len(live_preview.rows) == 17
     assert live_preview.page_count == 2
+    expected_live_footer = f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-15 00:00 UTC)"
+    assert live_preview.pages[0].embed.description == f"Congrats guild <:star:1>!\n\n{expected_live_footer}"
     assert live_preview.pages[0].embed.footer.text == "Page 1/2"
     assert live_preview.pages[1].embed.footer.text == "Page 2/2"
     assert live_preview.pages[1].file.filename == "daily_levelups_p2.png"
+
+    # Oldest recorded_at among level-up rows is selected, ignoring non-level-up rows.
+    t_earliest_non_levelup = datetime(2026, 12, 15, 0, 0, 1, tzinfo=UTC)
+    t_oldest_levelup = datetime(2026, 12, 15, 1, 15, 0, tzinfo=UTC)
+    t_newer_levelup = datetime(2026, 12, 15, 3, 45, 0, tzinfo=UTC)
+    mixed_members = {idx: _make_member(user_id=idx, display_name=f"Mix{idx}", role_ids=(333,)) for idx in (1, 2, 3)}
+    mixed_rows = [
+        _make_user_character(char_id=1, user_id=1, name="NoGain", created_at=curr_time),
+        _make_user_character(char_id=2, user_id=2, name="OldGain", created_at=curr_time),
+        _make_user_character(char_id=3, user_id=3, name="NewGain", created_at=curr_time),
+    ]
+    mixed_today = {
+        "nogain": _make_history_record(name="NoGain", utc_day=today, level=50, recorded_at=t_earliest_non_levelup),
+        "oldgain": _make_history_record(name="OldGain", utc_day=today, level=51, recorded_at=t_oldest_levelup),
+        "newgain": _make_history_record(name="NewGain", utc_day=today, level=52, recorded_at=t_newer_levelup),
+    }
+    mixed_prior = {
+        "nogain": _make_history_record(name="NoGain", utc_day=yesterday, level=50),
+        "oldgain": _make_history_record(name="OldGain", utc_day=yesterday, level=50),
+        "newgain": _make_history_record(name="NewGain", utc_day=yesterday, level=50),
+    }
+    mixed_preview = await build_daily_levelup_preview(
+        guild=_make_guild(server_id=111, members=mixed_members),
+        member=admin,
+        config=config,
+        curr_time=curr_time,
+        registered_rows=mixed_rows,
+        today_history=mixed_today,
+        prior_history=mixed_prior,
+    )
+    assert mixed_preview is not None
+    assert mixed_preview.is_sample is False
+    expected_oldest_footer = f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-15 01:15 UTC)"
+    assert mixed_preview.pages[0].embed.description == f"Congrats guild <:star:1>!\n\n{expected_oldest_footer}"
 
     # 4. Render failure returns None cleanly.
     monkeypatch.setattr(daily_levelups, "build_daily_levelup_image_file", AsyncMock(return_value=None))

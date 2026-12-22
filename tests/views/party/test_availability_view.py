@@ -9,6 +9,7 @@ import pytest
 from data.classicrank.types import ClassicRankCharacter
 from data.party.constants import PartyAccess, PartyCategory
 from data.party.types import PartySummary
+from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
 from services.common import BlockedRoleRestriction, TimeoutRestriction
 from services.party.types import AvailablePartyMemberEntry, PartyAvailabilityResult
 from utils.constants import BOT_ACCESS_DENIED_ERROR
@@ -186,7 +187,10 @@ async def test_party_availability_view_empty_single_page_and_worst_case_limits()
         ),
     )
     assert worst_view.content_length() < 4000
-    assert "classicrank.com" not in _collect_text(worst_view.container)
+    worst_text = _collect_text(worst_view.container)
+    assert ("https://classicrank.com/" + ("a" * 2024)) not in worst_text
+    assert CLASSICRANK_LIST_SOURCE_FOOTER in worst_text
+    assert CLASSICRANK_LIST_SOURCE_FOOTER not in empty_text
 
 
 async def test_party_availability_view_pagination_caller_guards_and_timeout(

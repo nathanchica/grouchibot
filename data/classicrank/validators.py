@@ -47,6 +47,7 @@ _CHARACTER_FIELDS: tuple[str, ...] = (
     "last_checked",
     "level_updated",
     "profile_url",
+    "guild_name",
 )
 
 
@@ -259,6 +260,7 @@ class ValidatedClassicRankCharacterUpsert(DataInputModel):
     last_checked: UtcDatetime | None = None
     level_updated: UtcDatetime | None = None
     profile_url: ClassicRankOptionalUrl = None
+    guild_name: ClassicRankOptionalText = None
 
     @property
     def normalized_name(self) -> str:

@@ -53,6 +53,7 @@ class GuildDailyLevelups:
     utc_day: date
     rows: tuple[DailyLevelUpRow, ...]
     pages: tuple[tuple[DailyLevelUpRow, ...], ...]
+    source_recorded_at: datetime | None = None
 
     @property
     def total_count(self) -> int:

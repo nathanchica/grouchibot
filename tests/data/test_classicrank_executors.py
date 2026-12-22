@@ -38,7 +38,14 @@ def _mock_session() -> MagicMock:
     return session
 
 
-def _make_validated_upsert(*, name: str = "Asianeu", world: str = "windia", level: int = 94, fame: int = 220):
+def _make_validated_upsert(
+    *,
+    name: str = "Asianeu",
+    world: str = "windia",
+    level: int = 94,
+    fame: int = 220,
+    guild_name: str | None = "Hive",
+):
     return ValidatedClassicRankCharacterUpsert.from_character(
         item=ClassicRankCharacter(
             world=world,
@@ -56,6 +63,7 @@ def _make_validated_upsert(*, name: str = "Asianeu", world: str = "windia", leve
             photo_url=f"https://classicrank.com/api/avatar/{world}/{name}",
             verified=True,
             profile_url=f"https://classicrank.com/user/{world}/{name}",
+            guild_name=guild_name,
         )
     )
 
@@ -136,12 +144,14 @@ async def test_upsert_classicrank_character_row_compiles_pg_upsert_preserving_cr
     sql, params = compile_pg(statement)
     assert "INSERT INTO classicrank_characters (" in sql
     assert "ON CONFLICT (world, normalized_name) DO UPDATE SET" in sql
+    assert "guild_name = excluded.guild_name" in sql
     assert "fetched_at = excluded.fetched_at" in sql
     assert "updated_at = excluded.updated_at" in sql
     assert "created_at = excluded.created_at" not in sql
     assert "RETURNING classicrank_characters.world, classicrank_characters.normalized_name" in sql
     assert params["world"] == "windia"
     assert params["normalized_name"] == "asianeu"
+    assert params["guild_name"] == "Hive"
     assert params["source_as_of"] == curr_time
     assert params["fetched_at"] == curr_time
     assert params["created_at"] == curr_time
@@ -259,6 +269,7 @@ async def test_delete_classicrank_character_row_compiles_pg_delete_returning():
         "last_checked": curr_time,
         "level_updated": curr_time,
         "profile_url": "https://classicrank.com/user/windia/Asianeu",
+        "guild_name": "Hive",
         "source_as_of": curr_time,
         "fetched_at": curr_time,
         "created_at": curr_time,
@@ -274,6 +285,7 @@ async def test_delete_classicrank_character_row_compiles_pg_delete_returning():
     assert deleted.normalized_name == "asianeu"
     assert deleted.level == 94
     assert deleted.fame == 220
+    assert deleted.guild_name == "Hive"
     assert deleted.fetched_at == curr_time
 
 

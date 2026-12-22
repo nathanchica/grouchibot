@@ -56,6 +56,7 @@ def test_character_view_renders_with_and_without_thumbnail() -> None:
     assert "## [Asianeu](https://classicrank.com/user/windia/Asianeu)" in rendered
     assert "- **Job:** Hunter" in rendered
     assert "- **Level:** 94" in rendered
+    assert "- **Guild:** N/A" in rendered
     assert "- **In-Game Fame:** 220" in rendered
     assert f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-09 15:30 UTC)" in rendered
     assert view.content_length() < 4000
@@ -86,6 +87,7 @@ def test_character_view_renders_with_and_without_thumbnail() -> None:
     assert "## NoPhoto" in stale_rendered
     assert "- **Job:** Unknown" in stale_rendered
     assert "- **Level:** 70" in stale_rendered
+    assert "- **Guild:** N/A" in stale_rendered
     assert "- **In-Game Fame:** -3" in stale_rendered
     assert f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-09 14:00 UTC)" in stale_rendered
     assert stale_view.content_length() < 4000

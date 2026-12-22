@@ -24,6 +24,7 @@ from views.roster import (
     format_character_roster_row,
     format_character_roster_select_option,
     format_roster_index_code,
+    has_character_roster_details,
 )
 
 INDENT_1 = f"`{ROSTER_INDEX_PAD_CHAR}` "
@@ -217,6 +218,64 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
     long_job_part = long_job_row.split(f"`{ROSTER_INDEX_PAD_CHAR}1` **LongJobChar** • ", 1)[1].rsplit(" Lv. 99\n", 1)[0]
     assert len(long_job_part) <= CLASSICRANK_TEXT_FIELD_MAX_LENGTH
     assert long_job_part.endswith("…")
+
+    assert has_character_roster_details(entries=()) is False
+    assert (
+        has_character_roster_details(
+            entries=(
+                CharacterRosterEntry(
+                    user_id=1,
+                    display_name="A",
+                    character_name="   ",
+                    character_job="Hero",
+                    character_level=100,
+                ),
+                CharacterRosterEntry(
+                    user_id=2,
+                    display_name="B",
+                    character_name=None,
+                    character_job="Hero",
+                    character_level=100,
+                ),
+                CharacterRosterEntry(
+                    user_id=3,
+                    display_name="C",
+                    character_name="NoStats",
+                    character_job="   ",
+                    character_level=None,
+                ),
+            )
+        )
+        is False
+    )
+    assert (
+        has_character_roster_details(
+            entries=(
+                CharacterRosterEntry(
+                    user_id=4,
+                    display_name="D",
+                    character_name="JobOnly",
+                    character_job="Cleric",
+                    character_level=None,
+                ),
+            )
+        )
+        is True
+    )
+    assert (
+        has_character_roster_details(
+            entries=(
+                CharacterRosterEntry(
+                    user_id=5,
+                    display_name="E",
+                    character_name="LevelOnly",
+                    character_job=None,
+                    character_level=50,
+                ),
+            )
+        )
+        is True
+    )
 
     for bad_index in (0, -1, True):
         with pytest.raises(ValueError, match="index must be positive"):

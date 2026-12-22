@@ -4,6 +4,7 @@ import math
 import discord
 
 from services.availability.types import require_positive_int
+from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
 from services.party.types import PARTY_AVAILABILITY_PAGE_SIZE, PartyAvailabilityResult
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
@@ -102,6 +103,13 @@ class PartyAvailabilityView(ViewContextMixin, discord.ui.LayoutView):
 
     def render_layout(self) -> None:
         """Rebuilds the Components V2 container for the active page."""
+        start = self.page * self.page_size
+        page_entries = self.result.entries[start : start + self.page_size]
+        extra_footer_lines = (
+            (CLASSICRANK_LIST_SOURCE_FOOTER,)
+            if any(entry.classicrank_character is not None for entry in page_entries)
+            else ()
+        )
         items = build_paginated_card_items(
             header_text=format_party_availability_header(result=self.result),
             body_text=format_party_availability_body(
@@ -117,6 +125,7 @@ class PartyAvailabilityView(ViewContextMixin, discord.ui.LayoutView):
             plural="available members",
             action_row=discord.ui.ActionRow(self.prev_button, self.next_button) if self.total_pages > 1 else None,
             show_footer_when_empty=False,
+            extra_footer_lines=extra_footer_lines,
         )
 
         self.container = discord.ui.Container(

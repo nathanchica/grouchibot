@@ -827,28 +827,36 @@ def build_paginated_card_items(
     action_row: discord.ui.ActionRow | None = None,
     action_rows: Sequence[discord.ui.ActionRow] = (),
     show_footer_when_empty: bool = False,
+    extra_footer_lines: Sequence[str] = (),
 ) -> list[discord.ui.Item]:
     """Builds the ordered Components V2 container items for a paginated card."""
     if action_row is not None and action_rows:
         raise ValueError("Cannot specify both action_row and action_rows")
+    if isinstance(extra_footer_lines, str | bytes):
+        raise ValueError("extra_footer_lines must be a sequence of strings")
 
     items: list[discord.ui.Item] = [
         discord.ui.TextDisplay(header_text),
         discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
         discord.ui.TextDisplay(body_text),
     ]
+    footer_lines: list[str] = []
     if total_count > 0 or show_footer_when_empty:
-        items.append(
-            discord.ui.TextDisplay(
-                format_pagination_footer(
-                    page=page,
-                    total_pages=total_pages,
-                    total_count=total_count,
-                    singular=singular,
-                    plural=plural,
-                )
+        footer_lines.append(
+            format_pagination_footer(
+                page=page,
+                total_pages=total_pages,
+                total_count=total_count,
+                singular=singular,
+                plural=plural,
             )
         )
+    for extra_line in extra_footer_lines:
+        cleaned = extra_line.strip()
+        if cleaned:
+            footer_lines.append(cleaned)
+    if footer_lines:
+        items.append(discord.ui.TextDisplay("\n".join(footer_lines)))
     resolved_rows = (action_row,) if action_row is not None else tuple(action_rows)
     if resolved_rows:
         items.extend(

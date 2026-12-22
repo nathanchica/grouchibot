@@ -6,14 +6,14 @@ import discord
 
 from data.classicrank.constants import CLASSICRANK_URL_MAX_LENGTH
 from data.classicrank.types import ClassicRankCharacter
-from data.common.validators import ensure_utc_datetime, normalize_http_url
+from data.common.validators import normalize_http_url
 from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
 from services.classicrank.constants import (
     CLASSICRANK_CHARACTER_NAME_MAX_LENGTH,
     CLASSICRANK_DEFAULT_WORLD,
-    CLASSICRANK_SITE_URL,
+    CLASSICRANK_LIST_SOURCE_FOOTER,
 )
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 from services.classicrank.types import ClassicRankLookupResult
@@ -39,6 +39,7 @@ from utils.text import (
     format_code_preview,
     normalize_single_line,
 )
+from views.classicrank.formatting import format_classicrank_source_footer
 from views.common import require_positive_int
 from views.roster import (
     DEFAULT_ROSTER_PAGE_SIZE,
@@ -182,14 +183,18 @@ def build_user_characters_list_embed(
         else:
             description = f"<@{snapshot.user_id}> hasn't registered any characters yet."
     else:
+        resolved_entries = [(char, snapshot.get_classicrank_character(name=char.name)) for char in snapshot.characters]
         description = "\n".join(
             format_user_character_list_entry(
                 index=index,
                 character=char,
-                classicrank_character=snapshot.get_classicrank_character(name=char.name),
+                classicrank_character=cr_char,
             )
-            for index, char in enumerate(snapshot.characters, start=1)
+            for index, (char, cr_char) in enumerate(resolved_entries, start=1)
         )
+        # Embed footers do not render clickable links, so append ClassicRank attribution to description.
+        if any(cr_char is not None for _, cr_char in resolved_entries):
+            description = f"{description}\n\n{CLASSICRANK_LIST_SOURCE_FOOTER}"
 
     embed = discord.Embed(description=description, color=embed_color)
     embed.set_author(name=f"{display_name}'s Characters", icon_url=icon_url)
@@ -322,13 +327,16 @@ def format_character_view_header(*, character: ClassicRankCharacter) -> str:
 
 
 def format_character_view_details(*, character: ClassicRankCharacter) -> str:
-    """Formats the stacked Job, Level, and In-Game Fame lines for `CharacterView`."""
+    """Formats the stacked Job, Level, Guild, and In-Game Fame lines for `CharacterView`."""
     raw_job = normalize_single_line(text=character.job) if character.job is not None else None
     job_display = escape_discord_text(text=raw_job, escape_brackets=True) if raw_job is not None else "Unknown"
+    raw_guild = normalize_single_line(text=character.guild_name) if character.guild_name is not None else None
+    guild_display = escape_discord_text(text=raw_guild, escape_brackets=True) if raw_guild is not None else "N/A"
     return "\n".join(
         (
             f"- **Job:** {job_display}",
             f"- **Level:** {character.level}",
+            f"- **Guild:** {guild_display}",
             f"- **In-Game Fame:** {character.fame}",
         )
     )
@@ -336,9 +344,7 @@ def format_character_view_details(*, character: ClassicRankCharacter) -> str:
 
 def format_character_view_footer(*, result: ClassicRankLookupResult) -> str:
     """Formats the clickable ClassicRank source and UTC timestamp footer subtext."""
-    fetched_at_utc = ensure_utc_datetime(result.fetched_at)
-    checked_at = fetched_at_utc.strftime("%Y-%m-%d %H:%M UTC")
-    return f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) ({checked_at})"
+    return format_classicrank_source_footer(timestamp=result.fetched_at)
 
 
 def format_classicrank_error_message(*, error: ClassicRankError) -> str:

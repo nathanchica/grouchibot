@@ -23,8 +23,11 @@ from services.classicrank.constants import (
     CLASSICRANK_BATCH_FIELDS,
     CLASSICRANK_CHARACTER_NAME_MAX_LENGTH,
     CLASSICRANK_DEFAULT_WORLD,
+    CLASSICRANK_FREE_BATCH_LIMIT,
+    CLASSICRANK_KEYED_BATCH_FIELDS,
     CLASSICRANK_MAX_ERROR_BODY_BYTES,
     CLASSICRANK_MAX_RESPONSE_BYTES,
+    CLASSICRANK_PARTNER_BATCH_LIMIT,
     DEFAULT_CLASSICRANK_USER_AGENT,
 )
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
@@ -167,10 +170,21 @@ def test_env_config_and_client_constructor_validation(monkeypatch: pytest.Monkey
     default_client = ClassicRankClient()
     assert default_client.world == CLASSICRANK_DEFAULT_WORLD
     assert default_client.has_api_key is False
+    assert default_client.batch_limit == CLASSICRANK_FREE_BATCH_LIMIT
     assert default_client.is_closed is True
 
     keyed_client = ClassicRankClient(api_key="  secret-key  ")
     assert keyed_client.has_api_key is True
+    assert keyed_client.batch_limit == CLASSICRANK_PARTNER_BATCH_LIMIT
+
+    explicit_override_client = ClassicRankClient(api_key="secret-key", batch_limit=50)
+    assert explicit_override_client.batch_limit == 50
+
+    monkeypatch.setenv("CLASSICRANK_API_KEY", "env-key")
+    env_keyed_client = ClassicRankClient()
+    assert env_keyed_client.has_api_key is True
+    assert env_keyed_client.batch_limit == CLASSICRANK_PARTNER_BATCH_LIMIT
+    monkeypatch.delenv("CLASSICRANK_API_KEY")
 
     invalid_kwargs_cases: tuple[dict[str, Any], ...] = (
         {"base_url": "  "},
@@ -186,6 +200,15 @@ def test_env_config_and_client_constructor_validation(monkeypatch: pytest.Monkey
         {"batch_limit": False},
         {"batch_limit": 1.5},
         {"batch_limit": "20"},
+        {"batch_chunk_delay_seconds": -0.1},
+        {"batch_chunk_delay_seconds": True},
+        {"batch_chunk_delay_seconds": float("nan")},
+        {"batch_chunk_delay_seconds": float("inf")},
+        {"batch_chunk_delay_seconds": "1"},
+        {"max_query_bytes": 0},
+        {"max_query_bytes": -10},
+        {"max_query_bytes": False},
+        {"max_query_bytes": 100.5},
     )
     for kwargs in invalid_kwargs_cases:
         with pytest.raises(ValueError):
@@ -360,7 +383,7 @@ async def test_fetch_characters_deduplicates_chunks_handles_empty_and_chunk_404(
             },
         ),
     )
-    client = ClassicRankClient(batch_limit=2, session=session)
+    client = ClassicRankClient(batch_limit=2, batch_chunk_delay_seconds=0, session=session)
     assert client.batch_limit == 2
 
     empty_res = await client.fetch_characters(names=[])
@@ -406,7 +429,7 @@ async def test_fetch_characters_deduplicates_chunks_handles_empty_and_chunk_404(
         ),
         _make_mock_response(status=404, payload={"error": {"status": 404, "message": "Not found"}}),
     )
-    partial_client = ClassicRankClient(batch_limit=1, session=partial_session)
+    partial_client = ClassicRankClient(batch_limit=1, batch_chunk_delay_seconds=0, session=partial_session)
     partial_res = await partial_client.fetch_characters(names=["Alpha", "Ghost"])
     assert [c.name for c in partial_res.characters] == ["Alpha"]
 
@@ -601,3 +624,114 @@ async def test_oversized_non_200_error_bodies_do_not_mask_http_status():
         await client.fetch_character(name="Asianeu")
     assert err_503.value.code is ClassicRankErrorCode.UPSTREAM_UNAVAILABLE
     assert err_503.value.context.status_code == 503
+
+
+async def test_fetch_characters_keyed_guild_parsing_query_cap_and_pacing(monkeypatch: pytest.MonkeyPatch):
+    import services.classicrank.client as cr_client_module
+
+    sleep_calls: list[float] = []
+
+    async def _fake_sleep(seconds: float) -> None:
+        sleep_calls.append(seconds)
+
+    monkeypatch.setattr(cr_client_module.asyncio, "sleep", _fake_sleep)
+
+    hive = _sample_character_dict(name="Alice", level=90)
+    hive["guild"] = {"name": "  Hive  ", "id": 12, "emblem": "https://classicrank.com/emblem.png"}
+    no_guild = _sample_character_dict(name="Bob", level=80)
+    no_guild["guild"] = None
+    blank_guild = _sample_character_dict(name="Cara", level=70)
+    blank_guild["guild"] = {"name": "   "}
+    bad_guild = _sample_character_dict(name="Dave", level=60)
+    bad_guild["guild"] = "not-a-dict"
+
+    session = _make_mock_session(
+        _make_mock_response(status=200, payload={"data": [hive, no_guild]}),
+        _make_mock_response(status=200, payload={"data": [blank_guild, bad_guild]}),
+    )
+    # "Alice,Bob" percent-encoded is 11 bytes (5 + 3 + 3), so max_query_bytes=12 forces 2 chunks.
+    client = ClassicRankClient(
+        api_key="crk_partner_secret",
+        batch_limit=300,
+        batch_chunk_delay_seconds=1.5,
+        max_query_bytes=12,
+        session=session,
+    )
+    res = await client.fetch_characters(names=["Alice", "Bob", "Cara", "Dave"])
+    assert [(c.name, c.guild_name) for c in res.characters] == [
+        ("Alice", "Hive"),
+        ("Bob", None),
+        ("Cara", None),
+        ("Dave", None),
+    ]
+    assert len(session.recorded_calls) == 2
+    assert session.recorded_calls[0][1]["fields"] == ",".join(CLASSICRANK_KEYED_BATCH_FIELDS)
+    assert session.recorded_calls[0][1]["names"] == "Alice,Bob"
+    assert session.recorded_calls[1][1]["names"] == "Cara,Dave"
+    assert sleep_calls == [1.5]
+
+    # Single name longer than max_query_bytes still forms a single-item chunk safely.
+    long_session = _make_mock_session(
+        _make_mock_response(status=200, payload={"data": [_sample_character_dict(name="VeryLongCharacterName")]})
+    )
+    long_client = ClassicRankClient(api_key="crk_partner_secret", max_query_bytes=5, session=long_session)
+    long_res = await long_client.fetch_characters(names=["VeryLongCharacterName"])
+    assert [c.name for c in long_res.characters] == ["VeryLongCharacterName"]
+    assert len(long_session.recorded_calls) == 1
+
+
+async def test_request_json_alerts_when_read_key_is_ignored(caplog: pytest.LogCaptureFixture):
+    import logging
+
+    from utils.alerting import should_alert_log_record
+
+    secret_key = "crk_super_secret_value"
+    session = _make_mock_session(
+        _make_mock_response(
+            status=200,
+            headers={"X-Read-Key": "ignored (unknown key)"},
+            payload={"data": _sample_character_dict(name="Asianeu")},
+        ),
+        _make_mock_response(
+            status=400,
+            headers={"X-Read-Key": "ignored (revoked)"},
+            payload={"error": {"status": 400, "message": "names limit is 20"}},
+        ),
+    )
+    client = ClassicRankClient(api_key=secret_key, session=session)
+
+    with caplog.at_level(logging.ERROR, logger="services.classicrank.client"):
+        # On 200, still return parsed data while logging an alertable ERROR without leaking the key.
+        char = await client.fetch_character(name="Asianeu")
+        assert char.name == "Asianeu"
+
+        # On 400 with ignored key, raise AUTH_FAILED carrying the header so callers log once without duplicating.
+        with pytest.raises(ClassicRankError) as exc_info:
+            await client.fetch_characters(names=["Asianeu"])
+        assert exc_info.value.code is ClassicRankErrorCode.AUTH_FAILED
+        assert exc_info.value.context.status_code == 400
+        assert exc_info.value.context.reason == "read_key_ignored:ignored (revoked):names limit is 20"
+
+    assert len(caplog.records) == 1
+    record = caplog.records[0]
+    assert should_alert_log_record(record=record) is True
+    assert secret_key not in record.getMessage()
+    assert "X-Read-Key=ignored" in record.getMessage()
+
+
+def test_split_classicrank_batch_chunks_validation():
+    from services.classicrank.client import split_classicrank_batch_chunks
+
+    with pytest.raises(ValueError, match="names"):
+        split_classicrank_batch_chunks(names="Alice", batch_limit=2)
+    with pytest.raises(ValueError, match="names"):
+        split_classicrank_batch_chunks(names=b"Alice", batch_limit=2)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="batch_limit"):
+        split_classicrank_batch_chunks(names=["Alice"], batch_limit=0)
+    with pytest.raises(ValueError, match="batch_limit"):
+        split_classicrank_batch_chunks(names=["Alice"], batch_limit=True)
+    with pytest.raises(ValueError, match="max_query_bytes"):
+        split_classicrank_batch_chunks(names=["Alice"], batch_limit=2, max_query_bytes=0)
+    with pytest.raises(ValueError, match="max_query_bytes"):
+        split_classicrank_batch_chunks(names=["Alice"], batch_limit=2, max_query_bytes=False)
+    assert split_classicrank_batch_chunks(names=[], batch_limit=2, max_query_bytes=10) == []

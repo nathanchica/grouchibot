@@ -6,6 +6,7 @@ from typing import Final
 import discord
 
 from data.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
+from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
 from utils.text import escape_discord_text, format_bounded_discord_text, normalize_single_line
 from utils.validation import is_strict_int
 from views.common import (
@@ -187,6 +188,9 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
             empty_character_label=self.empty_character_label,
             start_index=start + 1,
         )
+        extra_footer_lines = (
+            (CLASSICRANK_LIST_SOURCE_FOOTER,) if has_character_roster_details(entries=page_entries) else ()
+        )
         items = build_paginated_card_items(
             header_text=self.header_text,
             body_text=roster_text,
@@ -197,6 +201,7 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
             plural=self.plural,
             action_rows=self._build_action_rows(),
             show_footer_when_empty=self.show_footer_when_empty,
+            extra_footer_lines=extra_footer_lines,
         )
         self.container = discord.ui.Container(
             *items,
@@ -236,6 +241,22 @@ def format_character_roster_details(
     if character_level is not None:
         parts.append(f"Lv. {character_level}")
     return " ".join(parts) if parts else None
+
+
+def has_character_roster_details(*, entries: Sequence[CharacterRosterEntry]) -> bool:
+    """Returns True when any entry with a character name also displays ClassicRank job or level details."""
+    for entry in entries:
+        if entry.character_name is None or normalize_single_line(text=entry.character_name) is None:
+            continue
+        if (
+            format_character_roster_details(
+                character_job=entry.character_job,
+                character_level=entry.character_level,
+            )
+            is not None
+        ):
+            return True
+    return False
 
 
 def compute_roster_index_width(*, start_index: int, count: int) -> int:

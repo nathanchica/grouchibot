@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 import math
 import os
 import unicodedata
@@ -26,12 +28,16 @@ from data.common.validators import normalize_http_url, validate_positive_float
 from services.classicrank.constants import (
     CLASSICRANK_API_KEY_ENV_VAR,
     CLASSICRANK_BASE_URL,
+    CLASSICRANK_BATCH_CHUNK_DELAY_SECONDS,
     CLASSICRANK_BATCH_FIELDS,
+    CLASSICRANK_BATCH_QUERY_MAX_BYTES,
     CLASSICRANK_DEFAULT_TIMEOUT_SECONDS,
     CLASSICRANK_DEFAULT_WORLD,
     CLASSICRANK_FREE_BATCH_LIMIT,
+    CLASSICRANK_KEYED_BATCH_FIELDS,
     CLASSICRANK_MAX_ERROR_BODY_BYTES,
     CLASSICRANK_MAX_RESPONSE_BYTES,
+    CLASSICRANK_PARTNER_BATCH_LIMIT,
     CLASSICRANK_RESPONSE_CHUNK_SIZE,
     CLASSICRANK_USER_AGENT_ENV_VAR,
     DEFAULT_CLASSICRANK_USER_AGENT,
@@ -43,6 +49,8 @@ from utils.validation import is_strict_int
 
 _UNSAFE_UNICODE_CATEGORIES: Final[frozenset[str]] = frozenset({"Cc", "Cf", "Cs"})
 _FORBIDDEN_NAME_CHARS: Final[frozenset[str]] = frozenset({"/", "\\", "?", "#", ",", "%"})
+
+logger = logging.getLogger(__name__)
 
 _default_classicrank_client: "ClassicRankClient | None" = None
 
@@ -187,6 +195,21 @@ def _parse_required_int(
     return value
 
 
+def _parse_guild_name(*, value: object) -> str | None:
+    if not isinstance(value, dict):
+        return None
+    return _parse_optional_text(value=value.get("name"))
+
+
+def _validate_non_negative_float(*, value: object, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"{name} must be a non-negative finite number")
+    result = float(value)
+    if not math.isfinite(result) or result < 0:
+        raise ValueError(f"{name} must be a non-negative finite number")
+    return result
+
+
 def _parse_character_payload(*, payload: object, default_world: str) -> ClassicRankCharacter:
     if not isinstance(payload, dict):
         raise ClassicRankError.invalid_response(reason="invalid_character_payload", status_code=200)
@@ -245,7 +268,43 @@ def _parse_character_payload(*, payload: object, default_world: str) -> ClassicR
         last_checked=_parse_iso_utc_datetime(value=payload.get("last_checked")),
         level_updated=_parse_iso_utc_datetime(value=payload.get("level_updated")),
         profile_url=_parse_http_url(value=payload.get("profile_url")),
+        guild_name=_parse_guild_name(value=payload.get("guild")),
     )
+
+
+def split_classicrank_batch_chunks(
+    *,
+    names: Sequence[str],
+    batch_limit: int,
+    max_query_bytes: int = CLASSICRANK_BATCH_QUERY_MAX_BYTES,
+) -> list[list[str]]:
+    """Splits character names into chunks bounded by both name count and percent-encoded query byte length."""
+    if isinstance(names, str | bytes):
+        raise ValueError("names must be a sequence of character names")
+    if not is_strict_int(batch_limit) or batch_limit <= 0:
+        raise ValueError("batch_limit must be a positive integer")
+    if not is_strict_int(max_query_bytes) or max_query_bytes <= 0:
+        raise ValueError("max_query_bytes must be a positive integer")
+
+    chunks: list[list[str]] = []
+    current_chunk: list[str] = []
+    current_bytes = 0
+    separator_bytes = 3  # UTF-8 length of URL-encoded comma ("%2C").
+
+    for name in names:
+        encoded_len = len(quote(name, safe="").encode("ascii"))
+        projected_bytes = encoded_len if not current_chunk else current_bytes + separator_bytes + encoded_len
+        if current_chunk and (len(current_chunk) >= batch_limit or projected_bytes > max_query_bytes):
+            chunks.append(current_chunk)
+            current_chunk = [name]
+            current_bytes = encoded_len
+            continue
+        current_chunk.append(name)
+        current_bytes = projected_bytes
+
+    if current_chunk:
+        chunks.append(current_chunk)
+    return chunks
 
 
 class ClassicRankClient:
@@ -259,7 +318,9 @@ class ClassicRankClient:
         api_key: str | None = None,
         user_agent: str | None = None,
         timeout_seconds: float = CLASSICRANK_DEFAULT_TIMEOUT_SECONDS,
-        batch_limit: int = CLASSICRANK_FREE_BATCH_LIMIT,
+        batch_limit: int | None = None,
+        batch_chunk_delay_seconds: float = CLASSICRANK_BATCH_CHUNK_DELAY_SECONDS,
+        max_query_bytes: int = CLASSICRANK_BATCH_QUERY_MAX_BYTES,
         session: aiohttp.ClientSession | None = None,
     ) -> None:
         normalized_base_url = base_url.strip().rstrip("/")
@@ -268,16 +329,31 @@ class ClassicRankClient:
 
         normalized_world = normalize_classicrank_world(world=world)
         validated_timeout = validate_positive_float(value=timeout_seconds, name="timeout_seconds")
+        validated_chunk_delay = _validate_non_negative_float(
+            value=batch_chunk_delay_seconds,
+            name="batch_chunk_delay_seconds",
+        )
+        if not is_strict_int(max_query_bytes) or max_query_bytes <= 0:
+            raise ValueError("max_query_bytes must be a positive integer")
 
-        if not is_strict_int(batch_limit) or batch_limit <= 0:
+        resolved_api_key = get_classicrank_api_key(api_key)
+        if batch_limit is None:
+            resolved_batch_limit = (
+                CLASSICRANK_PARTNER_BATCH_LIMIT if resolved_api_key is not None else CLASSICRANK_FREE_BATCH_LIMIT
+            )
+        elif not is_strict_int(batch_limit) or batch_limit <= 0:
             raise ValueError("batch_limit must be a positive integer")
+        else:
+            resolved_batch_limit = batch_limit
 
         self._base_url = normalized_base_url
         self._world = normalized_world
-        self._api_key = get_classicrank_api_key(api_key)
+        self._api_key = resolved_api_key
         self._user_agent = get_classicrank_user_agent(user_agent)
         self._timeout_seconds = validated_timeout
-        self._batch_limit = batch_limit
+        self._batch_limit = resolved_batch_limit
+        self._batch_chunk_delay_seconds = validated_chunk_delay
+        self._max_query_bytes = max_query_bytes
         self._session: aiohttp.ClientSession | None = session
         self._owns_session: bool = session is None
 
@@ -290,6 +366,16 @@ class ClassicRankClient:
     def batch_limit(self) -> int:
         """Maximum character names sent per ClassicRank batch API request."""
         return self._batch_limit
+
+    @property
+    def batch_chunk_delay_seconds(self) -> float:
+        """Delay in seconds inserted between consecutive ClassicRank batch API chunks."""
+        return self._batch_chunk_delay_seconds
+
+    @property
+    def max_query_bytes(self) -> int:
+        """Maximum percent-encoded byte length allowed for the `names=` query parameter per chunk."""
+        return self._max_query_bytes
 
     @property
     def has_api_key(self) -> bool:
@@ -416,6 +502,32 @@ class ClassicRankClient:
         except (aiohttp.ClientError, TimeoutError, OSError) as err:
             raise ClassicRankError.upstream_unavailable(reason=type(err).__qualname__) from err
 
+        # Detect silently ignored API keys; skip direct logging when raising AUTH_FAILED so callers alert once.
+        raw_read_key = response_headers.get("X-Read-Key")
+        ignored_read_key_header: str | None = None
+        if self._api_key is not None and isinstance(raw_read_key, str):
+            stripped_read_key = raw_read_key.strip()
+            if stripped_read_key.lower().startswith("ignored"):
+                ignored_read_key_header = stripped_read_key
+
+        api_message = None if status == 200 else self._extract_error_message(body_bytes=raw_bytes)
+        will_raise_auth_failed = False
+        if (status == 400 and ignored_read_key_header is not None) or status == 401:
+            will_raise_auth_failed = True
+        elif status == 403:
+            cf_mitigated = response_headers.get("cf-mitigated")
+            content_type = (response_headers.get("Content-Type") or "").lower()
+            will_raise_auth_failed = not (cf_mitigated or "text/html" in content_type)
+
+        if ignored_read_key_header is not None and not will_raise_auth_failed:
+            logger.error(
+                "ClassicRank API key was ignored by upstream (X-Read-Key=%s, status=%s, path=%s); "
+                "requests are being served at public-tier limits",
+                ignored_read_key_header,
+                status,
+                path,
+            )
+
         if status == 200:
             try:
                 decoded = json.loads(raw_bytes.decode("utf-8"))
@@ -425,8 +537,12 @@ class ClassicRankClient:
                 raise ClassicRankError.invalid_response(reason="invalid_root_type", status_code=200)
             return decoded
 
-        api_message = self._extract_error_message(body_bytes=raw_bytes)
         if status == 400:
+            if ignored_read_key_header is not None:
+                raise ClassicRankError.auth_failed(
+                    status_code=400,
+                    reason=f"read_key_ignored:{ignored_read_key_header}:{api_message or 'bad_request'}",
+                )
             raise ClassicRankError.invalid_name(name=name, reason=api_message or "bad_request")
         if status == 404:
             raise ClassicRankError.not_found(name=name or "", world=world or self._world)
@@ -440,9 +556,7 @@ class ClassicRankClient:
         if status == 401:
             raise ClassicRankError.auth_failed(status_code=401, reason=api_message or "unauthorized")
         if status == 403:
-            cf_mitigated = response_headers.get("cf-mitigated")
-            content_type = (response_headers.get("Content-Type") or "").lower()
-            if cf_mitigated or "text/html" in content_type:
+            if not will_raise_auth_failed:
                 raise ClassicRankError.upstream_unavailable(status_code=403, reason="cloudflare_challenge")
             raise ClassicRankError.auth_failed(status_code=403, reason=api_message or "forbidden")
 
@@ -485,13 +599,22 @@ class ClassicRankClient:
         if not deduped_names:
             return ClassicRankApiBatch(characters=(), source_as_of=None)
 
-        fields_param = ",".join(CLASSICRANK_BATCH_FIELDS)
+        fields_param = ",".join(
+            CLASSICRANK_KEYED_BATCH_FIELDS if self._api_key is not None else CLASSICRANK_BATCH_FIELDS
+        )
+        chunks = split_classicrank_batch_chunks(
+            names=deduped_names,
+            batch_limit=self._batch_limit,
+            max_query_bytes=self._max_query_bytes,
+        )
         results: list[ClassicRankCharacter] = []
         seen_records: set[tuple[str, str]] = set()
         source_as_of: datetime | None = None
 
-        for idx in range(0, len(deduped_names), self._batch_limit):
-            chunk = deduped_names[idx : idx + self._batch_limit]
+        for chunk_idx, chunk in enumerate(chunks):
+            # Pace multi-chunk fetches to stay within ClassicRank's read rate guidelines.
+            if chunk_idx > 0 and self._batch_chunk_delay_seconds > 0:
+                await asyncio.sleep(self._batch_chunk_delay_seconds)
             try:
                 payload = await self._request_json(
                     path="/characters",

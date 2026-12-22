@@ -7,7 +7,11 @@ import pytest
 from data.classicrank.types import ClassicRankCharacter
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
-from services.classicrank.constants import CLASSICRANK_CHARACTER_NAME_MAX_LENGTH, CLASSICRANK_SITE_URL
+from services.classicrank.constants import (
+    CLASSICRANK_CHARACTER_NAME_MAX_LENGTH,
+    CLASSICRANK_LIST_SOURCE_FOOTER,
+    CLASSICRANK_SITE_URL,
+)
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode, ClassicRankErrorContext
 from services.classicrank.types import (
     ClassicRankBatchLookupResult,
@@ -141,6 +145,7 @@ def test_build_user_characters_list_embed_empty_populated_and_fallbacks() -> Non
     assert lines[1] == "**2.** Dark Knight"
     assert lines[2].startswith("**3.** \\*Rogue\\*")
     assert "@\u200bhere" in lines[2]
+    assert CLASSICRANK_LIST_SOURCE_FOOTER not in populated.description
     assert populated.footer.text == "3/10 characters"
 
     blank_target = _make_target(user_id=999, display_name="   ", avatar_url=None)
@@ -278,6 +283,8 @@ def test_format_user_character_list_entry_and_enriched_list_embed() -> None:
         "**2.** NoLink (Cleric Lv. 45)",
         "**3.** [Jobless](https://classicrank.com/user/windia/Jobless) (Lv. 12)",
         "**4.** Dark Knight",
+        "",
+        CLASSICRANK_LIST_SOURCE_FOOTER,
     ]
     assert enriched_embed.footer.text == "4/10 characters"
 
@@ -414,6 +421,7 @@ def test_format_character_view_header_details_and_footer() -> None:
         level=94,
         job="Hunter",
         fame=-12,
+        guild_name="Hive",
         photo_url="https://classicrank.com/api/avatar/windia/Asianeu",
         profile_url="https://classicrank.com/user/windia/Asianeu",
     )
@@ -421,7 +429,7 @@ def test_format_character_view_header_details_and_footer() -> None:
         "## [Asianeu](https://classicrank.com/user/windia/Asianeu)"
     )
     assert format_character_view_details(character=linked_char) == (
-        "- **Job:** Hunter\n- **Level:** 94\n- **In-Game Fame:** -12"
+        "- **Job:** Hunter\n- **Level:** 94\n- **Guild:** Hive\n- **In-Game Fame:** -12"
     )
 
     escaped_linked = ClassicRankCharacter(
@@ -431,13 +439,14 @@ def test_format_character_view_header_details_and_footer() -> None:
         level=70,
         job=None,
         fame=5,
+        guild_name="[Hive]* @here",
         profile_url="  https://classicrank.com/user/windia/TestChar  ",
     )
     header = format_character_view_header(character=escaped_linked)
     assert header.startswith("## [\\[Test\\]\\*Char\\* @\u200beveryone]")
     assert header.endswith("(https://classicrank.com/user/windia/TestChar)")
     assert format_character_view_details(character=escaped_linked) == (
-        "- **Job:** Unknown\n- **Level:** 70\n- **In-Game Fame:** 5"
+        "- **Job:** Unknown\n- **Level:** 70\n- **Guild:** \\[Hive\\]\\* @\u200bhere\n- **In-Game Fame:** 5"
     )
 
     unlinked_fallback = ClassicRankCharacter(
@@ -447,11 +456,12 @@ def test_format_character_view_header_details_and_footer() -> None:
         level=50,
         job="[Warrior] *Hero* @here",
         fame=0,
+        guild_name="   ",
         profile_url="   ",
     )
     assert format_character_view_header(character=unlinked_fallback) == "## FallbackName"
     assert format_character_view_details(character=unlinked_fallback) == (
-        "- **Job:** \\[Warrior\\] \\*Hero\\* @\u200bhere\n- **Level:** 50\n- **In-Game Fame:** 0"
+        "- **Job:** \\[Warrior\\] \\*Hero\\* @\u200bhere\n- **Level:** 50\n- **Guild:** N/A\n- **In-Game Fame:** 0"
     )
 
     unlinked_markdown = ClassicRankCharacter(

@@ -116,6 +116,7 @@ def test_confirm_view_initial_renders_found_not_found_and_unavailable() -> None:
     assert "## [Asianeu](https://classicrank.com/user/windia/Asianeu)" in rendered
     assert "- **Job:** Hunter" in rendered
     assert "- **Level:** 94" in rendered
+    assert "- **Guild:** N/A" in rendered
     assert "- **In-Game Fame:** 220" in rendered
     assert f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-09 15:30 UTC)" in rendered
     assert CHARACTER_REGISTER_CONFIRM_PROMPT in rendered
