@@ -50,7 +50,9 @@ from services.rotation_v2.scheduling import (
     compute_sticky_claimable_gaps_in_uow,
     fill_open_blocks_for_rotation,
     fill_open_blocks_in_uow,
+    load_preloaded_candidates,
     rank_fill_candidates_in_uow,
+    read_preload_inputs_in_uow,
     replenish_rotation_horizon,
 )
 from services.rotation_v2.sticky import StickyBoardStore, StickyChannelState
@@ -1380,3 +1382,40 @@ async def test_standalone_sticky_dispatch_and_clock_boundary_reload(monkeypatch:
         channel_id=200,
         rotation_id=rot.id,
     )
+
+
+async def test_preload_helpers_validate_arguments_directly():
+    running = _rotation(status=RotationStatus.RUNNING, horizon_end_utc=_utc(30, 0))
+    run_uow = _make_fake_uow(rotation=running)
+
+    with pytest.raises(ValueError, match="server_id"):
+        await read_preload_inputs_in_uow(
+            uow=run_uow,
+            server_id=0,
+            rotation=running,
+            read_now=_utc(6, 0),
+        )
+    with pytest.raises(ValueError, match="min_schedule_start_utc"):
+        await read_preload_inputs_in_uow(
+            uow=run_uow,
+            server_id=100,
+            rotation=running,
+            read_now=_utc(6, 0),
+            min_schedule_start_utc=_utc(6, 15),
+        )
+    with pytest.raises(ValueError, match="does not match server_id"):
+        await read_preload_inputs_in_uow(
+            uow=run_uow,
+            server_id=999,
+            rotation=running,
+            read_now=_utc(6, 0),
+        )
+
+    with pytest.raises(ValueError, match="server_id"):
+        await load_preloaded_candidates(server_id=0, preload_inputs=None)
+    with pytest.raises(ValueError, match=r"membership\.server_id"):
+        await load_preloaded_candidates(
+            server_id=100,
+            preload_inputs=None,
+            membership=ServerMembershipSnapshot(server_id=999),
+        )

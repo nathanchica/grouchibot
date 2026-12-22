@@ -110,23 +110,36 @@ class SqlAlchemyRotationCheckinRepository:
         self,
         *,
         checkin_id: UUID,
-        message_id: int,
+        message_id: int | None,
         curr_time: datetime,
     ) -> RotationCheckinRecord:
-        """Records the Discord message ID sent for a check-in prompt."""
-        validate_positive_snowflake(value=message_id, field_name="message_id")
+        """Records or clears the Discord message ID on an active `pinged` check-in.
+
+        Already-terminal rows are returned unchanged so concurrent resolution races
+        cannot overwrite terminal metadata.
+        """
+        if message_id is not None:
+            validate_positive_snowflake(value=message_id, field_name="message_id")
         normalized_now = ensure_utc_datetime(curr_time)
         statement = (
             update(RotationCheckin)
-            .where(RotationCheckin.id == checkin_id)
+            .where(
+                RotationCheckin.id == checkin_id,
+                RotationCheckin.status == RotationCheckinStatus.PINGED,
+            )
             .values(message_id=message_id, updated_at=normalized_now)
             .returning(RotationCheckin)
             .execution_options(synchronize_session=False, populate_existing=True)
         )
         updated = await self._session.scalar(statement)
-        if updated is None:
+        if updated is not None:
+            return to_checkin_record(updated)
+
+        # If no row updated from 'pinged', distinguish missing from already-terminal.
+        existing = await self.get(checkin_id=checkin_id)
+        if existing is None:
             raise RotationCheckinNotFoundError(checkin_id=checkin_id)
-        return to_checkin_record(updated)
+        return existing
 
     async def resolve(self, payload: ResolveCheckinInput) -> RotationCheckinRecord:
         """Atomically resolves a `pinged` check-in to a terminal status without overwriting closed rows."""

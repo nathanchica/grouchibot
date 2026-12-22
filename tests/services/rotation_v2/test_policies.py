@@ -128,3 +128,46 @@ def test_capacity_and_lifecycle_policies():
             target_kind=RotationLastSlotTargetKind.SLOT,
         )
     assert exc_info.value.code is RotationV2ErrorCode.LAST_SLOT_RUNNING
+
+
+def test_policy_optional_context_metadata():
+    with pytest.raises(RotationV2ServiceError) as exc_info:
+        ensure_member_capacity(current_count=ROTATION_MAX_MEMBERS, added_count=1, alias="main")
+    assert exc_info.value.context.alias == "main"
+
+    with pytest.raises(RotationV2ServiceError) as exc_info:
+        ensure_leader_capacity(current_count=ROTATION_MAX_LEADERS, added_count=1, alias="main")
+    assert exc_info.value.context.alias == "main"
+
+    with pytest.raises(RotationV2ServiceError) as exc_info:
+        ensure_team_capacity(current_count=MAX_ROTATION_TEAMS, alias="main")
+    assert exc_info.value.context.alias == "main"
+
+    with pytest.raises(RotationV2ServiceError) as exc_info:
+        ensure_slot_capacity(current_count=MAX_TEAM_SLOTS, team_name="ch19", alias="main")
+    assert exc_info.value.context.alias == "main"
+    assert exc_info.value.context.team_name == "ch19"
+
+    with pytest.raises(RotationV2ServiceError) as exc_info:
+        ensure_not_last_slot_while_running(
+            is_running=True,
+            remaining_slot_count=0,
+            target_kind=RotationLastSlotTargetKind.TEAM,
+            alias="main",
+            team_name="ch19",
+        )
+    assert exc_info.value.context.alias == "main"
+    assert exc_info.value.context.team_name == "ch19"
+
+    with pytest.raises(RotationV2ServiceError) as exc_info:
+        ensure_not_last_slot_while_running(
+            is_running=True,
+            remaining_slot_count=0,
+            target_kind=RotationLastSlotTargetKind.SLOT,
+            alias="main",
+            team_name="ch19",
+            slot_name="Top",
+        )
+    assert exc_info.value.context.alias == "main"
+    assert exc_info.value.context.team_name == "ch19"
+    assert exc_info.value.context.slot_name == "Top"

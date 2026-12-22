@@ -52,42 +52,61 @@ def ensure_seed_block_count_within_limit(*, block_count: int) -> int:
     return block_count
 
 
-def ensure_member_capacity(*, current_count: int, added_count: int) -> None:
+def ensure_member_capacity(
+    *,
+    current_count: int,
+    added_count: int,
+    alias: str | None = None,
+) -> None:
     """Rejects roster additions that would exceed the maximum member count."""
     if added_count > 0 and current_count + added_count > ROTATION_MAX_MEMBERS:
         raise RotationV2ServiceError.member_capacity_reached(
             max_limit=ROTATION_MAX_MEMBERS,
             current_count=current_count,
             requested_count=added_count,
+            alias=alias,
         )
 
 
-def ensure_leader_capacity(*, current_count: int, added_count: int) -> None:
+def ensure_leader_capacity(
+    *,
+    current_count: int,
+    added_count: int,
+    alias: str | None = None,
+) -> None:
     """Rejects leader promotions that would exceed the maximum leader count."""
     if added_count > 0 and current_count + added_count > ROTATION_MAX_LEADERS:
         raise RotationV2ServiceError.leader_capacity_reached(
             max_limit=ROTATION_MAX_LEADERS,
             current_count=current_count,
             requested_count=added_count,
+            alias=alias,
         )
 
 
-def ensure_team_capacity(*, current_count: int) -> None:
+def ensure_team_capacity(*, current_count: int, alias: str | None = None) -> None:
     """Rejects creating another team when the rotation already holds the maximum."""
     if current_count >= MAX_ROTATION_TEAMS:
         raise RotationV2ServiceError.team_capacity_reached(
             max_limit=MAX_ROTATION_TEAMS,
             current_count=current_count,
+            alias=alias,
         )
 
 
-def ensure_slot_capacity(*, current_count: int, team_name: str | None = None) -> None:
+def ensure_slot_capacity(
+    *,
+    current_count: int,
+    team_name: str | None = None,
+    alias: str | None = None,
+) -> None:
     """Rejects adding another slot when a team already holds the maximum."""
     if current_count >= MAX_TEAM_SLOTS:
         raise RotationV2ServiceError.slot_capacity_reached(
             max_limit=MAX_TEAM_SLOTS,
             current_count=current_count,
             team_name=team_name,
+            alias=alias,
         )
 
 
@@ -111,6 +130,9 @@ def ensure_not_last_slot_while_running(
     is_running: bool,
     remaining_slot_count: int,
     target_kind: RotationLastSlotTargetKind,
+    alias: str | None = None,
+    team_name: str | None = None,
+    slot_name: str | None = None,
 ) -> None:
     """Blocks removing the last remaining slot (or last slotted team) while running."""
     # Stopped rotations may freely empty all teams and slots during setup.
@@ -118,8 +140,15 @@ def ensure_not_last_slot_while_running(
         return
     match target_kind:
         case RotationLastSlotTargetKind.TEAM:
-            raise RotationV2ServiceError.last_slotted_team_running()
+            raise RotationV2ServiceError.last_slotted_team_running(
+                alias=alias,
+                team_name=team_name,
+            )
         case RotationLastSlotTargetKind.SLOT:
-            raise RotationV2ServiceError.last_slot_running()
+            raise RotationV2ServiceError.last_slot_running(
+                alias=alias,
+                team_name=team_name,
+                slot_name=slot_name,
+            )
         case _ as unreachable:
             assert_never(unreachable)

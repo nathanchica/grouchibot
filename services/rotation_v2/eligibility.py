@@ -216,7 +216,7 @@ def _has_active_availability_snapshot(
     return any(ov.override_date >= cutoff_date for ov in non_day_off_overrides)
 
 
-async def _load_character_levels_by_user(
+async def load_character_levels_by_user(
     *,
     character_names_by_user: Mapping[int, str],
     log_context: str,
@@ -377,7 +377,7 @@ async def load_member_eligibility(
 
     levels_by_user: dict[int, int] | None = None
     if include_character_levels and first_chars:
-        levels_by_user = await _load_character_levels_by_user(
+        levels_by_user = await load_character_levels_by_user(
             character_names_by_user={uid: char.name for uid, char in first_chars.items()},
             log_context=f"rotation v2 eligibility check in server {server_id}",
         )
@@ -537,7 +537,7 @@ async def load_scheduling_candidates(
             character_names_to_lookup[uid] = result.primary_character_name
 
     # Phase 3: Fetch cached ClassicRank levels only for eligible members with available blocks.
-    levels_by_user = await _load_character_levels_by_user(
+    levels_by_user = await load_character_levels_by_user(
         character_names_by_user=character_names_to_lookup,
         log_context=f"rotation v2 scheduling in server {server_id}",
     )

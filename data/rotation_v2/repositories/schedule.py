@@ -123,7 +123,7 @@ class SqlAlchemyRotationScheduleRepository:
         return unique_rotation_ids[0]
 
     async def get_blocks(self, payload: GetBlocksInput) -> tuple[RotationBlockRecord, ...]:
-        """Loads blocks overlapping `[start_utc, end_utc)` for a rotation with optional slot/user filters."""
+        """Loads blocks overlapping `[start_utc, end_utc)` for a rotation with optional team/slot/user filters."""
         predicates: list[ColumnElement[bool]] = [
             RotationBlock.rotation_id == payload.rotation_id,
             RotationBlock.server_id == payload.server_id,
@@ -134,9 +134,16 @@ class SqlAlchemyRotationScheduleRepository:
             predicates.append(RotationBlock.slot_id == payload.slot_id)
         if payload.user_id is not None:
             predicates.append(RotationBlock.user_id == payload.user_id)
+        statement = select(RotationBlock)
+        if payload.team_id is not None:
+            # Join slots when filtering by team so multi-team schedule views avoid fetching unused teams.
+            statement = statement.join(
+                RotationSlot,
+                (RotationSlot.id == RotationBlock.slot_id) & (RotationSlot.rotation_id == payload.rotation_id),
+            )
+            predicates.append(RotationSlot.team_id == payload.team_id)
         statement = (
-            select(RotationBlock)
-            .where(*predicates)
+            statement.where(*predicates)
             .order_by(RotationBlock.block_start_utc.asc(), RotationBlock.slot_id.asc())
             .execution_options(populate_existing=True)
         )

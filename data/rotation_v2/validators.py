@@ -593,6 +593,7 @@ class GetBlocksInput(DataInputModel):
     server_id: SnowflakeId
     start_utc: Grid30mUtcDatetime
     end_utc: Grid30mUtcDatetime
+    team_id: NormalizedUUID | None = None
     slot_id: NormalizedUUID | None = None
     user_id: SnowflakeId | None = None
 

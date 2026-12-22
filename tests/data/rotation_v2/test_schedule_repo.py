@@ -68,12 +68,16 @@ async def test_schedule_repo_reads_and_snapshot():
             server_id=100,
             start_utc=utc(6, 0),
             end_utc=utc(10, 0),
+            team_id=team_id,
             slot_id=slot_id,
             user_id=20,
         )
     )
     assert len(got) == 1
     assert got[0].block_start_utc == utc(7, 0)
+    gb_sql, _ = compile_pg(session.scalars.await_args.args[0])
+    assert "JOIN rotation_slots" in gb_sql
+    assert "rotation_slots.team_id =" in gb_sql
 
     # Empty range guard returns () without querying; inverted or unaligned ranges are rejected
     session.scalars.reset_mock()
