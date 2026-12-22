@@ -193,11 +193,13 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
     assert forced_utc.target_is_paused is False
     assert forced_utc.owner_state == state
 
-    # Paused active profile short-circuits projection, marks target_is_paused=True, and populates owner_state for self
+    # Paused active profile still projects effective and further special days, marks target_is_paused=True,
+    # and populates owner_state for self.
     get_avail_mock.return_value = UserAvailabilitySnapshot(
         user_id=222,
         updated_at=curr_time,
         weekly_windows=weekly,
+        overrides=(future_ov,),
         is_paused=True,
     )
     proj_spy = MagicMock(wraps=actions.project_effective_display_days)
@@ -205,18 +207,25 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
     paused_view = await actions.load_availability_view(target_user=222, viewer_user=222, curr_time=curr_time)
     assert paused_view.target_has_availability is True
     assert paused_view.target_is_paused is True
-    assert paused_view.effective_days == ()
-    assert paused_view.further_special_days == ()
+    assert len(paused_view.effective_days) == 7
+    assert paused_view.further_special_days == (
+        ProjectedDisplayDay(
+            display_date=date(2026, 12, 18),
+            windows=(ProjectedDisplayWindow(780, 900), ProjectedDisplayWindow(1080, 1380)),
+            is_special=True,
+        ),
+    )
     assert paused_view.owner_state is not None
     assert paused_view.owner_state.is_paused is True
     assert paused_view.owner_state.timezone_info is not None
     assert paused_view.owner_state.timezone_info.iana == "America/Los_Angeles"
-    proj_spy.assert_not_called()
+    proj_spy.assert_called_once()
 
-    # Paused profile for another viewer leaves owner_state as None
+    # Paused profile for another viewer still projects schedule and leaves owner_state as None
     paused_other_view = await actions.load_availability_view(target_user=222, viewer_user=333, curr_time=curr_time)
     assert paused_other_view.is_self is False
     assert paused_other_view.target_is_paused is True
+    assert len(paused_other_view.effective_days) == 7
     assert paused_other_view.owner_state is None
 
     # Paused profile with only expired overrides is treated as not set
@@ -678,6 +687,105 @@ async def test_pause_and_unpause_user_availability_self_admin_and_locks(
         actions.unpause_user_availability(user=222, curr_time=t0, locks=locks),
     )
     assert max_concurrent == 1
+
+
+async def test_pause_and_unpause_verify_target_member_via_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from services import common as services_common
+
+    t0 = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
+    weekly = (WeeklyAvailabilityWindow(day_of_week=0, start_minute=1080, end_minute=1380),)
+    admin_member = _make_guild_member(user_id=999, guild_id=111, is_admin=True)
+    fresh_target = _make_guild_member(user_id=333, guild_id=111)
+    stale_target = _make_guild_member(user_id=333, guild_id=111)
+
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 111
+    guild.fetch_member = AsyncMock(return_value=fresh_target)
+    ctx = GuildContext(guild_id=111, guild=guild, curr_time=t0)
+
+    monkeypatch.setattr(actions, "authorize_server_admin", services_common.authorize_server_admin)
+    monkeypatch.setattr(services_common, "get_server_config", AsyncMock(return_value=ServerConfig(server_id=111)))
+    monkeypatch.setattr(actions, "get_user_settings", AsyncMock(return_value=UserSettings(user_id=333, timezone="UTC")))
+    monkeypatch.setattr(
+        actions,
+        "get_user_availability",
+        AsyncMock(return_value=UserAvailabilitySnapshot(user_id=333, updated_at=t0, weekly_windows=weekly)),
+    )
+    set_paused_mock = AsyncMock(
+        return_value=SetUserAvailabilityPausedResult(
+            availability=UserAvailabilitySnapshot(user_id=333, updated_at=t0, weekly_windows=weekly, is_paused=True),
+            changed=True,
+            has_profile=True,
+        )
+    )
+    monkeypatch.setattr(actions.data_mutations, "set_user_availability_paused", set_paused_mock)
+
+    # REST verification happy path succeeds when fetch_member finds the target in the guild.
+    res = await actions.pause_user_availability(
+        user=stale_target,
+        actor=admin_member,
+        ctx=ctx,
+        verify_target_member=True,
+    )
+    assert res.outcome is AvailabilityPauseOutcome.PAUSED
+    guild.fetch_member.assert_awaited_once_with(333)
+
+    # Member who left or was kicked raises MEMBER_NOT_FOUND before mutating DB.
+    set_paused_mock.reset_mock()
+    guild.fetch_member.side_effect = discord.NotFound(MagicMock(status=404, reason="Not Found"), "Unknown Member")
+    with pytest.raises(AvailabilityError) as left_exc:
+        await actions.unpause_user_availability(
+            user=stale_target,
+            actor=admin_member,
+            ctx=ctx,
+            verify_target_member=True,
+        )
+    assert left_exc.value.code is AvailabilityErrorCode.MEMBER_NOT_FOUND
+    set_paused_mock.assert_not_awaited()
+
+    # Missing guild object fails closed with MEMBER_NOT_FOUND when verify_target_member=True.
+    no_guild_ctx = GuildContext(guild_id=111, guild=None, curr_time=t0)
+    with pytest.raises(AvailabilityError) as no_guild_exc:
+        await actions.pause_user_availability(
+            user=stale_target,
+            actor=admin_member,
+            ctx=no_guild_ctx,
+            verify_target_member=True,
+        )
+    assert no_guild_exc.value.code is AvailabilityErrorCode.MEMBER_NOT_FOUND
+    set_paused_mock.assert_not_awaited()
+
+    # REST-fetched bot account raises BOT_TARGET.
+    bot_target = _make_guild_member(user_id=333, guild_id=111, bot=True)
+    guild.fetch_member.side_effect = None
+    guild.fetch_member.return_value = bot_target
+    with pytest.raises(AvailabilityError) as bot_exc:
+        await actions.pause_user_availability(
+            user=stale_target,
+            actor=admin_member,
+            ctx=ctx,
+            verify_target_member=True,
+        )
+    assert bot_exc.value.code is AvailabilityErrorCode.BOT_TARGET
+    set_paused_mock.assert_not_awaited()
+
+    # Self-toggle skips REST fetch even if verify_target_member=True.
+    guild.fetch_member.reset_mock()
+    monkeypatch.setattr(actions, "get_user_settings", AsyncMock(return_value=UserSettings(user_id=999, timezone="UTC")))
+    monkeypatch.setattr(
+        actions,
+        "get_user_availability",
+        AsyncMock(return_value=UserAvailabilitySnapshot(user_id=999, updated_at=t0, weekly_windows=weekly)),
+    )
+    await actions.pause_user_availability(
+        user=admin_member,
+        actor=admin_member,
+        ctx=ctx,
+        verify_target_member=True,
+    )
+    guild.fetch_member.assert_not_awaited()
 
 
 async def test_availability_mutations_notify_rotation_hooks_only_when_changed(

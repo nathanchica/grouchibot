@@ -336,7 +336,7 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
         bot=bot,
         policy=SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC,
         guild=guild,
-        data={"name": "availability", "type": 1, "options": [{"name": "view", "type": 1, "options": []}]},
+        data={"name": "availability", "type": 1, "options": []},
     )
     with patch("core.command_tree.check_user_restriction", new=AsyncMock(return_value=None)):
         assert await bot.tree.interaction_check(avail_priv_ix) is True
@@ -346,11 +346,7 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
         bot=bot,
         policy=SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC,
         guild=guild,
-        data={
-            "name": "availability",
-            "type": 1,
-            "options": [{"name": "view", "type": 1, "options": [{"name": "public", "type": 5, "value": True}]}],
-        },
+        data={"name": "availability", "type": 1, "options": [{"name": "public", "type": 5, "value": True}]},
     )
     with patch("core.command_tree.check_user_restriction", new=AsyncMock(return_value=None)):
         assert await bot.tree.interaction_check(avail_pub_ix) is True

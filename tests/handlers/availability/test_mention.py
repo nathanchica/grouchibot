@@ -216,8 +216,10 @@ async def test_handle_mention_availability_view_renders_public_utc_card_and_hand
     assert "view" not in empty_kwargs
     assert is_mention_command_succeeded(context=empty_ctx) is True
 
-    # Target with paused availability sends a plain non-pinging paused message without rendering a card.
+    # Target with paused availability still renders a public UTC card with target_is_paused=True.
     paused_ctx = _make_context(actor_id=222)
+    paused_msg = MagicMock(spec=discord.Message)
+    paused_ctx.reply = AsyncMock(return_value=paused_msg)
     paused_view = EffectiveAvailabilityView(
         target_user_id=333,
         is_self=False,
@@ -226,21 +228,29 @@ async def test_handle_mention_availability_view_renders_public_utc_card_and_hand
         updated_at=curr_time,
         display_timezone=get_timezone_info(iana="UTC", curr_time=curr_time),
         viewer_has_timezone=False,
-        effective_days=(),
+        effective_days=(
+            ProjectedDisplayDay(
+                display_date=date(2026, 12, 10),
+                windows=(ProjectedDisplayWindow(start_minute=1080, end_minute=1380),),
+            ),
+        ),
         forced_utc=True,
         target_is_paused=True,
     )
     with (
         patch("handlers.availability.mention.parse_availability_mention_args", new=AsyncMock(return_value=parsed)),
         patch("handlers.availability.mention.load_availability_view", new=AsyncMock(return_value=paused_view)),
-        patch("handlers.availability.mention.get_embed_color") as mock_color,
+        patch("handlers.availability.mention.get_embed_color", new=AsyncMock(return_value=EmbedColor.GOLD.hex_value)),
     ):
         await handle_mention_availability(bot=bot, context=paused_ctx, args=f"view <@{target.id}>")
-    mock_color.assert_not_awaited()
-    paused_args, paused_kwargs = assert_non_pinging_reply(paused_ctx)
-    assert paused_args == ("<@333> has paused their availabilities.",)
-    assert "view" not in paused_kwargs
+    _, paused_kwargs = assert_non_pinging_reply(paused_ctx)
+    paused_card = paused_kwargs["view"]
+    assert isinstance(paused_card, AvailabilityView)
+    assert paused_card.is_ephemeral is False
+    assert paused_card.effective_view.target_is_paused is True
+    assert paused_card.message is paused_msg
     assert is_mention_command_succeeded(context=paused_ctx) is True
+    paused_card.stop()
 
     # Send failure stops the view and marks ERROR.
     send_fail_ctx = _make_context(actor_id=222)
