@@ -289,6 +289,46 @@ async def test_classicrank_data_validators_and_metrics(monkeypatch: pytest.Monke
             curr_time=t0,
         )
 
+    # guild_name trims whitespace, normalizes blanks to None, and enforces max length.
+    from data.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
+    from data.classicrank.validators import ValidatedClassicRankCharacterUpsert
+
+    trimmed_guild = ValidatedClassicRankCharacterUpsert.from_character(
+        item=ClassicRankCharacter(
+            world="windia",
+            name="Asianeu",
+            display_name="Asianeu",
+            level=10,
+            fame=0,
+            guild_name="  Hive  ",
+        )
+    )
+    assert trimmed_guild.guild_name == "Hive"
+
+    blank_guild = ValidatedClassicRankCharacterUpsert.from_character(
+        item=ClassicRankCharacter(
+            world="windia",
+            name="Asianeu",
+            display_name="Asianeu",
+            level=10,
+            fame=0,
+            guild_name="   ",
+        )
+    )
+    assert blank_guild.guild_name is None
+
+    with pytest.raises(ValidationError):
+        ValidatedClassicRankCharacterUpsert.from_character(
+            item=ClassicRankCharacter(
+                world="windia",
+                name="Asianeu",
+                display_name="Asianeu",
+                level=10,
+                fame=0,
+                guild_name="G" * (CLASSICRANK_TEXT_FIELD_MAX_LENGTH + 1),
+            )
+        )
+
 
 async def test_classicrank_batch_read_coalescing_and_concurrent_upsert_wins(monkeypatch: pytest.MonkeyPatch):
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)

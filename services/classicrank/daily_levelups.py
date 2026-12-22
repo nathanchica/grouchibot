@@ -23,6 +23,7 @@ from data.classicrank.validators import (
     normalize_classicrank_character_name_key,
     normalize_classicrank_world,
 )
+from data.common.validators import ensure_utc_datetime
 from data.daily_levelup.constants import DEFAULT_DAILY_LEVELUP_MESSAGE
 from data.daily_levelup.models import ServerDailyLevelupConfig
 from data.user_characters.models import UserCharacter
@@ -62,6 +63,7 @@ from utils.lock import KeyedAsyncLock
 from utils.perms import get_missing_channel_permissions, has_any_role
 from utils.user import ResolvedUserProfile, resolve_member_profile
 from utils.validation import is_plain_date
+from views.classicrank.formatting import format_classicrank_source_footer
 from views.classicrank.levelup_image import (
     DAILY_LEVELUP_EMBED_TITLE,
     DAILY_LEVELUP_PAGE_SIZE,
@@ -262,7 +264,7 @@ async def capture_daily_character_history(
             persisted_count=0,
         )
 
-    # Force a live ClassicRank refresh across 20-character batches; partial outages still return resolved chunks.
+    # Force a live ClassicRank refresh across bounded character batches; partial outages still return resolved chunks.
     try:
         batch_result = await lookup_classicrank_characters(
             names=resolved_names,
@@ -460,6 +462,7 @@ async def compute_guild_daily_levelups(
 
     # Include only characters with a strictly earlier baseline snapshot whose level increased today.
     levelup_rows: list[DailyLevelUpRow] = []
+    oldest_recorded_at: datetime | None = None
     for entry in eligible_characters:
         today_record = resolved_today.get(entry.char_key)
         prior_record = resolved_prior.get(entry.char_key)
@@ -467,6 +470,9 @@ async def compute_guild_daily_levelups(
             continue
         if today_record.level <= prior_record.level:
             continue
+        recorded_at_utc = ensure_utc_datetime(today_record.recorded_at)
+        if oldest_recorded_at is None or recorded_at_utc < oldest_recorded_at:
+            oldest_recorded_at = recorded_at_utc
         levelup_rows.append(
             DailyLevelUpRow(
                 user_id=entry.user_id,
@@ -487,6 +493,7 @@ async def compute_guild_daily_levelups(
         utc_day=ctx.utc_day,
         rows=sorted_rows,
         pages=_paginate_levelup_rows(rows=sorted_rows),
+        source_recorded_at=oldest_recorded_at,
     )
 
 
@@ -504,6 +511,7 @@ def build_daily_levelup_embed(
     image_filename: str,
     page: int = 0,
     total_pages: int = 1,
+    source_recorded_at: datetime | None = None,
 ) -> discord.Embed:
     """Builds the Discord embed for one page of a guild daily level-up announcement."""
     if total_pages < 1:
@@ -511,9 +519,14 @@ def build_daily_levelup_embed(
     if page < 0 or page >= total_pages:
         raise ValueError("page must satisfy 0 <= page < total_pages")
 
+    description = _resolve_daily_levelup_description(message=message)
+    # Embed footers do not render clickable links, so append ClassicRank attribution to description.
+    if source_recorded_at is not None:
+        description = f"{description}\n\n{format_classicrank_source_footer(timestamp=source_recorded_at)}"
+
     embed = discord.Embed(
         title=DAILY_LEVELUP_EMBED_TITLE,
-        description=_resolve_daily_levelup_description(message=message),
+        description=description,
         color=embed_color,
     )
     embed.set_image(url=f"attachment://{image_filename}")
@@ -528,6 +541,7 @@ async def _render_daily_levelup_pages(
     pages: Sequence[Sequence[DailyLevelUpRow]],
     message: str | None,
     embed_color: int,
+    source_recorded_at: datetime | None = None,
 ) -> list[RenderedLevelupPage] | None:
     """Renders PNG attachments and embeds for all announcement pages before sending any message."""
     total_pages = len(pages)
@@ -557,6 +571,7 @@ async def _render_daily_levelup_pages(
             image_filename=filename,
             page=page_index,
             total_pages=total_pages,
+            source_recorded_at=source_recorded_at,
         )
         rendered.append(RenderedLevelupPage(embed=embed, file=image_file))
 
@@ -759,6 +774,7 @@ async def _post_guild_daily_levelups_locked(
         pages=diff.pages,
         message=config.message,
         embed_color=embed_color,
+        source_recorded_at=diff.source_recorded_at,
     )
     if rendered_pages is None:
         return _result(status=DailyLevelupPostStatus.FAILED_RENDER)
@@ -892,6 +908,7 @@ async def build_daily_levelup_preview(
     # Compute today's live diff read-only when allowed roles are configured; fall back to sample rows if empty.
     diff_rows: tuple[DailyLevelUpRow, ...] = ()
     diff_pages: tuple[tuple[DailyLevelUpRow, ...], ...] = ()
+    diff_source_recorded_at: datetime | None = None
     if config is not None and config.allowed_role_ids:
         diff = await compute_guild_daily_levelups(
             guild=guild,
@@ -905,6 +922,7 @@ async def build_daily_levelup_preview(
         )
         diff_rows = diff.rows
         diff_pages = diff.pages
+        diff_source_recorded_at = diff.source_recorded_at
 
     if diff_rows:
         is_sample = False
@@ -921,6 +939,7 @@ async def build_daily_levelup_preview(
         pages=preview_pages,
         message=config.message if config is not None else None,
         embed_color=embed_color,
+        source_recorded_at=None if is_sample else diff_source_recorded_at,
     )
     if rendered_pages is None:
         return None

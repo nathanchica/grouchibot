@@ -814,6 +814,48 @@ def test_shared_user_display_pagination_and_card_helpers() -> None:
             action_rows=(select_row,),
         )
 
+    items_extra_footer = build_paginated_card_items(
+        header_text="## Header",
+        body_text="Body",
+        page=0,
+        total_pages=2,
+        total_count=20,
+        singular="item",
+        plural="items",
+        extra_footer_lines=("   ", "  -# Source: [ClassicRank](https://classicrank.com)  "),
+    )
+    assert len(items_extra_footer) == 4
+    assert items_extra_footer[3].content == (  # type: ignore[attr-defined]
+        "-# Page 1 of 2 • 20 items\n-# Source: [ClassicRank](https://classicrank.com)"
+    )
+
+    items_empty_with_extra_footer = build_paginated_card_items(
+        header_text="## Header",
+        body_text="Empty",
+        page=0,
+        total_pages=1,
+        total_count=0,
+        singular="item",
+        plural="items",
+        show_footer_when_empty=False,
+        extra_footer_lines=("-# Extra line",),
+    )
+    assert len(items_empty_with_extra_footer) == 4
+    assert items_empty_with_extra_footer[3].content == "-# Extra line"  # type: ignore[attr-defined]
+
+    for bad_extra in ("-# single string", b"-# bytes"):
+        with pytest.raises(ValueError, match="extra_footer_lines"):
+            build_paginated_card_items(
+                header_text="## Header",
+                body_text="Body",
+                page=0,
+                total_pages=1,
+                total_count=1,
+                singular="item",
+                plural="items",
+                extra_footer_lines=bad_extra,  # type: ignore[arg-type]
+            )
+
     assert format_select_option_text(text="  Hello\n  World  ", fallback="Default") == "Hello World"
     assert format_select_option_text(text="   \u200b  ", fallback="  Fallback Label  ") == "Fallback Label"
     assert format_select_option_text(text="A" * 120, fallback="Fallback") == ("A" * 99) + "…"

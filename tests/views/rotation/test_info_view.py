@@ -354,6 +354,7 @@ async def test_rotation_info_view_roster_pagination_and_timeout(monkeypatch: pyt
         roster_text = _collect_text(view.container)
         assert "`\u00a01` **Char0** • Hero Lv. 150\n`\u00a0\u00a0` <@200> (Leader)" in roster_text
         assert "Page 1 of 2" in roster_text
+        assert "-# Character info source: [ClassicRank](https://classicrank.com)" in roster_text
 
         # Caller advances to page 1.
         next_inter = _make_interaction(user_id=100)

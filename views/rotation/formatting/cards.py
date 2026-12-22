@@ -458,12 +458,17 @@ def format_rotation_members_roster(
     *,
     page: RotationMembersPage,
     entries: Sequence[RotationRosterMemberEntry],
+    roster_entries: Sequence[CharacterRosterEntry] | None = None,
 ) -> str:
     """Formats the paginated 15-member roster section for `RotationInfoView`'s roster mode."""
-    roster_entries = build_rotation_roster_entries(entries=entries) if page.total_count > 0 and entries else ()
+    resolved_entries = (
+        roster_entries
+        if roster_entries is not None
+        else (build_rotation_roster_entries(entries=entries) if page.total_count > 0 and entries else ())
+    )
     start_index = max(0, page.page) * max(1, page.page_size) + 1
     return format_character_roster_entries(
-        entries=roster_entries,
+        entries=resolved_entries,
         empty_text="*No roster members in this rotation.*",
         heading="### Roster",
         start_index=start_index,

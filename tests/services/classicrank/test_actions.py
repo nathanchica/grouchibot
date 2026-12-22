@@ -1047,3 +1047,103 @@ async def test_clear_caches_prevents_inflight_tasks_from_mutating_negative_persi
     assert e2e_res.character.level == 91
     assert tx_upsert_spy.await_count == 1
     assert peek_cached_classicrank_character(world="windia", normalized_name="l1safe") == (False, None)
+
+
+async def test_lookup_classicrank_characters_paces_multi_chunk_and_handles_ignored_key_auth_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    import logging
+
+    clear_classicrank_caches()
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    sleep_calls: list[float] = []
+
+    async def _fake_sleep(seconds: float) -> None:
+        sleep_calls.append(seconds)
+
+    monkeypatch.setattr(cr_actions.asyncio, "sleep", _fake_sleep)
+    stale_row = _make_record(name="Alpha", level=50, fetched_at=t0 - timedelta(hours=2))
+    monkeypatch.setattr("services.classicrank.actions.get_classicrank_characters", AsyncMock(return_value=[stale_row]))
+    monkeypatch.setattr(
+        "services.classicrank.actions.upsert_classicrank_characters",
+        AsyncMock(
+            side_effect=lambda *, characters, curr_time, source_as_of=None: [
+                _make_record(name=c.name, level=c.level, fetched_at=curr_time) for c in characters
+            ]
+        ),
+    )
+
+    pacing_client = MagicMock(spec=ClassicRankClient)
+    pacing_client.batch_limit = 1
+    pacing_client.batch_chunk_delay_seconds = 1.0
+    pacing_client.fetch_characters = AsyncMock(
+        side_effect=[
+            ClassicRankApiBatch(characters=(_make_dto(name="Alpha", level=51),)),
+            ClassicRankError.auth_failed(status_code=400, reason="read_key_ignored:ignored (revoked):bad_request"),
+        ]
+    )
+
+    with caplog.at_level(logging.ERROR, logger="services.classicrank.actions"):
+        res = await lookup_classicrank_characters(
+            names=["Alpha", "Beta"],
+            force_refresh=True,
+            curr_time=t0,
+            client=pacing_client,
+        )
+    assert sleep_calls == [1.0]
+    assert res.error is not None
+    assert res.error.code is ClassicRankErrorCode.AUTH_FAILED
+    assert [name for name, _ in res.results] == ["Alpha"]
+    alpha_result = res.get(name="Alpha")
+    assert alpha_result is not None and alpha_result.character.level == 51
+    assert res.missing_names == ()
+    assert res.failed_names == ("Beta",)
+    assert len(caplog.records) == 1
+    assert "read_key_ignored" in caplog.records[0].getMessage()
+
+
+async def test_lookup_classicrank_characters_splits_by_max_query_bytes_and_preserves_partial_results(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    clear_classicrank_caches()
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr("services.classicrank.actions.get_classicrank_characters", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        "services.classicrank.actions.upsert_classicrank_characters",
+        AsyncMock(
+            side_effect=lambda *, characters, curr_time, source_as_of=None: [
+                _make_record(name=c.name, level=c.level, fetched_at=curr_time) for c in characters
+            ]
+        ),
+    )
+
+    # "Alice,Bob" percent-encoded is 11 bytes (5 + 3 + 3); max_query_bytes=12 splits before "Cara".
+    byte_capped_client = MagicMock(spec=ClassicRankClient)
+    byte_capped_client.batch_limit = 300
+    byte_capped_client.max_query_bytes = 12
+    byte_capped_client.batch_chunk_delay_seconds = 0.0
+    byte_capped_client.fetch_characters = AsyncMock(
+        side_effect=[
+            ClassicRankApiBatch(
+                characters=(
+                    _make_dto(name="Alice", level=80),
+                    _make_dto(name="Bob", level=81),
+                )
+            ),
+            ClassicRankError.upstream_unavailable(status_code=503, reason="busy"),
+        ]
+    )
+
+    res = await lookup_classicrank_characters(
+        names=["Alice", "Bob", "Cara"],
+        force_refresh=True,
+        curr_time=t0,
+        client=byte_capped_client,
+    )
+    assert byte_capped_client.fetch_characters.await_count == 2
+    assert byte_capped_client.fetch_characters.await_args_list[0].kwargs["names"] == ["Alice", "Bob"]
+    assert byte_capped_client.fetch_characters.await_args_list[1].kwargs["names"] == ["Cara"]
+    assert [name for name, _ in res.results] == ["Alice", "Bob"]
+    assert res.failed_names == ("Cara",)
+    assert res.error is not None and res.error.code is ClassicRankErrorCode.UPSTREAM_UNAVAILABLE

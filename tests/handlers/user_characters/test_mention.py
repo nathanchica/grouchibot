@@ -360,7 +360,9 @@ async def test_handle_mention_characters_add_remove_and_list():
     assert isinstance(sent_embed, discord.Embed)
     assert sent_embed.author.name == "Alice's Characters"
     assert sent_embed.description == (
-        "**1.** [grouchi](https://classicrank.com/user/windia/grouchi) (Bandit Lv. 60)\n**2.** Hero"
+        "**1.** [grouchi](https://classicrank.com/user/windia/grouchi) (Bandit Lv. 60)\n"
+        "**2.** Hero\n\n"
+        "-# Character info source: [ClassicRank](https://classicrank.com)"
     )
 
     # List target member and delivery failure handling

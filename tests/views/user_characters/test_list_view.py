@@ -7,6 +7,7 @@ import pytest
 
 from data.classicrank.types import ClassicRankCharacter
 from data.user_characters.models import UserCharacter
+from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
 from services.classicrank.errors import ClassicRankError
 from services.classicrank.types import ClassicRankLookupResult, ClassicRankLookupSource
 from services.common import BlockedRoleRestriction, TimeoutRestriction
@@ -115,6 +116,7 @@ async def test_build_server_characters_list_view_empty_single_and_paginated() ->
     empty_text = _collect_text(empty_view.container)
     assert SERVER_CHARACTERS_LIST_TITLE in empty_text
     assert SERVER_CHARACTERS_EMPTY_MESSAGE in empty_text
+    assert CLASSICRANK_LIST_SOURCE_FOOTER not in empty_text
     assert "\u2014" not in empty_text
 
     # Page size > 25 is rejected because Discord Select supports at most 25 options.
@@ -230,6 +232,7 @@ async def test_build_server_characters_list_view_empty_single_and_paginated() ->
             "`\u00a0\u00a0` <@200>"
         ) in page0_text
         assert "Page 1 of 2 • 4 characters" in page0_text
+        assert CLASSICRANK_LIST_SOURCE_FOOTER in page0_text
         assert [opt.label for opt in populated_view.character_select.options] == [
             "#1 HeroMain • Hero Lv. 180",
             "#2 BishopMain • Bishop Lv. 150",

@@ -1310,11 +1310,16 @@ def test_orm_model_instantiation_repr_and_properties():
         display_name="Asianeu",
         level=94,
         fame=220,
+        guild_name="Hive",
         fetched_at=curr_time,
         created_at=curr_time,
         updated_at=curr_time,
     )
     assert repr(cr_record) == "<ClassicRankCharacterRecord world='windia', normalized_name='asianeu'>"
+    assert cr_record.to_character().guild_name == "Hive"
+    cloned_cr = cr_record.clone()
+    assert cloned_cr is not cr_record
+    assert cloned_cr.guild_name == "Hive"
 
     counter = UsageDailyCounter(
         day=date(2026, 12, 9),

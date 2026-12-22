@@ -16,7 +16,7 @@ Each Discord user can register and display their game characters using **grouchi
 - **Registration confirmation (`add`):**
   - Rejects immediately if the name is invalid, already registered (by you or another user), or you have already reached the 10-character limit.
   - Otherwise, looks up the character on ClassicRank and displays a confirmation card with caller-only **Confirm** and **Cancel** buttons (60-second timeout):
-    - **Found on ClassicRank:** Shows the character profile card (photo, Job, Level, In-Game Fame, and ClassicRank source footer) with `'Please confirm that this is your character'`.
+    - **Found on ClassicRank:** Shows the character profile card (photo, Job, Level, Guild, In-Game Fame, and ClassicRank source footer) with `'Please confirm that this is your character'`.
     - **Not found / ClassicRank unavailable:** Notes that the character was not found on ClassicRank (it might not have been scanned yet, or may be in a different world since only Windia is currently supported) or could not be fetched right now, and asks if you are sure you typed the name correctly and still want to register it.
   - Clicking **Confirm** disables the buttons and updates the card to `'Character successfully registered'`; clicking **Cancel** disables the buttons and updates the card to `'Character registration cancelled'`.
 - **Ordering & enrichment (`list`):**
@@ -25,7 +25,7 @@ Each Discord user can register and display their game characters using **grouchi
 - **ClassicRank Character Lookup (`view`):**
   - Looks up Windia characters from the [ClassicRank API](https://classicrank.com) and caches snapshots in PostgreSQL/memory for **15 minutes** (with stale cached fallback if the API is temporarily rate-limited or unreachable).
   - Lookup names must be **single-word** (1–25 characters, no spaces or special URL/query characters such as `/`, `\`, `?`, `#`, `,`, `%`).
-  - Displays the character's **photo** as thumbnail, **Job**, **Level**, **In-Game Fame** (labeled to distinguish from grouchibot's server fame system), a clickable **ClassicRank** source link, and the **last-checked UTC datetime** in the card footer.
+  - Displays the character's **photo** as thumbnail, **Job**, **Level**, **Guild** (`N/A` when unavailable), **In-Game Fame** (labeled to distinguish from grouchibot's server fame system), a clickable **ClassicRank** source link, and the **last-checked UTC datetime** in the card footer.
 
 ---
 
@@ -59,7 +59,7 @@ Server admins can add or remove characters on another member's list, for example
 | `/characters remove <character_name> [@user]` | Ephemerally removes one of your registered characters by name (with live autocomplete). `user` is admin only (see [Admin Moderation](#admin-moderation)). |
 | `/characters list [@user]` | Lists all registered characters in this server (paginated, sorted by cached level), or a specific member's characters in insert order when `user` is provided. |
 | `/characters noreg [@role] [public]` | **Admin only.** Lists server members without a registered character (optionally filtered by `role`), paginated 25 per page with non-pinging mentions. Ephemeral by default; set `public: true` to post publicly. |
-| `/characters view <character_name>` | Views a Windia character's photo, job, level, and in-game fame from ClassicRank (with autocomplete from your registered characters, or your typed name when none match). |
+| `/characters view <character_name>` | Views a Windia character's photo, job, level, guild, and in-game fame from ClassicRank (with autocomplete from your registered characters, or your typed name when none match). |
 
 ---
 
@@ -73,6 +73,6 @@ The mention command group supports both `@grouchibot characters` and the short a
 | `@grouchibot characters add <character_name>` | Looks up a character on ClassicRank and prompts you to confirm before registering it to your account. |
 | `@grouchibot characters remove <character_name>` | Removes one of your registered characters by name. |
 | `@grouchibot characters list [@user]` | Lists all registered characters in this server (paginated, sorted by cached level), or a specific member's characters in insert order when `@user` is provided. |
-| `@grouchibot characters view <character_name>` | Views a Windia character's photo, job, level, and in-game fame from ClassicRank. |
+| `@grouchibot characters view <character_name>` | Views a Windia character's photo, job, level, guild, and in-game fame from ClassicRank. |
 | `@grouchibot characters @user add\|remove <character_name>` | **Admin only.** Adds or removes a character on a server member's list (see [Admin Moderation](#admin-moderation)). |
 | `@grouchibot characters help` | Shows the characters command usage embed. |

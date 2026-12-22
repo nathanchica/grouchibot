@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import math
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -28,8 +29,10 @@ from services.classicrank.client import (
     ClassicRankClient,
     get_classicrank_client,
     normalize_classicrank_lookup_name,
+    split_classicrank_batch_chunks,
 )
 from services.classicrank.constants import (
+    CLASSICRANK_BATCH_QUERY_MAX_BYTES,
     CLASSICRANK_DEFAULT_WORLD,
     CLASSICRANK_FREE_BATCH_LIMIT,
     CLASSICRANK_NEGATIVE_CACHE_MAXSIZE,
@@ -107,6 +110,23 @@ def _resolve_batch_chunk_size(*, client: ClassicRankClient) -> int:
     if is_strict_int(raw_limit) and raw_limit > 0:
         return raw_limit
     return CLASSICRANK_FREE_BATCH_LIMIT
+
+
+def _resolve_batch_max_query_bytes(*, client: ClassicRankClient) -> int:
+    raw_limit = getattr(client, "max_query_bytes", None)
+    if is_strict_int(raw_limit) and raw_limit > 0:
+        return raw_limit
+    return CLASSICRANK_BATCH_QUERY_MAX_BYTES
+
+
+def _resolve_batch_chunk_delay_seconds(*, client: ClassicRankClient) -> float:
+    raw_delay = getattr(client, "batch_chunk_delay_seconds", None)
+    if isinstance(raw_delay, bool) or not isinstance(raw_delay, int | float):
+        return 0.0
+    delay = float(raw_delay)
+    if not math.isfinite(delay) or delay <= 0:
+        return 0.0
+    return delay
 
 
 def _should_delete_missing_row(
@@ -568,13 +588,25 @@ async def lookup_classicrank_characters(
     batch_error: ClassicRankError | None = None
     if needs_refresh:
         chunk_size = _resolve_batch_chunk_size(client=active_client)
+        max_query_bytes = _resolve_batch_max_query_bytes(client=active_client)
+        chunk_delay = _resolve_batch_chunk_delay_seconds(client=active_client)
+        # Share the client's chunk splitter so each loop iteration maps 1:1 to a single HTTP request.
+        name_chunks = split_classicrank_batch_chunks(
+            names=[normalized_name for normalized_name, _ in needs_refresh],
+            batch_limit=chunk_size,
+            max_query_bytes=max_query_bytes,
+        )
+        query_by_name = dict(needs_refresh)
+        refresh_chunks = [[(name, query_by_name[name]) for name in chunk_names] for chunk_names in name_chunks]
         queried_ok: list[tuple[str, str]] = []
         failed_refresh: list[tuple[str, str]] = []
         fetched_characters: list[ClassicRankCharacter] = []
         source_as_of: datetime | None = None
 
-        for idx in range(0, len(needs_refresh), chunk_size):
-            chunk = needs_refresh[idx : idx + chunk_size]
+        for chunk_idx, chunk in enumerate(refresh_chunks):
+            # Pace multi-chunk refreshes so consecutive requests stay within read rate limits.
+            if chunk_idx > 0 and chunk_delay > 0:
+                await asyncio.sleep(chunk_delay)
             chunk_names = [normalized_name for normalized_name, _ in chunk]
             try:
                 api_batch = await active_client.fetch_characters(
@@ -587,7 +619,9 @@ async def lookup_classicrank_characters(
                     continue
                 if err.code in _STALE_FALLBACK_ERROR_CODES:
                     batch_error = err
-                    failed_refresh = list(needs_refresh[idx:])
+                    failed_refresh = [
+                        item for remaining_chunk in refresh_chunks[chunk_idx:] for item in remaining_chunk
+                    ]
                     break
                 raise
 

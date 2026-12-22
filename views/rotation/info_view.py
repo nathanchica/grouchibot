@@ -14,6 +14,7 @@ from data.rotation.types import (
     RotationSummary,
     RotationTeamSummary,
 )
+from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
 from services.context import GuildContext
 from services.rotation.errors import RotationError, RotationErrorCode
 from services.rotation.members import (
@@ -48,6 +49,7 @@ from views.common import (
     safe_edit_layout_view,
     sanitize_db_error_message,
 )
+from views.roster import has_character_roster_details
 from views.rotation.formatting.cards import (
     build_rotation_info_sections,
     build_rotation_roster_entries,
@@ -790,15 +792,24 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
             guild=self.guild,
             known_role_id=self._known_role_id,
         )
+        roster_entries = (
+            build_rotation_roster_entries(entries=self.roster_entries)
+            if self.members_page.total_count > 0 and self.roster_entries
+            else ()
+        )
         roster_text = format_rotation_members_roster(
             page=self.members_page,
             entries=self.roster_entries,
+            roster_entries=roster_entries,
         )
         action_rows: list[discord.ui.ActionRow] = []
         if self.roster_character_select.has_options:
             action_rows.append(discord.ui.ActionRow(self.roster_character_select))
         action_rows.append(self._build_active_action_row())
 
+        extra_footer_lines = (
+            (CLASSICRANK_LIST_SOURCE_FOOTER,) if has_character_roster_details(entries=roster_entries) else ()
+        )
         items = build_paginated_card_items(
             header_text=header_text,
             body_text=roster_text,
@@ -809,6 +820,7 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
             plural="members",
             action_rows=action_rows,
             show_footer_when_empty=True,
+            extra_footer_lines=extra_footer_lines,
         )
         self.container = discord.ui.Container(
             *items,

@@ -510,7 +510,9 @@ async def test_handle_slash_characters_list_cases():
     assert embed.color is not None and embed.color.value == EmbedColor.BLURPLE.hex_value
     assert embed.author.name == "Alice's Characters"
     assert embed.description == (
-        "**1.** [grouchi](https://classicrank.com/user/windia/grouchi) (Bandit Lv. 60)\n**2.** Hero"
+        "**1.** [grouchi](https://classicrank.com/user/windia/grouchi) (Bandit Lv. 60)\n"
+        "**2.** Hero\n\n"
+        "-# Character info source: [ClassicRank](https://classicrank.com)"
     )
     assert embed.footer.text == "2/10 characters"
 

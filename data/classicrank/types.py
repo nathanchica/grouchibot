@@ -25,6 +25,7 @@ class ClassicRankCharacter:
     last_checked: datetime | None = None
     level_updated: datetime | None = None
     profile_url: str | None = None
+    guild_name: str | None = None
 
     @property
     def normalized_name(self) -> str:
