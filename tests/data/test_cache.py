@@ -638,3 +638,128 @@ async def test_authoritative_cache_update_if_cached_discards_inflight_load(
     auth_release.set()
     assert (await auth_task).version == 2
     assert cache.peek(1) == (False, None)
+
+
+async def test_authoritative_cache_run_serialized_mutation(
+    scoped_client: list[tuple[bool, int]],
+):
+    cache: AuthoritativeCache[int, _Entry] = AuthoritativeCache(
+        default_factory=lambda _key: _Entry(version=0),
+    )
+    assert await cache.load_all(loader=AsyncMock(return_value={1: _Entry(version=1, items=(1,))})) is True
+
+    # 1. Clean rollback preserves cache and does not call on_ambiguous_error.
+    ambiguous_scopes: list[tuple[bool, int]] = []
+    with pytest.raises(RuntimeError, match="clean rollback"):
+        await cache.run_serialized_mutation(
+            1,
+            runner=AsyncMock(side_effect=RuntimeError("clean rollback")),
+            on_commit=lambda _res, _scope: None,
+            on_ambiguous_error=lambda scope: ambiguous_scopes.append(scope),
+        )
+    assert ambiguous_scopes == []
+    assert cache.peek(1) == (True, _Entry(version=1, items=(1,)))
+
+    # 2. Ambiguous commit and cancellation invalidate only the targeted key and invoke callback.
+    with pytest.raises(ConnectionResetError, match="ack lost"):
+        await cache.run_serialized_mutation(
+            1,
+            runner=AsyncMock(side_effect=mark_commit_ambiguous(ConnectionResetError("ack lost"))),
+            on_commit=lambda _res, _scope: None,
+            on_ambiguous_error=lambda scope: ambiguous_scopes.append(scope),
+        )
+    assert ambiguous_scopes == [(True, 1)]
+    assert cache.peek(1) == (False, None)
+
+    assert cache.set(1, value=_Entry(version=2, items=(2,))) is True
+    with pytest.raises(asyncio.CancelledError):
+        await cache.run_serialized_mutation(
+            1,
+            runner=AsyncMock(side_effect=asyncio.CancelledError()),
+            on_commit=lambda _res, _scope: None,
+            on_ambiguous_error=lambda scope: ambiguous_scopes.append(scope),
+        )
+    assert ambiguous_scopes == [(True, 1), (True, 1)]
+    assert cache.peek(1) == (False, None)
+
+    # 3. Concurrent load_all taints keys mutated by run_serialized_mutation.
+    load_started = asyncio.Event()
+    load_release = asyncio.Event()
+
+    async def _slow_load_all() -> dict[int, _Entry]:
+        load_started.set()
+        await load_release.wait()
+        return {1: _Entry(version=1), 2: _Entry(version=2)}
+
+    load_task = asyncio.create_task(cache.load_all(loader=_slow_load_all))
+    await load_started.wait()
+    await cache.run_serialized_mutation(
+        1,
+        runner=AsyncMock(return_value=_Entry(version=10)),
+        on_commit=lambda res, scope: cache.set(1, value=res, scope=scope),
+    )
+    load_release.set()
+    assert await load_task is True
+    assert cache.peek(1) == (False, None)
+    assert cache.peek(2) == (True, _Entry(version=2))
+
+    # 4. Stale scope guard prevents mutating a newer scope after scope change mid-runner.
+    runner_started = asyncio.Event()
+    runner_release = asyncio.Event()
+
+    async def _slow_runner() -> _Entry:
+        runner_started.set()
+        await runner_release.wait()
+        return _Entry(version=99)
+
+    mut_task = asyncio.create_task(
+        cache.run_serialized_mutation(
+            2,
+            runner=_slow_runner,
+            on_commit=lambda res, scope: cache.set(2, value=res, scope=scope),
+        )
+    )
+    await runner_started.wait()
+    scoped_client[0] = (True, 2)
+    assert await cache.load_all(loader=AsyncMock(return_value={2: _Entry(version=20)})) is True
+    runner_release.set()
+    await mut_task
+    assert cache.peek(2) == (True, _Entry(version=20))
+
+    # 5. Failing on_commit invalidates the key and calls on_ambiguous_error without masking the error.
+    assert cache.set(2, value=_Entry(version=30)) is True
+    on_commit_ambiguous: list[tuple[bool, int]] = []
+
+    def _boom_on_commit(_res: _Entry, _scope: tuple[bool, int]) -> None:
+        raise ValueError("on_commit boom")
+
+    with pytest.raises(ValueError, match="on_commit boom"):
+        await cache.run_serialized_mutation(
+            2,
+            runner=AsyncMock(return_value=_Entry(version=31)),
+            on_commit=_boom_on_commit,
+            on_ambiguous_error=lambda scope: on_commit_ambiguous.append(scope),
+        )
+    assert on_commit_ambiguous == [(True, 2)]
+    assert cache.peek(2) == (False, None)
+
+    # 6. Failing on_ambiguous_error never masks the original DB or on_commit failure.
+    assert cache.set(2, value=_Entry(version=40)) is True
+    with pytest.raises(ConnectionResetError, match="ack lost"):
+        await cache.run_serialized_mutation(
+            2,
+            runner=AsyncMock(side_effect=mark_commit_ambiguous(ConnectionResetError("ack lost"))),
+            on_commit=lambda _res, _scope: None,
+            on_ambiguous_error=lambda _scope: (_ for _ in ()).throw(RuntimeError("callback boom")),
+        )
+    assert cache.peek(2) == (False, None)
+
+    assert cache.set(2, value=_Entry(version=41)) is True
+    with pytest.raises(ValueError, match="on_commit boom"):
+        await cache.run_serialized_mutation(
+            2,
+            runner=AsyncMock(return_value=_Entry(version=42)),
+            on_commit=_boom_on_commit,
+            on_ambiguous_error=lambda _scope: (_ for _ in ()).throw(RuntimeError("callback boom")),
+        )
+    assert cache.peek(2) == (False, None)

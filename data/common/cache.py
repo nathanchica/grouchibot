@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Awaitable, Callable, Hashable, Mapping
 from enum import Enum
 from typing import Final, Literal
@@ -9,6 +10,8 @@ from data.client import ClientCacheScope
 from data.common.errors import is_commit_ambiguous_error
 from data.common.retry import run_transaction
 from utils.lock import KeyedAsyncLock
+
+logger = logging.getLogger("grouchibot.data.cache")
 
 
 class _Missing(Enum):
@@ -348,6 +351,62 @@ class AuthoritativeCache[K: Hashable, V]:
         self._inflight.clear()
         return True
 
+    @staticmethod
+    def _invoke_ambiguous_error_safely(
+        *,
+        on_ambiguous_error: Callable[[ClientCacheScope], object] | None,
+        scope: ClientCacheScope,
+    ) -> None:
+        if on_ambiguous_error is None:
+            return
+        try:
+            on_ambiguous_error(scope)
+        except Exception:
+            # Never mask the original database, cancellation, or on_commit failure.
+            logger.warning("Failed to run cache on_ambiguous_error callback", exc_info=True)
+
+    async def run_serialized_mutation[R](
+        self,
+        key: K,
+        *,
+        runner: Callable[[], Awaitable[R]],
+        on_commit: Callable[[R, ClientCacheScope], object],
+        on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
+    ) -> R:
+        """Serializes an arbitrary transactional runner under `key`'s lock and updates or invalidates cache."""
+        # Lock boundary: serialize all mutations on `key` so write-throughs stay ordered.
+        async with self._locks.acquire(key):
+            scope = client.get_client_cache_scope()
+            self._active_mutations[key] = scope
+            self._record_mutation(key=key, scope=scope)
+            try:
+                try:
+                    result = await runner()
+                except BaseException as err:
+                    # Clean rollbacks leave Postgres unchanged, so keep the cached state intact;
+                    # ambiguous commits and cancellations mark only this key dirty for next-read reload.
+                    if should_invalidate_cache_on_error(exc=err):
+                        self.invalidate(key, scope=scope)
+                        self._invoke_ambiguous_error_safely(
+                            on_ambiguous_error=on_ambiguous_error,
+                            scope=scope,
+                        )
+                    raise
+                try:
+                    on_commit(result, scope)
+                except BaseException:
+                    # The runner has already completed; if on_commit fails, invalidate so stale
+                    # pre-commit cache state cannot survive.
+                    self.invalidate(key, scope=scope)
+                    self._invoke_ambiguous_error_safely(
+                        on_ambiguous_error=on_ambiguous_error,
+                        scope=scope,
+                    )
+                    raise
+                return result
+            finally:
+                self._active_mutations.pop(key, None)
+
     async def run_mutation[R](
         self,
         key: K,
@@ -359,29 +418,16 @@ class AuthoritativeCache[K: Hashable, V]:
         on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
     ) -> R:
         """Serializes a transactional mutation under `key`'s lock and writes through or invalidates safely."""
-        async with self._locks.acquire(key):
-            scope = client.get_client_cache_scope()
-            self._active_mutations[key] = scope
-            self._record_mutation(key=key, scope=scope)
-            try:
-                try:
-                    result = await run_transaction(
-                        operation,
-                        idempotent=idempotent,
-                        operation_name=operation_name,
-                    )
-                except BaseException as err:
-                    # Clean rollbacks leave Postgres unchanged, so keep the cached state intact;
-                    # ambiguous commits and cancellations mark only this key dirty for next-read reload.
-                    if should_invalidate_cache_on_error(exc=err):
-                        self.invalidate(key, scope=scope)
-                        if on_ambiguous_error is not None:
-                            on_ambiguous_error(scope)
-                    raise
-                on_commit(result, scope)
-                return result
-            finally:
-                self._active_mutations.pop(key, None)
+        return await self.run_serialized_mutation(
+            key,
+            runner=lambda: run_transaction(
+                operation,
+                idempotent=idempotent,
+                operation_name=operation_name,
+            ),
+            on_commit=on_commit,
+            on_ambiguous_error=on_ambiguous_error,
+        )
 
     async def run_global_mutation[R](
         self,

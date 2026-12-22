@@ -7,9 +7,10 @@ domain policies, capacity limits, and post-commit effects live in `services/rota
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from types import TracebackType
-from typing import Protocol, Self
+from typing import Literal, Protocol, Self
 from uuid import UUID
 
+from data.client import ClientCacheScope
 from data.rotation_v2.constants import RotationPlaytimeEndReason, RotationStatus
 from data.rotation_v2.types import (
     CachedRotationChannelBinding,
@@ -451,14 +452,34 @@ class RotationUnitOfWork(Protocol):
     def wakes(self) -> RotationSchedulerWakeRepository: ...
 
 
+type ChannelBindingsLoader = Callable[[], Awaitable[tuple[CachedRotationChannelBinding, ...]]]
+type RotationUnitOfWorkFactory = Callable[[], RotationUnitOfWork]
+
+
 class RotationChannelCacheProtocol(Protocol):
     """In-memory cache interface strictly for DB-backed channel-to-rotation bindings."""
 
-    def lookup_binding(self, *, server_id: int, channel_id: int) -> tuple[bool, CachedRotationChannelBinding | None]:
+    def is_loaded(self) -> bool: ...
+
+    def lookup_binding(
+        self,
+        *,
+        server_id: int,
+        channel_id: int,
+    ) -> tuple[Literal[True], CachedRotationChannelBinding | None] | tuple[Literal[False], None]:
         """Returns `(True, binding_or_none)` when cached, or `(False, None)` on miss."""
         ...
 
-    def put_binding(self, binding: CachedRotationChannelBinding) -> bool:
+    def peek_binding(self, *, server_id: int, channel_id: int) -> CachedRotationChannelBinding | None: ...
+
+    def peek_server_bindings(self, *, server_id: int) -> dict[int, CachedRotationChannelBinding] | None: ...
+
+    def put_binding(
+        self,
+        binding: CachedRotationChannelBinding,
+        *,
+        scope: ClientCacheScope | None = None,
+    ) -> bool:
         """Updates an already-cached clean server map with `binding` (no-op on uncached/dirty servers).
 
         Evicts any prior channel entry for the same `rotation_id` on channel moves.
@@ -470,6 +491,7 @@ class RotationChannelCacheProtocol(Protocol):
         *,
         server_id: int,
         bindings: tuple[CachedRotationChannelBinding, ...],
+        scope: ClientCacheScope | None = None,
     ) -> bool:
         """Replaces the authoritative binding map for `server_id` (passing `()` negatively caches an empty server)."""
         ...
@@ -480,6 +502,7 @@ class RotationChannelCacheProtocol(Protocol):
         server_id: int,
         rotation_id: UUID,
         status: RotationStatus,
+        scope: ClientCacheScope | None = None,
     ) -> bool:
         """Updates status when `server_id` is clean/cached; invalidates the server map if `rotation_id` is missing."""
         ...
@@ -490,20 +513,34 @@ class RotationChannelCacheProtocol(Protocol):
         server_id: int,
         rotation_id: UUID | None = None,
         channel_id: int | None = None,
+        scope: ClientCacheScope | None = None,
     ) -> bool:
         """Removes matching bindings from an already-cached clean server map (no-op on uncached/dirty servers).
+
+        When both `rotation_id` and `channel_id` are supplied and either disagrees with the cached
+        mapping (channel bound to another rotation, or rotation mapped under another channel),
+        invalidates the server map instead of partially mutating it.
 
         Implementations must raise `ValueError` when both `rotation_id` and `channel_id` are `None`.
         """
         ...
 
-    def invalidate_server(self, *, server_id: int) -> bool: ...
+    def invalidate_server(
+        self,
+        *,
+        server_id: int,
+        scope: ClientCacheScope | None = None,
+    ) -> bool: ...
+
+    def clear(self, *, scope: ClientCacheScope | None = None) -> bool: ...
+
+    async def load_all(self, *, loader: ChannelBindingsLoader | None = None) -> int: ...
 
     async def get_or_load_server_bindings(
         self,
         *,
         server_id: int,
-        loader: Callable[[], Awaitable[tuple[CachedRotationChannelBinding, ...]]],
+        loader: ChannelBindingsLoader | None = None,
     ) -> dict[int, CachedRotationChannelBinding]:
         """Returns `{channel_id: binding}` for `server_id`, invoking `loader` only on cache miss."""
         ...
@@ -513,7 +550,26 @@ class RotationChannelCacheProtocol(Protocol):
         *,
         server_id: int,
         channel_id: int,
-        loader: Callable[[], Awaitable[tuple[CachedRotationChannelBinding, ...]]],
+        loader: ChannelBindingsLoader | None = None,
     ) -> CachedRotationChannelBinding | None:
         """Returns the cached binding for `(server_id, channel_id)`, loading the server map on miss."""
+        ...
+
+    async def run_mutation[R](
+        self,
+        *,
+        server_id: int,
+        operation: Callable[[RotationUnitOfWork], Awaitable[R]],
+        on_commit: Callable[[R, ClientCacheScope], object],
+        idempotent: bool = False,
+        operation_name: str | None = None,
+        on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
+        uow_factory: RotationUnitOfWorkFactory | None = None,
+    ) -> R:
+        """Serializes a `server_id` UoW mutation under the server lock and applies or invalidates on exit.
+
+        `on_commit` runs only when the returning attempt committed; an uncommitted return after an
+        earlier committed or ambiguous retry attempt invalidates the server cache and invokes
+        `on_ambiguous_error`.
+        """
         ...
