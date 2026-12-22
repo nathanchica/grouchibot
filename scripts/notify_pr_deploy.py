@@ -186,7 +186,7 @@ def build_deploy_comment_body(
         lines.append(migration_line)
 
     sync_mode = ctx.sync_commands.strip().lower()
-    if sync_mode in {"guild", "global"}:
+    if sync_mode == "global":
         lines.append(f"- **Slash Commands:** Synced (`{sync_mode}`)")
 
     if ctx.run_id:

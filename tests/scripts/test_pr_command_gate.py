@@ -4,6 +4,8 @@ from typing import Any
 import pytest
 
 from scripts.pr_command_gate import (
+    CI_STATUS_CONTEXT,
+    CommitStatusSnapshot,
     GitHubApiError,
     GitHubContext,
     add_comment_reaction,
@@ -12,11 +14,14 @@ from scripts.pr_command_gate import (
     build_tests_notification_body,
     check_collaborator_permission,
     evaluate_gate,
+    fetch_commit_status,
+    fetch_workflow_run_status,
     main,
     notify_deploy_failure,
     notify_docs_result,
     notify_tests_result,
     parse_pr_command,
+    set_commit_status,
 )
 
 
@@ -86,15 +91,16 @@ def _extract_job_permissions(workflow_path: Path) -> dict[str, dict[str, str]]:
     [
         ("!deploy", "valid", "none"),
         ("  !DEPLOY  ", "valid", "none"),
-        ("!deploy none", "valid", "none"),
-        ("!deploy guild", "valid", "guild"),
-        ("!deploy GLOBAL", "valid", "global"),
-        ("!deploy --sync guild", "valid", "guild"),
-        ("!deploy --sync global", "valid", "global"),
-        ("!deploy --sync none", "valid", "none"),
+        ("!deploy --sync", "valid", "global"),
+        ("  !DEPLOY --SYNC  ", "valid", "global"),
+        ("!deploy none", "invalid_args", "none"),
+        ("!deploy guild", "invalid_args", "none"),
+        ("!deploy global", "invalid_args", "none"),
+        ("!deploy --sync global", "invalid_args", "none"),
+        ("!deploy --sync guild", "invalid_args", "none"),
+        ("!deploy --sync none", "invalid_args", "none"),
         ("!deploy extra", "invalid_args", "none"),
         ("!deploy --sync invalid", "invalid_args", "none"),
-        ("!deploy --sync", "invalid_args", "none"),
         ("!deploying soon", "ignore", "none"),
         ("!deploy\nsecond line", "ignore", "none"),
         ("please !deploy", "ignore", "none"),
@@ -332,10 +338,11 @@ def test_evaluate_gate_accepts_merged_pr_and_writes_github_output(tmp_path: Path
     monkeypatch.setenv("GITHUB_TOKEN", "ghs_test_token")
     monkeypatch.setenv("PR_NUMBER", "77")
     monkeypatch.setenv("COMMENT_ID", "555")
-    monkeypatch.setenv("COMMENT_BODY", "!deploy guild")
+    monkeypatch.setenv("COMMENT_BODY", "!deploy --sync")
     monkeypatch.setenv("COMMENT_AUTHOR", "owner")
     monkeypatch.setenv("COMMENT_AUTHOR_TYPE", "User")
 
+    head_sha = "1111222233334444555566667777888899990000"
     calls: list[tuple[str, str, dict[str, Any] | None]] = []
 
     def fake_request(*, url: str, token: str, method: str = "GET", payload: dict[str, Any] | None = None) -> Any:
@@ -343,7 +350,14 @@ def test_evaluate_gate_accepts_merged_pr_and_writes_github_output(tmp_path: Path
         if "/permission" in url:
             return {"permission": "admin"}
         if "/pulls/77" in url:
-            return {"merged": True, "merged_at": "2026-12-18T00:00:00Z", "base": {"ref": "main"}}
+            return {
+                "merged": True,
+                "merged_at": "2026-12-18T00:00:00Z",
+                "base": {"ref": "main"},
+                "head": {"sha": head_sha},
+            }
+        if f"/commits/{head_sha}/status" in url:
+            return {"statuses": [{"context": CI_STATUS_CONTEXT, "state": "success"}]}
         return {"id": 1}
 
     monkeypatch.setattr("scripts.pr_command_gate.github_api_json", fake_request)
@@ -357,11 +371,170 @@ def test_evaluate_gate_accepts_merged_pr_and_writes_github_output(tmp_path: Path
     outputs = dict(line.split("=", 1) for line in output_file.read_text(encoding="utf-8").splitlines() if "=" in line)
     assert outputs == {
         "should_run": "true",
-        "sync_commands": "guild",
+        "sync_commands": "global",
         "pr_number": "77",
         "target_ref": "",
         "target_sha": "",
     }
+
+
+@pytest.mark.parametrize(
+    ("statuses_payload", "expected_snippet", "expected_extra"),
+    [
+        ([], "was not found", "workflow_dispatch"),
+        (
+            [{"context": "other/check", "state": "success"}],
+            "was not found",
+            "workflow_dispatch",
+        ),
+        (
+            [
+                {
+                    "context": CI_STATUS_CONTEXT,
+                    "state": "pending",
+                    "target_url": "https://github.com/nathanchica/grouchibot/actions/runs/500",
+                }
+            ],
+            "is still `pending`",
+            "workflow_dispatch",
+        ),
+        (
+            [
+                {
+                    "context": CI_STATUS_CONTEXT,
+                    "state": "failure",
+                    "target_url": "https://github.com/nathanchica/grouchibot/actions/runs/501",
+                }
+            ],
+            "is `failure`",
+            "workflow_dispatch",
+        ),
+        (
+            [
+                {
+                    "context": CI_STATUS_CONTEXT,
+                    "state": "error",
+                    "target_url": "https://github.com/nathanchica/grouchibot/actions/runs/502",
+                }
+            ],
+            "is `error`",
+            "workflow_dispatch",
+        ),
+        (
+            [
+                {
+                    "context": CI_STATUS_CONTEXT,
+                    "state": "",
+                }
+            ],
+            "is `unknown`",
+            "workflow_dispatch",
+        ),
+    ],
+)
+def test_evaluate_gate_deploy_rejects_missing_or_non_passing_ci_status(
+    statuses_payload: list[dict[str, Any]],
+    expected_snippet: str,
+    expected_extra: str,
+):
+    ctx = _sample_ctx()
+    head_sha = "abcdef0123456789abcdef0123456789abcdef01"
+    calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def fake_request(*, url: str, token: str, method: str = "GET", payload: dict[str, Any] | None = None) -> Any:
+        calls.append((method, url, payload))
+        if "/permission" in url:
+            return {"permission": "admin"}
+        if "/pulls/77" in url:
+            return {
+                "merged": True,
+                "merged_at": "2026-12-18T00:00:00Z",
+                "base": {"ref": "main"},
+                "head": {"sha": head_sha},
+            }
+        if f"/commits/{head_sha}/status" in url:
+            return {"statuses": statuses_payload}
+        return {"id": 1}
+
+    result = evaluate_gate(
+        ctx=ctx,
+        expected_command="deploy",
+        comment_body="!deploy",
+        comment_id=556,
+        comment_author="owner",
+        comment_author_type="User",
+        pr_number=77,
+        request_fn=fake_request,
+    )
+    assert result.should_run is False
+    assert result.reason == "ci_not_passed"
+    assert calls[-2] == (
+        "POST",
+        "https://api.github.com/repos/nathanchica/grouchibot/issues/comments/556/reactions",
+        {"content": "confused"},
+    )
+    assert calls[-1][2] is not None
+    body = calls[-1][2]["body"]
+    assert "### Cannot run `!deploy` yet" in body
+    assert expected_snippet in body
+    assert expected_extra in body
+    assert "—" not in body
+    if statuses_payload and statuses_payload[0].get("target_url"):
+        assert statuses_payload[0]["target_url"] in body
+
+
+def test_evaluate_gate_deploy_rejects_invalid_head_sha():
+    ctx = _sample_ctx()
+
+    def fake_request(*, url: str, token: str, method: str = "GET", payload: dict[str, Any] | None = None) -> Any:
+        if "/permission" in url:
+            return {"permission": "admin"}
+        if "/pulls/77" in url:
+            return {
+                "merged": True,
+                "merged_at": "2026-12-18T00:00:00Z",
+                "base": {"ref": "main"},
+                "head": {"sha": "bad-sha"},
+            }
+        return {"id": 1}
+
+    with pytest.raises(GitHubApiError, match="missing valid head commit SHA"):
+        evaluate_gate(
+            ctx=ctx,
+            expected_command="deploy",
+            comment_body="!deploy",
+            comment_id=557,
+            comment_author="owner",
+            comment_author_type="User",
+            pr_number=77,
+            request_fn=fake_request,
+        )
+
+
+def test_evaluate_gate_publish_docs_skips_ci_status_check():
+    ctx = _sample_ctx()
+    calls: list[tuple[str, str]] = []
+
+    def fake_request(*, url: str, token: str, method: str = "GET", payload: dict[str, Any] | None = None) -> Any:
+        calls.append((method, url))
+        if "/permission" in url:
+            return {"permission": "admin"}
+        if "/pulls/77" in url:
+            return {"merged": True, "merged_at": "2026-12-18T00:00:00Z", "base": {"ref": "main"}}
+        return {"id": 1}
+
+    result = evaluate_gate(
+        ctx=ctx,
+        expected_command="publish-docs",
+        comment_body="!publish-docs",
+        comment_id=558,
+        comment_author="owner",
+        comment_author_type="User",
+        pr_number=77,
+        request_fn=fake_request,
+    )
+    assert result.should_run is True
+    assert all("/status" not in url for _, url in calls)
 
 
 def test_add_comment_reaction_failure_is_best_effort(capsys: pytest.CaptureFixture[str]):
@@ -516,6 +689,9 @@ def test_evaluate_gate_run_tests_rejects_closed_and_merged_pr(
     )
     assert calls[3][2] is not None
     assert expected_snippet in calls[3][2]["body"]
+    if pr_payload["merged"]:
+        assert "ci/run-tests" in calls[3][2]["body"]
+        assert "manually from GitHub Actions" in calls[3][2]["body"]
     assert "—" not in calls[3][2]["body"]
 
 
@@ -551,6 +727,8 @@ def test_evaluate_gate_run_tests_accepts_open_pr_and_writes_github_output(
     monkeypatch.setenv("GITHUB_OUTPUT", str(output_file))
     monkeypatch.setenv("GITHUB_REPOSITORY", "nathanchica/grouchibot")
     monkeypatch.setenv("GITHUB_TOKEN", "ghs_test_token")
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    monkeypatch.setenv("GITHUB_RUN_ID", "987654321")
     monkeypatch.setenv("PR_NUMBER", "88")
     monkeypatch.setenv("COMMENT_ID", "666")
     monkeypatch.setenv("COMMENT_BODY", "!run-tests")
@@ -572,11 +750,23 @@ def test_evaluate_gate_run_tests_accepts_open_pr_and_writes_github_output(
                 "base": {"ref": "feature-base"},
                 "head": {"sha": head_sha_upper},
             }
+        if f"/commits/{head_sha_upper.lower()}/status" in url:
+            return {"statuses": []}
         return {"id": 1}
 
     monkeypatch.setattr("scripts.pr_command_gate.github_api_json", fake_request)
     assert main(["gate", "--command", "run-tests"]) == 0
 
+    assert calls[-2] == (
+        "POST",
+        f"https://api.github.com/repos/nathanchica/grouchibot/statuses/{head_sha_upper.lower()}",
+        {
+            "state": "pending",
+            "context": CI_STATUS_CONTEXT,
+            "description": "Running Ruff, Pyright, and pytest.",
+            "target_url": "https://github.com/nathanchica/grouchibot/actions/runs/987654321",
+        },
+    )
     assert calls[-1] == (
         "POST",
         "https://api.github.com/repos/nathanchica/grouchibot/issues/comments/666/reactions",
@@ -590,6 +780,37 @@ def test_evaluate_gate_run_tests_accepts_open_pr_and_writes_github_output(
         "target_ref": "refs/pull/88/head",
         "target_sha": head_sha_upper.lower(),
     }
+
+
+def test_evaluate_gate_run_tests_no_reaction_if_status_update_fails():
+    ctx = _sample_ctx()
+    head_sha = "abcdef0123456789abcdef0123456789abcdef01"
+    calls: list[tuple[str, str]] = []
+
+    def fake_request(*, url: str, token: str, method: str = "GET", payload: dict[str, Any] | None = None) -> Any:
+        calls.append((method, url))
+        if "/permission" in url:
+            return {"permission": "admin"}
+        if "/pulls/88" in url:
+            return {"state": "open", "merged": False, "merged_at": None, "head": {"sha": head_sha}}
+        if f"/commits/{head_sha}/status" in url:
+            return {"statuses": []}
+        if "/statuses/" in url:
+            raise GitHubApiError(message="forbidden", status_code=403)
+        raise AssertionError(f"Unexpected call after status failure: {method} {url}")
+
+    with pytest.raises(GitHubApiError, match="forbidden"):
+        evaluate_gate(
+            ctx=ctx,
+            expected_command="run-tests",
+            comment_body="!run-tests",
+            comment_id=667,
+            comment_author="owner",
+            comment_author_type="User",
+            pr_number=88,
+            request_fn=fake_request,
+        )
+    assert all("/reactions" not in url for _, url in calls)
 
 
 def test_notify_tests_result_variants(monkeypatch: pytest.MonkeyPatch):
@@ -616,13 +837,95 @@ def test_notify_tests_result_variants(monkeypatch: pytest.MonkeyPatch):
     assert "- **CI Job:** `failure`" in failure_body
     assert "—" not in failure_body
 
+    cancelled_body = build_tests_notification_body(
+        ctx=ctx,
+        ci_result="cancelled",
+        target_sha=target_sha,
+    )
+    assert "### ⚠️ CI Checks Cancelled" in cancelled_body
+    assert "was cancelled. Re-run" in cancelled_body
+    assert f"[`1234567`](https://github.com/nathanchica/grouchibot/commit/{target_sha})" in cancelled_body
+    assert "—" not in cancelled_body
+
+    skipped_body = build_tests_notification_body(
+        ctx=ctx,
+        ci_result="skipped",
+        target_sha=target_sha,
+    )
+    assert "### ⚠️ CI Checks Cancelled" in skipped_body
+    assert "before it started" in skipped_body
+    assert f"[`1234567`](https://github.com/nathanchica/grouchibot/commit/{target_sha})" in skipped_body
+    assert "—" not in skipped_body
+
     fallback_body = build_tests_notification_body(ctx=ctx, ci_result="success", target_sha="")
     assert f"[`92afe8a`](https://github.com/nathanchica/grouchibot/commit/{ctx.sha})" in fallback_body
 
-    calls: list[tuple[str, str, dict[str, Any] | None]] = []
+    for ci_result, expected_state in (
+        ("success", "success"),
+        ("failure", "failure"),
+        ("cancelled", "error"),
+        ("skipped", "error"),
+    ):
+        calls: list[tuple[str, str, dict[str, Any] | None]] = []
 
-    def fake_request(*, url: str, token: str, method: str = "GET", payload: dict[str, Any] | None = None) -> Any:
-        calls.append((method, url, payload))
+        def fake_request(
+            *,
+            url: str,
+            token: str,
+            method: str = "GET",
+            payload: dict[str, Any] | None = None,
+            _calls: list[tuple[str, str, dict[str, Any] | None]] = calls,
+        ) -> Any:
+            _calls.append((method, url, payload))
+            if method == "GET" and f"/commits/{target_sha}/status" in url:
+                return {
+                    "statuses": [
+                        {
+                            "context": CI_STATUS_CONTEXT,
+                            "state": "pending",
+                            "target_url": f"{ctx.server_url}/{ctx.repo}/actions/runs/{ctx.run_id}",
+                        }
+                    ]
+                }
+            return {"id": 1}
+
+        notify_tests_result(
+            ctx=ctx,
+            pr_number=88,
+            ci_result=ci_result,
+            target_sha=target_sha,
+            request_fn=fake_request,
+        )
+        assert len(calls) == 3
+        assert calls[0][0] == "GET"
+        assert f"/commits/{target_sha}/status" in calls[0][1]
+        assert calls[1][1].endswith(f"/statuses/{target_sha}")
+        assert calls[1][2] is not None
+        assert calls[1][2]["state"] == expected_state
+        assert calls[1][2]["context"] == CI_STATUS_CONTEXT
+        assert calls[2][1].endswith("/issues/88/comments")
+
+    # Superseded run must NOT overwrite ci/run-tests owned by a different workflow run.
+    superseded_calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def fake_superseded_request(
+        *,
+        url: str,
+        token: str,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+    ) -> Any:
+        superseded_calls.append((method, url, payload))
+        if method == "GET" and f"/commits/{target_sha}/status" in url:
+            return {
+                "statuses": [
+                    {
+                        "context": CI_STATUS_CONTEXT,
+                        "state": "pending",
+                        "target_url": f"{ctx.server_url}/{ctx.repo}/actions/runs/999999999",
+                    }
+                ]
+            }
         return {"id": 1}
 
     notify_tests_result(
@@ -630,55 +933,539 @@ def test_notify_tests_result_variants(monkeypatch: pytest.MonkeyPatch):
         pr_number=88,
         ci_result="success",
         target_sha=target_sha,
-        request_fn=fake_request,
+        request_fn=fake_superseded_request,
     )
-    assert len(calls) == 1
-    assert calls[0][1].endswith("/issues/88/comments")
+    assert len(superseded_calls) == 2
+    assert superseded_calls[0][0] == "GET"
+    assert f"/commits/{target_sha}/status" in superseded_calls[0][1]
+    assert superseded_calls[1][1].endswith("/issues/88/comments")
+    assert superseded_calls[1][2] is not None
+    assert "left unchanged" in superseded_calls[1][2]["body"]
 
-    calls.clear()
+    # When ctx.run_id is empty, skip ownership check and update commit status directly.
+    ctx_no_run = GitHubContext(
+        repo=ctx.repo,
+        token=ctx.token,
+        api_url=ctx.api_url,
+        server_url=ctx.server_url,
+        sha=ctx.sha,
+    )
+    no_run_calls: list[tuple[str, str, dict[str, Any] | None]] = []
+    notify_tests_result(
+        ctx=ctx_no_run,
+        pr_number=88,
+        ci_result="success",
+        target_sha=target_sha,
+        request_fn=lambda *, url, token, method="GET", payload=None: no_run_calls.append((method, url, payload)),
+    )
+    assert len(no_run_calls) == 2
+    assert no_run_calls[0][1].endswith(f"/statuses/{target_sha}")
+    assert no_run_calls[1][1].endswith("/issues/88/comments")
+
+    # When target_sha is empty, never post a commit status onto ctx.sha (main).
+    no_sha_calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def fake_no_sha_request(
+        *,
+        url: str,
+        token: str,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+    ) -> Any:
+        no_sha_calls.append((method, url, payload))
+        return {"id": 1}
+
+    notify_tests_result(
+        ctx=ctx,
+        pr_number=88,
+        ci_result="success",
+        target_sha="",
+        request_fn=fake_no_sha_request,
+    )
+    assert len(no_sha_calls) == 1
+    assert no_sha_calls[0][1].endswith("/issues/88/comments")
+
+    cli_calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def fake_cli_request(
+        *,
+        url: str,
+        token: str,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+    ) -> Any:
+        cli_calls.append((method, url, payload))
+        if method == "GET" and f"/commits/{target_sha}/status" in url:
+            return {"statuses": []}
+        return {"id": 1}
+
     monkeypatch.setenv("GITHUB_REPOSITORY", ctx.repo)
     monkeypatch.setenv("GITHUB_TOKEN", ctx.token)
     monkeypatch.setenv("GITHUB_SHA", ctx.sha)
+    monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
     monkeypatch.setenv("PR_NUMBER", "88")
     monkeypatch.setenv("CI_RESULT", "failure")
     monkeypatch.setenv("TARGET_SHA", target_sha)
-    monkeypatch.setattr("scripts.pr_command_gate.github_api_json", fake_request)
+    monkeypatch.setattr("scripts.pr_command_gate.github_api_json", fake_cli_request)
     assert main(["notify-tests"]) == 0
-    assert len(calls) == 1
-    assert calls[0][2] is not None
-    assert "### ❌ CI Checks Failed" in calls[0][2]["body"]
-    assert target_sha in calls[0][2]["body"]
+    assert len(cli_calls) == 2
+    assert cli_calls[0][1].endswith(f"/statuses/{target_sha}")
+    assert cli_calls[1][2] is not None
+    assert "### ❌ CI Checks Failed" in cli_calls[1][2]["body"]
+    assert target_sha in cli_calls[1][2]["body"]
+
+    # Invalid target_sha fails before making any API requests.
+    invalid_calls: list[str] = []
+    with pytest.raises(ValueError, match="Invalid commit SHA"):
+        notify_tests_result(
+            ctx=ctx,
+            pr_number=88,
+            ci_result="success",
+            target_sha="not-a-sha",
+            request_fn=lambda *, url, **_: invalid_calls.append(url),
+        )
+    assert invalid_calls == []
+
+    # Failure to publish commit status aborts before posting a comment.
+    status_fail_calls: list[tuple[str, str]] = []
+
+    def fake_status_failure(*, url: str, method: str = "GET", **_: Any) -> Any:
+        status_fail_calls.append((method, url))
+        if method == "GET":
+            return {"statuses": []}
+        raise GitHubApiError(message="status error", status_code=422)
+
+    with pytest.raises(GitHubApiError, match="status error"):
+        notify_tests_result(
+            ctx=ctx,
+            pr_number=88,
+            ci_result="success",
+            target_sha=target_sha,
+            request_fn=fake_status_failure,
+        )
+    assert len(status_fail_calls) == 2
+    assert status_fail_calls[0][0] == "GET"
+    assert status_fail_calls[1] == (
+        "POST",
+        f"https://api.github.com/repos/nathanchica/grouchibot/statuses/{target_sha}",
+    )
+
+
+def test_set_and_fetch_commit_status_validation_and_retry():
+    ctx = _sample_ctx()
+    valid_sha = "a" * 40
+
+    with pytest.raises(ValueError, match="Invalid commit status state"):
+        set_commit_status(ctx=ctx, sha=valid_sha, state="bogus", description="x")  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="Invalid commit SHA"):
+        set_commit_status(ctx=ctx, sha="short", state="success", description="x")
+
+    with pytest.raises(ValueError, match="context must be non-empty"):
+        set_commit_status(ctx=ctx, sha=valid_sha, state="success", description="x", context="   ")
+
+    attempts: list[dict[str, Any] | None] = []
+
+    def fake_retry_request(
+        *,
+        url: str,
+        token: str,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+    ) -> Any:
+        attempts.append(payload)
+        if len(attempts) == 1:
+            raise GitHubApiError(message="temporary", status_code=503)
+        return {"id": 1}
+
+    set_commit_status(
+        ctx=ctx,
+        sha=valid_sha.upper(),
+        state="success",
+        description="x" * 200,
+        request_fn=fake_retry_request,
+        sleep_fn=lambda _: None,
+    )
+    assert len(attempts) == 2
+    assert attempts[1] is not None
+    assert len(attempts[1]["description"]) == 140
+    assert attempts[1]["description"].endswith("...")
+
+    # Non-transient HTTP errors must fail immediately without retrying.
+    for status_code in (403, 422):
+        non_transient_attempts = 0
+
+        def fake_non_transient(
+            *,
+            url: str,
+            token: str,
+            method: str = "GET",
+            payload: dict[str, Any] | None = None,
+            _code: int = status_code,
+        ) -> Any:
+            nonlocal non_transient_attempts
+            non_transient_attempts += 1
+            raise GitHubApiError(message="client error", status_code=_code)
+
+        with pytest.raises(GitHubApiError) as exc_info:
+            set_commit_status(
+                ctx=ctx,
+                sha=valid_sha,
+                state="success",
+                description="ok",
+                request_fn=fake_non_transient,
+                sleep_fn=lambda _: None,
+            )
+        assert exc_info.value.status_code == status_code
+        assert non_transient_attempts == 1
+
+    # Transient errors stop after MAX_ATTEMPTS (3) and raise GitHubApiError.
+    exhausted_attempts = 0
+
+    def fake_always_503(*, url: str, token: str, method: str = "GET", payload: dict[str, Any] | None = None) -> Any:
+        nonlocal exhausted_attempts
+        exhausted_attempts += 1
+        raise GitHubApiError(message="still down", status_code=503)
+
+    with pytest.raises(GitHubApiError, match="still down"):
+        set_commit_status(
+            ctx=ctx,
+            sha=valid_sha,
+            state="success",
+            description="ok",
+            request_fn=fake_always_503,
+            sleep_fn=lambda _: None,
+        )
+    assert exhausted_attempts == 3
+
+    # target_url is omitted when run_id is empty and no override is provided.
+    ctx_no_run = GitHubContext(repo=ctx.repo, token=ctx.token, api_url=ctx.api_url, server_url=ctx.server_url)
+    captured_payloads: list[dict[str, Any] | None] = []
+    set_commit_status(
+        ctx=ctx_no_run,
+        sha=valid_sha,
+        state="pending",
+        description="Running",
+        request_fn=lambda *, payload=None, **_: captured_payloads.append(payload),
+    )
+    assert captured_payloads == [
+        {"state": "pending", "context": CI_STATUS_CONTEXT, "description": "Running"},
+    ]
+
+    with pytest.raises(ValueError, match="Invalid commit SHA"):
+        fetch_commit_status(ctx=ctx, sha="not-a-sha")
+
+    with pytest.raises(ValueError, match="context must be non-empty"):
+        fetch_commit_status(ctx=ctx, sha=valid_sha, context="   ")
+
+    def fake_status_response(
+        *,
+        url: str,
+        token: str,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+    ) -> Any:
+        return {
+            "statuses": [
+                {"context": "other/check", "state": "failure"},
+                {
+                    "context": CI_STATUS_CONTEXT,
+                    "state": "SUCCESS",
+                    "description": "Passed",
+                    "target_url": "https://example.com/run/1",
+                },
+            ]
+        }
+
+    snapshot = fetch_commit_status(
+        ctx=ctx,
+        sha=valid_sha,
+        context=f"  {CI_STATUS_CONTEXT}  ",
+        request_fn=fake_status_response,
+    )
+    assert snapshot == CommitStatusSnapshot(
+        state="success",
+        description="Passed",
+        target_url="https://example.com/run/1",
+    )
+
+    assert (
+        fetch_commit_status(
+            ctx=ctx,
+            sha=valid_sha,
+            context="missing/context",
+            request_fn=fake_status_response,
+        )
+        is None
+    )
+
+    with pytest.raises(GitHubApiError, match="Unexpected payload"):
+        fetch_commit_status(
+            ctx=ctx,
+            sha=valid_sha,
+            request_fn=lambda **_: {"statuses": "bad"},
+        )
 
 
 @pytest.mark.parametrize(
-    ("workflow_file", "comment_jobs", "restricted_jobs"),
+    ("workflow_file", "expected_job_perms", "restricted_jobs"),
     [
-        ("run-tests.yml", ("gate", "notify-pr"), ("ci",)),
-        ("deploy.yml", ("gate", "notify-pr", "notify-pr-failure"), ("ci", "deploy")),
-        ("docs.yml", ("gate", "notify-pr"), ("publish-docs",)),
+        (
+            "run-tests.yml",
+            {
+                "gate": {
+                    "actions": "read",
+                    "contents": "read",
+                    "issues": "write",
+                    "pull-requests": "write",
+                    "statuses": "write",
+                },
+                "notify-pr": {
+                    "contents": "read",
+                    "issues": "write",
+                    "pull-requests": "write",
+                    "statuses": "write",
+                },
+            },
+            ("ci",),
+        ),
+        (
+            "deploy.yml",
+            {
+                "gate": {
+                    "contents": "read",
+                    "issues": "write",
+                    "pull-requests": "write",
+                    "statuses": "read",
+                },
+                "notify-pr": {
+                    "contents": "read",
+                    "issues": "write",
+                    "pull-requests": "write",
+                },
+                "notify-pr-failure": {
+                    "contents": "read",
+                    "issues": "write",
+                    "pull-requests": "write",
+                },
+            },
+            ("ci", "deploy"),
+        ),
+        (
+            "docs.yml",
+            {
+                "gate": {
+                    "contents": "read",
+                    "issues": "write",
+                    "pull-requests": "write",
+                },
+                "notify-pr": {
+                    "contents": "read",
+                    "issues": "write",
+                    "pull-requests": "write",
+                },
+            },
+            ("publish-docs",),
+        ),
     ],
 )
 def test_pr_command_workflows_grant_pr_write_permissions(
     workflow_file: str,
-    comment_jobs: tuple[str, ...],
+    expected_job_perms: dict[str, dict[str, str]],
     restricted_jobs: tuple[str, ...],
 ):
     repo_root = Path(__file__).resolve().parents[2]
     permissions_by_job = _extract_job_permissions(repo_root / ".github" / "workflows" / workflow_file)
 
-    expected_comment_perms = {
-        "contents": "read",
-        "issues": "write",
-        "pull-requests": "write",
-    }
-    for job_name in comment_jobs:
+    for job_name, expected_perms in expected_job_perms.items():
         assert job_name in permissions_by_job
-        assert permissions_by_job[job_name] == expected_comment_perms
+        assert permissions_by_job[job_name] == expected_perms
 
     # Execution jobs must not declare write permissions so PR code/builds stay least-privilege.
     for job_name in restricted_jobs:
         assert job_name in permissions_by_job
         assert "write" not in permissions_by_job[job_name].values()
+
+
+def test_run_tests_workflow_notifies_when_ci_is_skipped():
+    repo_root = Path(__file__).resolve().parents[2]
+    workflow_text = (repo_root / ".github" / "workflows" / "run-tests.yml").read_text(encoding="utf-8")
+    assert "needs.ci.result == 'skipped'" in workflow_text
+    assert "needs.ci.result == 'cancelled'" in workflow_text
+    assert "group: run-tests-gate-pr-${{ github.event.issue.number || github.run_id }}" in workflow_text
+    assert "cancel-in-progress: false" in workflow_text
+
+
+@pytest.mark.parametrize(
+    ("run_status", "expected_should_run", "expected_reason"),
+    [
+        ("in_progress", False, "already_in_flight"),
+        ("queued", False, "already_in_flight"),
+        ("waiting", False, "already_in_flight"),
+        ("requested", False, "already_in_flight"),
+        ("pending", False, "already_in_flight"),
+        ("completed", True, "accepted"),
+    ],
+)
+def test_evaluate_gate_run_tests_in_flight_handling(
+    run_status: str,
+    expected_should_run: bool,
+    expected_reason: str,
+):
+    ctx = _sample_ctx()
+    head_sha = "abcdef0123456789abcdef0123456789abcdef01"
+    other_run_url = f"{ctx.server_url}/{ctx.repo}/actions/runs/123456"
+    calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def fake_request(*, url: str, token: str, method: str = "GET", payload: dict[str, Any] | None = None) -> Any:
+        calls.append((method, url, payload))
+        if "/permission" in url:
+            return {"permission": "admin"}
+        if "/pulls/88" in url:
+            return {"state": "open", "merged": False, "merged_at": None, "head": {"sha": head_sha}}
+        if f"/commits/{head_sha}/status" in url:
+            return {
+                "statuses": [
+                    {
+                        "context": CI_STATUS_CONTEXT,
+                        "state": "pending",
+                        "target_url": other_run_url,
+                    }
+                ]
+            }
+        if url.endswith("/actions/runs/123456"):
+            return {"status": run_status}
+        return {"id": 1}
+
+    result = evaluate_gate(
+        ctx=ctx,
+        expected_command="run-tests",
+        comment_body="!run-tests",
+        comment_id=700,
+        comment_author="owner",
+        comment_author_type="User",
+        pr_number=88,
+        request_fn=fake_request,
+    )
+    assert result.should_run is expected_should_run
+    assert result.reason == expected_reason
+    if expected_should_run:
+        assert calls[-1][2] == {"content": "+1"}
+    else:
+        assert calls[-2][2] == {"content": "confused"}
+        assert calls[-1][2] is not None
+        assert "already in flight" in calls[-1][2]["body"]
+        assert other_run_url in calls[-1][2]["body"]
+        assert all("/statuses/" not in url for _, url, _ in calls)
+
+
+def test_evaluate_gate_run_tests_stale_pending_and_self_rerun_allowed():
+    ctx = _sample_ctx()
+    head_sha = "abcdef0123456789abcdef0123456789abcdef01"
+
+    # Case 1: target_url points to a 404 (deleted) run -> allow new run.
+    # Case 2: target_url is empty/external -> allow new run without querying Actions API.
+    # Case 3: target_url matches ctx.run_id (GitHub UI re-run) -> allow without querying Actions API.
+    # Case 4: lookalike repo URL -> ignored as non-matching, allow new run.
+    for target_url, simulate_404, expect_actions_call in (
+        (f"{ctx.server_url}/{ctx.repo}/actions/runs/111", True, True),
+        ("", False, False),
+        ("https://example.com/custom/111", False, False),
+        (f"{ctx.server_url}/{ctx.repo}/actions/runs/{ctx.run_id}", False, False),
+        (f"{ctx.server_url}/{ctx.repo}-fork/actions/runs/111", False, False),
+    ):
+        actions_called = False
+
+        def fake_request(
+            *,
+            url: str,
+            token: str,
+            method: str = "GET",
+            payload: dict[str, Any] | None = None,
+            _target_url: str = target_url,
+            _simulate_404: bool = simulate_404,
+        ) -> Any:
+            nonlocal actions_called
+            if "/permission" in url:
+                return {"permission": "admin"}
+            if "/pulls/88" in url:
+                return {"state": "open", "merged": False, "merged_at": None, "head": {"sha": head_sha}}
+            if f"/commits/{head_sha}/status" in url:
+                return {
+                    "statuses": [
+                        {
+                            "context": CI_STATUS_CONTEXT,
+                            "state": "pending",
+                            "target_url": _target_url,
+                        }
+                    ]
+                }
+            if "/actions/runs/" in url:
+                actions_called = True
+                if _simulate_404:
+                    raise GitHubApiError(message="not found", status_code=404)
+                return {"status": "in_progress"}
+            return {"id": 1}
+
+        result = evaluate_gate(
+            ctx=ctx,
+            expected_command="run-tests",
+            comment_body="!run-tests",
+            comment_id=701,
+            comment_author="owner",
+            comment_author_type="User",
+            pr_number=88,
+            request_fn=fake_request,
+        )
+        assert result.should_run is True
+        assert actions_called is expect_actions_call
+
+
+def test_fetch_workflow_run_status_validation_and_errors():
+    ctx = _sample_ctx()
+
+    with pytest.raises(ValueError, match="Invalid workflow run ID"):
+        fetch_workflow_run_status(ctx=ctx, run_id="abc")
+
+    assert (
+        fetch_workflow_run_status(
+            ctx=ctx,
+            run_id="404",
+            request_fn=lambda **_: (_ for _ in ()).throw(GitHubApiError(message="missing", status_code=404)),
+        )
+        is None
+    )
+
+    with pytest.raises(GitHubApiError, match="forbidden"):
+        fetch_workflow_run_status(
+            ctx=ctx,
+            run_id="403",
+            request_fn=lambda **_: (_ for _ in ()).throw(GitHubApiError(message="forbidden", status_code=403)),
+        )
+
+    with pytest.raises(GitHubApiError, match="Unexpected payload"):
+        fetch_workflow_run_status(
+            ctx=ctx,
+            run_id="123",
+            request_fn=lambda **_: ["not-a-dict"],
+        )
+
+    assert (
+        fetch_workflow_run_status(
+            ctx=ctx,
+            run_id=" 123 ",
+            request_fn=lambda **_: {"status": " IN_PROGRESS "},
+        )
+        == "in_progress"
+    )
+    assert (
+        fetch_workflow_run_status(
+            ctx=ctx,
+            run_id="123",
+            request_fn=lambda **_: {"status": ""},
+        )
+        is None
+    )
 
 
 def test_evaluate_gate_handles_malformed_non_dict_head_and_base_payloads():

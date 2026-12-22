@@ -6,14 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       sync_commands:
-        description: "Sync Discord slash commands after deploy"
-        required: true
-        type: choice
-        default: "none"
-        options:
-          - "none"
-          - "guild"
-          - "global"
+        description: "Sync global Discord slash commands after deploy"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,6 +24,7 @@ jobs:
       contents: read
       issues: write
       pull-requests: write
+      statuses: read
     outputs:
       should_run: ${{ steps.eval_dispatch.outputs.should_run || steps.eval_comment.outputs.should_run }}
       sync_commands: ${{ steps.eval_dispatch.outputs.sync_commands || steps.eval_comment.outputs.sync_commands }}
@@ -38,11 +35,15 @@ jobs:
         id: eval_dispatch
         if: github.event_name == 'workflow_dispatch'
         env:
-          SYNC_COMMANDS: ${{ inputs.sync_commands || 'none' }}
+          SYNC_GLOBAL: ${{ inputs.sync_commands }}
         run: |
+          sync_mode="none"
+          if [ "$SYNC_GLOBAL" = "true" ]; then
+            sync_mode="global"
+          fi
           {
             echo "should_run=true"
-            echo "sync_commands=${SYNC_COMMANDS}"
+            echo "sync_commands=${sync_mode}"
             echo "pr_number="
           } >> "$GITHUB_OUTPUT"
 
@@ -138,7 +139,7 @@ jobs:
           chmod 600 "$KNOWN_HOSTS_FILE"
 
           case "$SYNC_COMMANDS" in
-            none|guild|global) ;;
+            none|global) ;;
             *)
               echo "::error::Invalid sync_commands option: $SYNC_COMMANDS"
               exit 1

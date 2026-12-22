@@ -618,13 +618,23 @@ def test_load_deploy_context_and_main_validation(monkeypatch: pytest.MonkeyPatch
     assert ctx.sync_commands == ""
 
     monkeypatch.setenv("PR_NUMBER", "108")
-    monkeypatch.setenv("SYNC_COMMANDS", "guild")
+    monkeypatch.setenv("SYNC_COMMANDS", "global")
     ctx_with_pr = load_deploy_context_from_env()
     assert ctx_with_pr.pr_number == 108
-    assert ctx_with_pr.sync_commands == "guild"
+    assert ctx_with_pr.sync_commands == "global"
 
 
 def test_build_deploy_comment_body_includes_slash_command_sync():
+    ctx_global = DeployContext(
+        repo="nathanchica/grouchibot",
+        sha="92afe8a111111111111111111111111111111111",
+        branch="main",
+        token="ghs_test_token",
+        sync_commands="global",
+    )
+    global_body = build_deploy_comment_body(ctx=ctx_global, latest_head_sha=ctx_global.sha)
+    assert "- **Slash Commands:** Synced (`global`)" in global_body
+
     ctx_guild = DeployContext(
         repo="nathanchica/grouchibot",
         sha="92afe8a111111111111111111111111111111111",
@@ -632,8 +642,7 @@ def test_build_deploy_comment_body_includes_slash_command_sync():
         token="ghs_test_token",
         sync_commands="guild",
     )
-    guild_body = build_deploy_comment_body(ctx=ctx_guild, latest_head_sha=ctx_guild.sha)
-    assert "- **Slash Commands:** Synced (`guild`)" in guild_body
+    assert "Slash Commands" not in build_deploy_comment_body(ctx=ctx_guild, latest_head_sha=ctx_guild.sha)
 
     ctx_none = DeployContext(
         repo="nathanchica/grouchibot",
