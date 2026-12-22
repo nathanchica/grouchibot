@@ -119,10 +119,10 @@ def ensure_slot_priority_capacity(*, requested_count: int) -> None:
         )
 
 
-def ensure_has_slots_to_start(*, slot_count: int) -> None:
+def ensure_has_slots_to_start(*, slot_count: int, alias: str | None = None) -> None:
     """Requires at least one configured slot before starting a rotation."""
     if slot_count < 1:
-        raise RotationV2ServiceError.no_slots_configured()
+        raise RotationV2ServiceError.no_slots_configured(alias=alias)
 
 
 def ensure_not_last_slot_while_running(

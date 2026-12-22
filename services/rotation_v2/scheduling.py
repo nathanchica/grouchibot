@@ -1,4 +1,4 @@
-"""Async UoW orchestration for rotation v2 auto-scheduling, horizon replenishment, and fill ranking."""
+"""Async UoW orchestration for rotation v2 auto-scheduling and horizon replenishment."""
 
 import logging
 from collections.abc import Collection, Sequence
@@ -16,7 +16,6 @@ from data.rotation_v2.constants import (
 from data.rotation_v2.errors import (
     RotationBlockConflictError,
     RotationExclusivityConflictKind,
-    RotationNotFoundError,
 )
 from data.rotation_v2.grid import BLOCK_STEP, floor_30m, require_30m_grid
 from data.rotation_v2.protocols import RotationUnitOfWork, RotationUnitOfWorkFactory
@@ -25,7 +24,6 @@ from data.rotation_v2.types import (
     RotationMemberRecord,
     RotationOptOutRecord,
     RotationRecord,
-    RotationSlotRecord,
 )
 from data.rotation_v2.uow import run_uow_with_retry, run_uow_with_retry_outcome
 from data.rotation_v2.validators import (
@@ -38,7 +36,6 @@ from data.rotation_v2.validators import (
 from services.rotation_v2.common import merge_sticky_board_effect
 from services.rotation_v2.constants import (
     CHECKIN_LEAD_MINUTES,
-    FILL_PING_BATCH_SIZE,
     MAX_SHIFT_SPAN,
     PLAYTIME_FAIRNESS_WINDOW_DAYS,
     SCHEDULE_HORIZON_MIN_HOURS,
@@ -48,6 +45,7 @@ from services.rotation_v2.effects import (
     RotationEffectDispatcher,
     SchedulerWakeEffect,
     StickyBoardEffect,
+    sort_wake_effects,
 )
 from services.rotation_v2.eligibility import (
     LoadedSchedulingCandidates,
@@ -58,15 +56,10 @@ from services.rotation_v2.eligibility import (
 )
 from services.rotation_v2.engine import (
     EngineCandidateSpec,
-    FillPingBatch,
-    FillRankingRequest,
-    RankedFillCandidate,
     SchedulingRequest,
     compute_rotation_schedule,
     engine_slots_from_snapshot,
     external_busy_blocks_from_records,
-    rank_fill_candidates,
-    select_next_fill_ping_batch,
 )
 from services.rotation_v2.grid import (
     build_claimable_gaps,
@@ -78,7 +71,6 @@ from services.rotation_v2.grid import (
     resolve_utc_now,
 )
 from services.rotation_v2.sticky import ClaimableGapDescriptor
-from utils.validation import is_strict_int
 
 logger = logging.getLogger(__name__)
 
@@ -125,17 +117,6 @@ class ScheduleFillResult:
         return len(self.written_blocks)
 
 
-@dataclass(frozen=True, slots=True)
-class FillCandidateRankingResult:
-    """Ranked candidates and next ping batch computed for a slot gap target block."""
-
-    rotation: RotationRecord
-    slot: RotationSlotRecord
-    target_block_utc: datetime
-    ranked_candidates: tuple[RankedFillCandidate, ...]
-    batch: FillPingBatch
-
-
 def _validate_locked_rotation(
     *,
     locked_rotation: RotationRecord,
@@ -173,61 +154,6 @@ def _reconcile_candidates_with_snapshot(
             )
         )
     return tuple(reconciled)
-
-
-async def _resolve_candidates_for_snapshot(
-    *,
-    loaded_candidates: LoadedSchedulingCandidates | None,
-    loader: SchedulingCandidateLoaderProtocol,
-    server_id: int,
-    members: Sequence[RotationMemberRecord],
-    opt_outs: Sequence[RotationOptOutRecord],
-    window_start_utc: datetime,
-    availability_end_utc: datetime,
-    now_utc: datetime,
-    membership: ServerMembershipSnapshot | None,
-    use_cache: bool,
-) -> tuple[LoadedSchedulingCandidates, tuple[EngineCandidateSpec, ...]]:
-    """Loads, window-checks, and reconciles preloaded candidates in-memory against snapshot state."""
-    # Short-circuit empty rosters so callers never invoke candidate loaders inside a locked transaction.
-    if not members:
-        return (
-            LoadedSchedulingCandidates(
-                candidates=(),
-                eligibility_by_user={},
-                ineligible_user_ids=frozenset(),
-                window_start_utc=window_start_utc,
-                availability_end_utc=availability_end_utc,
-            ),
-            (),
-        )
-
-    if loaded_candidates is None or not loaded_candidates.covers_window(
-        window_start_utc=window_start_utc,
-        availability_end_utc=availability_end_utc,
-    ):
-        fresh = await loader(
-            server_id=server_id,
-            members=members,
-            opt_outs=opt_outs,
-            window_start_utc=window_start_utc,
-            availability_end_utc=availability_end_utc,
-            now_utc=now_utc,
-            membership=membership,
-            use_cache=use_cache,
-        )
-        return fresh, fresh.candidates
-
-    # Reconcile preloaded candidates strictly in-memory against snapshot members and opt-outs.
-    # Members who join between the unlocked preload and the locked snapshot are intentionally
-    # not backfilled inside the FOR UPDATE transaction; they linearize after lock release and
-    # are picked up by the join flow's own scheduling pass.
-    reconciled = _reconcile_candidates_with_snapshot(
-        loaded=loaded_candidates,
-        members=members,
-        opt_outs=opt_outs,
-    )
-    return loaded_candidates, reconciled
 
 
 def _has_changed_imminent_open_gap(
@@ -483,6 +409,61 @@ async def _run_standalone_schedule_fill(
     return result
 
 
+async def resolve_candidates_for_snapshot(
+    *,
+    loaded_candidates: LoadedSchedulingCandidates | None,
+    loader: SchedulingCandidateLoaderProtocol,
+    server_id: int,
+    members: Sequence[RotationMemberRecord],
+    opt_outs: Sequence[RotationOptOutRecord],
+    window_start_utc: datetime,
+    availability_end_utc: datetime,
+    now_utc: datetime,
+    membership: ServerMembershipSnapshot | None,
+    use_cache: bool,
+) -> tuple[LoadedSchedulingCandidates, tuple[EngineCandidateSpec, ...]]:
+    """Loads, window-checks, and reconciles preloaded candidates in-memory against snapshot state."""
+    # Short-circuit empty rosters so callers never invoke candidate loaders inside a locked transaction.
+    if not members:
+        return (
+            LoadedSchedulingCandidates(
+                candidates=(),
+                eligibility_by_user={},
+                ineligible_user_ids=frozenset(),
+                window_start_utc=window_start_utc,
+                availability_end_utc=availability_end_utc,
+            ),
+            (),
+        )
+
+    if loaded_candidates is None or not loaded_candidates.covers_window(
+        window_start_utc=window_start_utc,
+        availability_end_utc=availability_end_utc,
+    ):
+        fresh = await loader(
+            server_id=server_id,
+            members=members,
+            opt_outs=opt_outs,
+            window_start_utc=window_start_utc,
+            availability_end_utc=availability_end_utc,
+            now_utc=now_utc,
+            membership=membership,
+            use_cache=use_cache,
+        )
+        return fresh, fresh.candidates
+
+    # Reconcile preloaded candidates strictly in-memory against snapshot members and opt-outs.
+    # Members who join between the unlocked preload and the locked snapshot are intentionally
+    # not backfilled inside the FOR UPDATE transaction; they linearize after lock release and
+    # are picked up by the join flow's own scheduling pass.
+    reconciled = _reconcile_candidates_with_snapshot(
+        loaded=loaded_candidates,
+        members=members,
+        opt_outs=opt_outs,
+    )
+    return loaded_candidates, reconciled
+
+
 def compute_schedule_wake_effects(
     *,
     rotation_id: UUID,
@@ -562,8 +543,7 @@ def compute_schedule_wake_effects(
             )
         )
 
-    effects.sort(key=lambda effect: (effect.wake_at_utc, effect.wake_kind.value))
-    return tuple(effects)
+    return sort_wake_effects(effects)
 
 
 async def fill_open_blocks_in_uow(
@@ -575,6 +555,7 @@ async def fill_open_blocks_in_uow(
     extend_horizon: bool = False,
     min_schedule_start_utc: datetime | None = None,
     locked_rotation: RotationRecord | None = None,
+    excluded_user_ids: Collection[int] = (),
     membership: ServerMembershipSnapshot | None = None,
     candidate_loader: SchedulingCandidateLoaderProtocol | None = None,
     preloaded_candidates: LoadedSchedulingCandidates | None = None,
@@ -589,6 +570,9 @@ async def fill_open_blocks_in_uow(
     """
     validate_positive_snowflake(value=server_id, field_name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
+    frozen_excluded = frozenset(excluded_user_ids)
+    for uid in frozen_excluded:
+        validate_positive_snowflake(value=uid, field_name="excluded_user_id")
     now = ensure_utc_datetime(now_utc)
     if locked_rotation is not None:
         _validate_locked_rotation(locked_rotation=locked_rotation, server_id=server_id, rotation_id=rotation_id)
@@ -662,7 +646,7 @@ async def fill_open_blocks_in_uow(
             open_blocks = ()
             break
 
-        loaded_candidates, solver_candidates = await _resolve_candidates_for_snapshot(
+        loaded_candidates, solver_candidates = await resolve_candidates_for_snapshot(
             loaded_candidates=loaded_candidates,
             loader=loader,
             server_id=server_id,
@@ -674,6 +658,12 @@ async def fill_open_blocks_in_uow(
             membership=membership,
             use_cache=use_cache,
         )
+        # Drop explicitly excluded users even after a preload fallback reload (e.g. RESTRICTED
+        # members whose roster row stays intact).
+        if frozen_excluded:
+            solver_candidates = tuple(
+                candidate for candidate in solver_candidates if candidate.user_id not in frozen_excluded
+            )
 
         plan = compute_rotation_schedule(
             request=SchedulingRequest(
@@ -809,6 +799,8 @@ async def read_preload_inputs_in_uow(
     only_when_replenish_due: bool = False,
     min_schedule_start_utc: datetime | None = None,
     skip_when_no_slots: bool = False,
+    include_current_block: bool = False,
+    members: Sequence[RotationMemberRecord] | None = None,
 ) -> RotationPreloadInputs | None:
     """Reads the target preload window and roster inside an unlocked UoW for a running rotation."""
     validate_positive_snowflake(value=server_id, field_name="server_id")
@@ -834,12 +826,14 @@ async def read_preload_inputs_in_uow(
         extend_horizon=extend_horizon,
         min_schedule_start_utc=validated_min_start,
     )
+    # Include the active block when callers may rank imminent fills so Phase 3 reuses one preload.
+    preload_start = min(schedule_start, floor_30m(ts=normalized_now)) if include_current_block else schedule_start
     preload_availability_end = effective_horizon + MAX_SHIFT_SPAN
-    if schedule_start >= effective_horizon:
+    if preload_start >= effective_horizon:
         return RotationPreloadInputs(
             rotation_id=rotation.id,
             read_now=normalized_now,
-            preload_start=schedule_start,
+            preload_start=preload_start,
             preload_availability_end=preload_availability_end,
             members=(),
             roster_loaded=False,
@@ -851,19 +845,21 @@ async def read_preload_inputs_in_uow(
             return RotationPreloadInputs(
                 rotation_id=rotation.id,
                 read_now=normalized_now,
-                preload_start=schedule_start,
+                preload_start=preload_start,
                 preload_availability_end=preload_availability_end,
                 members=(),
                 roster_loaded=False,
             )
 
-    members = await uow.roster.list_all_members(rotation_id=rotation.id)
+    resolved_members = (
+        tuple(members) if members is not None else await uow.roster.list_all_members(rotation_id=rotation.id)
+    )
     return RotationPreloadInputs(
         rotation_id=rotation.id,
         read_now=normalized_now,
-        preload_start=schedule_start,
+        preload_start=preload_start,
         preload_availability_end=preload_availability_end,
-        members=members,
+        members=resolved_members,
         roster_loaded=True,
     )
 
@@ -879,7 +875,7 @@ async def load_preloaded_candidates(
     """Projects candidate availability outside any DB transaction using `preload_inputs`."""
     validate_positive_snowflake(value=server_id, field_name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
-    if preload_inputs is None:
+    if preload_inputs is None or not preload_inputs.roster_loaded:
         return None
     loader = candidate_loader if candidate_loader is not None else load_scheduling_candidates
     if preload_inputs.members:
@@ -897,22 +893,20 @@ async def load_preloaded_candidates(
             rotation_id=preload_inputs.rotation_id,
             candidates=loaded,
         )
-    if preload_inputs.roster_loaded:
-        # Preserve an empty window-bounded preload when Phase 1 confirmed zero members so a
-        # 0 -> 1 concurrent join reconciles to no candidates in-memory instead of calling loader
-        # inside the FOR UPDATE lock. Cases where the roster was not read (no slots or window
-        # past horizon) intentionally stay None.
-        return PreloadedRotationCandidates(
-            rotation_id=preload_inputs.rotation_id,
-            candidates=LoadedSchedulingCandidates(
-                candidates=(),
-                eligibility_by_user={},
-                ineligible_user_ids=frozenset(),
-                window_start_utc=preload_inputs.preload_start,
-                availability_end_utc=preload_inputs.preload_availability_end,
-            ),
-        )
-    return None
+    # Preserve an empty window-bounded preload when Phase 1 confirmed zero members so a
+    # 0 -> 1 concurrent join reconciles to no candidates in-memory instead of calling loader
+    # inside the FOR UPDATE lock. Cases where the roster was not read (no slots or window
+    # past horizon) already returned None above.
+    return PreloadedRotationCandidates(
+        rotation_id=preload_inputs.rotation_id,
+        candidates=LoadedSchedulingCandidates(
+            candidates=(),
+            eligibility_by_user={},
+            ineligible_user_ids=frozenset(),
+            window_start_utc=preload_inputs.preload_start,
+            availability_end_utc=preload_inputs.preload_availability_end,
+        ),
+    )
 
 
 async def fill_open_blocks_for_rotation(
@@ -971,111 +965,6 @@ async def replenish_rotation_horizon(
         candidate_loader=candidate_loader,
         use_cache=use_cache,
         operation_name="rotation_v2.replenish_horizon",
-    )
-
-
-async def rank_fill_candidates_in_uow(
-    *,
-    uow: RotationUnitOfWork,
-    server_id: int,
-    rotation_id: UUID,
-    slot_id: UUID,
-    target_block_utc: datetime,
-    now_utc: datetime,
-    holder_user_id: int | None = None,
-    excluded_user_ids: Collection[int] = (),
-    already_pinged_user_ids: Collection[int] = (),
-    batch_size: int = FILL_PING_BATCH_SIZE,
-    membership: ServerMembershipSnapshot | None = None,
-    candidate_loader: SchedulingCandidateLoaderProtocol | None = None,
-    preloaded_candidates: LoadedSchedulingCandidates | None = None,
-    use_cache: bool = True,
-) -> FillCandidateRankingResult | None:
-    """Loads rotation state, ranks eligible fill candidates, and returns the next ping batch.
-
-    Locked/transactional callers should pass `preloaded_candidates` loaded outside the UoW
-    transaction so `load_scheduling_candidates` does not open nested pool reads while holding locks.
-    When `preloaded_candidates` covers the required window, reconciliation only filters out
-    removed members and refreshes opt-outs in memory; it does not backfill members added after
-    preload.
-    """
-    validate_positive_snowflake(value=server_id, field_name="server_id")
-    validate_membership_server(server_id=server_id, membership=membership)
-    if holder_user_id is not None:
-        validate_positive_snowflake(value=holder_user_id, field_name="holder_user_id")
-    frozen_excluded = frozenset(excluded_user_ids)
-    for uid in frozen_excluded:
-        validate_positive_snowflake(value=uid, field_name="excluded_user_id")
-    frozen_pinged = frozenset(already_pinged_user_ids)
-    for uid in frozen_pinged:
-        validate_positive_snowflake(value=uid, field_name="already_pinged_user_id")
-    if not is_strict_int(batch_size) or batch_size < 1:
-        raise ValueError("batch_size must be a positive integer")
-    now = ensure_utc_datetime(now_utc)
-    target_block = require_30m_grid(value=target_block_utc, field_name="target_block_utc")
-    if target_block + BLOCK_STEP <= now:
-        raise ValueError("target_block_utc must not have already ended")
-
-    window_start = floor_30m(ts=now)
-    availability_end = target_block + MAX_SHIFT_SPAN
-    try:
-        snapshot = await uow.schedule.get_scheduling_snapshot(
-            GetSchedulingSnapshotInput(
-                rotation_id=rotation_id,
-                server_id=server_id,
-                window_start_utc=window_start,
-                window_end_utc=availability_end,
-                history_start_utc=now - _FAIRNESS_WINDOW_DELTA,
-                as_of_utc=now,
-            )
-        )
-    except RotationNotFoundError:
-        return None
-    if snapshot.rotation.status is not RotationStatus.RUNNING:
-        return None
-
-    target_slot = next((slot for slot in snapshot.slots if slot.id == slot_id), None)
-    if target_slot is None:
-        return None
-
-    loader = candidate_loader if candidate_loader is not None else load_scheduling_candidates
-    _, solver_candidates = await _resolve_candidates_for_snapshot(
-        loaded_candidates=preloaded_candidates,
-        loader=loader,
-        server_id=server_id,
-        members=snapshot.members,
-        opt_outs=snapshot.opt_outs,
-        window_start_utc=target_block,
-        availability_end_utc=availability_end,
-        now_utc=now,
-        membership=membership,
-        use_cache=use_cache,
-    )
-    engine_slots = engine_slots_from_snapshot(teams=snapshot.teams, slots=(target_slot,))
-    ranked = rank_fill_candidates(
-        request=FillRankingRequest(
-            now_utc=now,
-            target_block_utc=target_block,
-            slot=engine_slots[0],
-            candidates=solver_candidates,
-            rotation_blocks=snapshot.rotation_blocks,
-            other_running_server_blocks=external_busy_blocks_from_records(blocks=snapshot.other_running_server_blocks),
-            rolling_7d_playtime_seconds=dict(snapshot.rolling_7d_playtime_seconds),
-            holder_user_id=holder_user_id,
-            excluded_user_ids=frozen_excluded,
-        )
-    )
-    batch = select_next_fill_ping_batch(
-        ranked=ranked,
-        already_pinged_user_ids=frozen_pinged,
-        batch_size=batch_size,
-    )
-    return FillCandidateRankingResult(
-        rotation=snapshot.rotation,
-        slot=target_slot,
-        target_block_utc=target_block,
-        ranked_candidates=ranked,
-        batch=batch,
     )
 
 

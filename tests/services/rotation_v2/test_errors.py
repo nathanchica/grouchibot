@@ -134,3 +134,16 @@ def test_step1_service_error_constructors_and_codes():
 
     stopped = RotationV2ServiceError.seed_requires_stopped(alias="main", action="slot_assign")
     assert stopped.code is RotationV2ErrorCode.SEED_REQUIRES_STOPPED
+
+    already_member = RotationV2ServiceError.already_in_roster(user_id=5, alias="main")
+    assert already_member.code is RotationV2ErrorCode.ALREADY_IN_ROSTER
+    assert already_member.context.user_id == 5
+    assert already_member.context.alias == "main"
+
+    private_join = RotationV2ServiceError.private_rotation_join(alias="main")
+    assert private_join.code is RotationV2ErrorCode.PRIVATE_ROTATION_JOIN
+    assert private_join.context.alias == "main"
+
+    assert RotationV2ServiceError.already_running(alias="main").context.alias == "main"
+    assert RotationV2ServiceError.already_stopped(alias="main").context.alias == "main"
+    assert RotationV2ServiceError.no_slots_configured(alias="main").context.alias == "main"

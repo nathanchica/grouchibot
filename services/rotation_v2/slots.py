@@ -18,7 +18,6 @@ from data.rotation_v2.types import (
 )
 from data.rotation_v2.uow import run_uow_with_retry
 from data.rotation_v2.validators import (
-    ClosePlaytimeSessionInput,
     CreateSlotInput,
     RenameSlotInput,
     SetSlotPrioritiesInput,
@@ -51,6 +50,7 @@ from services.rotation_v2.eligibility import (
 )
 from services.rotation_v2.errors import RotationLastSlotTargetKind, RotationV2ServiceError
 from services.rotation_v2.grid import resolve_utc_now
+from services.rotation_v2.playtime import close_playtime_session_in_uow
 from services.rotation_v2.policies import (
     ensure_not_last_slot_while_running,
     ensure_slot_capacity,
@@ -628,12 +628,11 @@ async def delete_slot(
         closed_session: RotationPlaytimeSessionRecord | None = None
         active_session = await uow.playtime.get_active_for_slot(slot_id=target_slot.id)
         if active_session is not None:
-            closed_session = await uow.playtime.close_session(
-                ClosePlaytimeSessionInput(
-                    session_id=active_session.id,
-                    ended_at=max(now, active_session.started_at),
-                    end_reason=RotationPlaytimeEndReason.SLOT_DELETED,
-                )
+            closed_session = await close_playtime_session_in_uow(
+                uow=uow,
+                session=active_session,
+                ended_at=now,
+                end_reason=RotationPlaytimeEndReason.SLOT_DELETED,
             )
 
         deleted_slot = await uow.structure.delete_slot(
