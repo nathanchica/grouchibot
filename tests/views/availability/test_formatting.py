@@ -247,10 +247,12 @@ def test_format_availability_timezone_label_header_empty_and_footer_privacy() ->
     )
     instructions = formatting.format_availability_view_self_instructions()
     assert not instructions.startswith("-#")
-    assert "**Edit Weekly**" in instructions
-    assert "**Edit Special**" in instructions
-    assert "**Pause** / **Unpause**" in instructions
-    assert "**Clear**" in instructions
+    assert instructions.splitlines() == [
+        "Click **Edit Weekly** to change your recurring weekly availability",
+        "**Edit Special** for specific dates or days off",
+        "**Pause** / **Unpause** to temporarily pause inclusion in scheduling systems",
+        "**Clear** to remove all saved hours",
+    ]
 
     header = formatting.format_availability_view_header(
         view=forced_utc_view,

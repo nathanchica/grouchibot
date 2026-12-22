@@ -195,10 +195,10 @@ def format_availability_paused_banner(*, is_self: bool, can_unpause: bool) -> st
 def format_availability_view_self_instructions() -> str:
     """Formats the regular-text button guide displayed above the action row on private self-cards."""
     return (
-        "Click **Edit Weekly** to change your recurring weekly availability, "
-        "**Edit Special** for specific dates or days off, "
-        "**Pause** / **Unpause** to temporarily hide your schedule, "
-        "or **Clear** to remove all saved hours."
+        "Click **Edit Weekly** to change your recurring weekly availability\n"
+        "**Edit Special** for specific dates or days off\n"
+        "**Pause** / **Unpause** to temporarily pause inclusion in scheduling systems\n"
+        "**Clear** to remove all saved hours"
     )
 
 
