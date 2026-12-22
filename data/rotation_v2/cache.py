@@ -1,18 +1,32 @@
 """Authoritative in-memory cache for rotation v2 channel-to-rotation bindings."""
 
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from types import MappingProxyType
-from typing import Final
+from typing import Final, Literal
 from uuid import UUID
 
 from data.client import ClientCacheScope
 from data.common.cache import AuthoritativeCache
+from data.common.retry import format_operation_name
 from data.metrics.constants import MetricName, MetricUserType
 from data.rotation_v2.constants import RotationStatus
+from data.rotation_v2.protocols import (
+    ChannelBindingsLoader,
+    RotationUnitOfWork,
+    RotationUnitOfWorkFactory,
+)
 from data.rotation_v2.types import CachedRotationChannelBinding
+from data.rotation_v2.uow import (
+    SqlAlchemyRotationUnitOfWork,
+    UowRetryOutcome,
+    run_uow_with_retry,
+    run_uow_with_retry_outcome,
+)
 from utils.metrics import increment_metric
 
+logger = logging.getLogger("grouchibot.data.rotation_v2.cache")
 _EMPTY_CHANNEL_BINDINGS: Final[Mapping[int, CachedRotationChannelBinding]] = MappingProxyType({})
 
 
@@ -45,29 +59,58 @@ def _build_server_binding_map(
 class RotationChannelCache:
     """In-memory authoritative cache storing only DB-backed rotation channel bindings."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, uow_factory: RotationUnitOfWorkFactory | None = None) -> None:
+        self._uow_factory: RotationUnitOfWorkFactory = (
+            uow_factory if uow_factory is not None else SqlAlchemyRotationUnitOfWork
+        )
         self._cache: AuthoritativeCache[int, Mapping[int, CachedRotationChannelBinding]] = AuthoritativeCache(
             default_factory=lambda _server_id: _EMPTY_CHANNEL_BINDINGS,
             is_default=lambda bindings: not bindings,
+        )
+
+    async def _load_all_from_uow(self) -> tuple[CachedRotationChannelBinding, ...]:
+        return await run_uow_with_retry(
+            lambda uow: uow.rotations.list_channel_bindings(),
+            uow_factory=self._uow_factory,
+            idempotent=True,
+            operation_name="rotation_v2.load_all_channel_bindings",
+        )
+
+    async def _load_server_from_uow(self, *, server_id: int) -> tuple[CachedRotationChannelBinding, ...]:
+        return await run_uow_with_retry(
+            lambda uow: uow.rotations.list_channel_bindings(server_id=server_id),
+            uow_factory=self._uow_factory,
+            idempotent=True,
+            operation_name="rotation_v2.load_server_channel_bindings",
         )
 
     def is_loaded(self) -> bool:
         """Returns True when the startup snapshot is loaded for the active DB client scope."""
         return self._cache.is_loaded()
 
-    def lookup_binding(self, *, server_id: int, channel_id: int) -> tuple[bool, CachedRotationChannelBinding | None]:
+    def lookup_binding(
+        self,
+        *,
+        server_id: int,
+        channel_id: int,
+    ) -> tuple[Literal[True], CachedRotationChannelBinding | None] | tuple[Literal[False], None]:
         """Synchronously returns `(True, binding_or_none)` on cache hit, or `(False, None)` on miss."""
-        found, bindings = self._cache.peek(server_id)
-        if not found or bindings is None:
+        peek = self._cache.peek(server_id)
+        if peek[0] is False:
             return False, None
-        return True, bindings.get(channel_id)
+        return True, peek[1].get(channel_id)
+
+    def peek_binding(self, *, server_id: int, channel_id: int) -> CachedRotationChannelBinding | None:
+        """Synchronously returns the cached binding for `(server_id, channel_id)`, or `None`."""
+        _, binding = self.lookup_binding(server_id=server_id, channel_id=channel_id)
+        return binding
 
     def peek_server_bindings(self, *, server_id: int) -> dict[int, CachedRotationChannelBinding] | None:
         """Synchronously returns a copy of `{channel_id: binding}` for `server_id`, or `None` on miss."""
-        found, bindings = self._cache.peek(server_id)
-        if not found or bindings is None:
+        peek = self._cache.peek(server_id)
+        if peek[0] is False:
             return None
-        return dict(bindings)
+        return dict(peek[1])
 
     def put_binding(
         self,
@@ -142,13 +185,30 @@ class RotationChannelCache:
         channel_id: int | None = None,
         scope: ClientCacheScope | None = None,
     ) -> bool:
-        """Removes cached bindings matching `rotation_id` or `channel_id`."""
+        """Removes cached bindings matching `rotation_id` or `channel_id`, invalidating on two-selector drift."""
         if rotation_id is None and channel_id is None:
             raise ValueError("Either rotation_id or channel_id must be provided")
+
+        drifted_in_cached_server = False
 
         def _apply(
             current: Mapping[int, CachedRotationChannelBinding],
         ) -> Mapping[int, CachedRotationChannelBinding] | None:
+            nonlocal drifted_in_cached_server
+            # When both selectors are given, invalidate the server map if either selector
+            # disagrees with the cached binding instead of deleting the wrong entry or
+            # leaving the server map clean after partial drift.
+            if rotation_id is not None and channel_id is not None:
+                channel_entry = current.get(channel_id)
+                if channel_entry is not None and channel_entry.rotation_id != rotation_id:
+                    drifted_in_cached_server = True
+                    return None
+                if any(
+                    existing.rotation_id == rotation_id and cached_channel_id != channel_id
+                    for cached_channel_id, existing in current.items()
+                ):
+                    drifted_in_cached_server = True
+                    return None
             remaining = {
                 cached_channel_id: existing
                 for cached_channel_id, existing in current.items()
@@ -161,7 +221,10 @@ class RotationChannelCache:
                 return None
             return MappingProxyType(remaining) if remaining else _EMPTY_CHANNEL_BINDINGS
 
-        return self._cache.update_if_cached(server_id, updater=_apply, scope=scope)
+        applied = self._cache.update_if_cached(server_id, updater=_apply, scope=scope)
+        if not applied and drifted_in_cached_server:
+            self._cache.invalidate(server_id, scope=scope)
+        return applied
 
     def invalidate_server(
         self,
@@ -179,14 +242,15 @@ class RotationChannelCache:
     async def load_all(
         self,
         *,
-        loader: Callable[[], Awaitable[tuple[CachedRotationChannelBinding, ...]]],
+        loader: ChannelBindingsLoader | None = None,
     ) -> int:
         """Loads all server channel bindings into the authoritative snapshot and returns row count."""
+        effective_loader = loader if loader is not None else self._load_all_from_uow
         total = 0
 
         async def _load() -> dict[int, Mapping[int, CachedRotationChannelBinding]]:
             nonlocal total
-            rows = await loader()
+            rows = await effective_loader()
             grouped: dict[int, list[CachedRotationChannelBinding]] = {}
             for binding in rows:
                 grouped.setdefault(binding.server_id, []).append(binding)
@@ -199,19 +263,19 @@ class RotationChannelCache:
         committed = await self._cache.load_all(loader=_load)
         return total if committed else 0
 
-    async def get_or_load_server_bindings(
+    async def _get_or_load_server_mapping(
         self,
         *,
         server_id: int,
-        loader: Callable[[], Awaitable[tuple[CachedRotationChannelBinding, ...]]],
-    ) -> dict[int, CachedRotationChannelBinding]:
-        """Returns `{channel_id: binding}` for `server_id`, invoking `loader` only on cache miss."""
+        loader: ChannelBindingsLoader | None = None,
+    ) -> Mapping[int, CachedRotationChannelBinding]:
+        effective_loader = loader if loader is not None else (lambda: self._load_server_from_uow(server_id=server_id))
 
         async def _load() -> Mapping[int, CachedRotationChannelBinding]:
-            rows = await loader()
+            rows = await effective_loader()
             return _build_server_binding_map(server_id=server_id, bindings=rows)
 
-        resolved = await self._cache.get_or_load(
+        return await self._cache.get_or_load(
             server_id,
             loader=_load,
             on_hit=lambda: increment_metric(
@@ -225,6 +289,15 @@ class RotationChannelCache:
                 user_type=MetricUserType.SYSTEM,
             ),
         )
+
+    async def get_or_load_server_bindings(
+        self,
+        *,
+        server_id: int,
+        loader: ChannelBindingsLoader | None = None,
+    ) -> dict[int, CachedRotationChannelBinding]:
+        """Returns `{channel_id: binding}` for `server_id`, invoking `loader` (or UoW) only on cache miss."""
+        resolved = await self._get_or_load_server_mapping(server_id=server_id, loader=loader)
         return dict(resolved)
 
     async def get_or_load_binding(
@@ -232,8 +305,75 @@ class RotationChannelCache:
         *,
         server_id: int,
         channel_id: int,
-        loader: Callable[[], Awaitable[tuple[CachedRotationChannelBinding, ...]]],
+        loader: ChannelBindingsLoader | None = None,
     ) -> CachedRotationChannelBinding | None:
         """Returns the cached binding for `(server_id, channel_id)`, loading the server map on miss."""
-        server_map = await self.get_or_load_server_bindings(server_id=server_id, loader=loader)
+        server_map = await self._get_or_load_server_mapping(server_id=server_id, loader=loader)
         return server_map.get(channel_id)
+
+    async def run_mutation[R](
+        self,
+        *,
+        server_id: int,
+        operation: Callable[[RotationUnitOfWork], Awaitable[R]],
+        on_commit: Callable[[R, ClientCacheScope], object],
+        idempotent: bool = False,
+        operation_name: str | None = None,
+        on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
+        uow_factory: RotationUnitOfWorkFactory | None = None,
+    ) -> R:
+        """Serializes a `server_id` UoW mutation under the server lock and updates or invalidates cache.
+
+        `on_commit` runs only when the returning attempt called `await uow.commit()`. If an earlier
+        retry attempt committed or failed ambiguously and the final attempt returned without committing,
+        the server cache is invalidated and `on_ambiguous_error` is invoked instead.
+
+        Because the per-server lock is non-reentrant, `operation` must read from `uow` rather than
+        calling `get_or_load_*` or nesting `run_mutation` for the same `server_id`, and should avoid
+        slow external or Discord I/O while holding the lock.
+        """
+        effective_factory = uow_factory if uow_factory is not None else self._uow_factory
+        resolved_name = format_operation_name(operation, operation_name=operation_name)
+
+        def _on_outcome(outcome: UowRetryOutcome[R], scope: ClientCacheScope) -> None:
+            if outcome.committed:
+                on_commit(outcome.value, scope)
+                return
+            if outcome.had_ambiguous_commit:
+                # An earlier retry attempt committed or failed ambiguously before a later attempt
+                # returned cleanly without committing, so cached state can no longer be trusted.
+                self._cache.invalidate(server_id, scope=scope)
+                if on_ambiguous_error is not None:
+                    try:
+                        on_ambiguous_error(scope)
+                    except Exception:
+                        logger.warning(
+                            "Failed to run rotation v2 on_ambiguous_error callback",
+                            exc_info=True,
+                        )
+
+        outcome = await self._cache.run_serialized_mutation(
+            server_id,
+            runner=lambda: run_uow_with_retry_outcome(
+                operation,
+                uow_factory=effective_factory,
+                idempotent=idempotent,
+                operation_name=resolved_name,
+            ),
+            on_commit=_on_outcome,
+            on_ambiguous_error=on_ambiguous_error,
+        )
+        return outcome.value
+
+
+_default_channel_cache: Final[RotationChannelCache] = RotationChannelCache()
+
+
+def get_rotation_channel_cache() -> RotationChannelCache:
+    """Returns the process-wide default `RotationChannelCache` instance."""
+    return _default_channel_cache
+
+
+def clear_rotation_channel_cache(*, scope: ClientCacheScope | None = None) -> bool:
+    """Clears the process-wide default `RotationChannelCache` instance."""
+    return _default_channel_cache.clear(scope=scope)

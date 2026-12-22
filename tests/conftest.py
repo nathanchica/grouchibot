@@ -3,12 +3,14 @@ from collections.abc import AsyncIterator, Iterator
 import pytest
 
 from data.rotation.cache import clear_rotation_channel_cache
+from data.rotation_v2.cache import clear_rotation_channel_cache as clear_rotation_v2_channel_cache
 from data.server_config.cache import clear_server_config_cache
 from data.timeout.cache import clear_user_timeout_cache
 from services.classicrank.actions import clear_classicrank_caches
 from services.classicrank.client import close_classicrank_client
 from services.party.scheduler import set_party_expiration_scheduler
 from services.rotation_hooks import clear_rotation_hook_listeners
+from services.rotation_v2.sticky import clear_sticky_board_store
 from utils.avatars import clear_avatar_cache
 from utils.experimentation import FeatureFlag
 from utils.metrics import set_metrics_collector
@@ -69,6 +71,16 @@ def _reset_restriction_caches() -> Iterator[None]:
     clear_server_config_cache()
     clear_user_timeout_cache()
     clear_rotation_channel_cache()
+
+
+@pytest.fixture(autouse=True)
+def _reset_rotation_v2_runtime_caches() -> Iterator[None]:
+    """Ensures rotation v2 default channel cache and sticky board store never leak across tests."""
+    clear_rotation_v2_channel_cache()
+    clear_sticky_board_store()
+    yield
+    clear_rotation_v2_channel_cache()
+    clear_sticky_board_store()
 
 
 @pytest.fixture(autouse=True)

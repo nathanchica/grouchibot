@@ -9,7 +9,12 @@ from data.common.errors import (
     PG_UNIQUE_VIOLATION_SQLSTATE,
     is_commit_ambiguous_error,
 )
-from data.rotation_v2.uow import SqlAlchemyRotationUnitOfWork, run_uow_with_retry
+from data.rotation_v2.uow import (
+    SqlAlchemyRotationUnitOfWork,
+    UowRetryOutcome,
+    run_uow_with_retry,
+    run_uow_with_retry_outcome,
+)
 from tests.data.helpers import FakePGError
 from tests.data.rotation_v2.repo_helpers import make_mock_session
 
@@ -286,3 +291,153 @@ async def test_uow_post_commit_close_error_and_retry_guards(caplog: pytest.LogCa
     assert idem_post_calls == 2
     assert any("test_uow_post_commit_close_error_and_retry_guards" in record.getMessage() for record in caplog.records)
     assert not any("run_uow_with_retry" in record.getMessage() for record in caplog.records)
+
+
+async def test_run_uow_with_retry_marks_post_commit_errors_ambiguous():
+    # Single-attempt post-commit regular exception is marked commit-ambiguous.
+    def _simple_factory():
+        return SqlAlchemyRotationUnitOfWork(session_factory=make_mock_session)
+
+    async def _commit_then_fail(active_uow):
+        await active_uow.commit()
+        raise RuntimeError("post commit logic boom")
+
+    with pytest.raises(RuntimeError, match="post commit logic boom") as single_exc:
+        await run_uow_with_retry(
+            _commit_then_fail,
+            uow_factory=_simple_factory,
+            idempotent=False,
+            max_attempts=2,
+            initial_wait_seconds=0,
+            max_wait_seconds=0,
+            jitter_seconds=0,
+        )
+    assert is_commit_ambiguous_error(exc=single_exc.value) is True
+
+    # Under idempotent=True, commit on attempt 1 followed by a pre-commit failure on attempt 2
+    # is still marked commit-ambiguous so caches invalidate.
+    calls = 0
+
+    async def _commit_then_retry_fail(active_uow):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            await active_uow.commit()
+            raise ConnectionResetError("ack drop")
+        raise RuntimeError("attempt 2 boom")
+
+    with pytest.raises(RuntimeError, match="attempt 2 boom") as retry_exc:
+        await run_uow_with_retry(
+            _commit_then_retry_fail,
+            uow_factory=_simple_factory,
+            idempotent=True,
+            max_attempts=2,
+            initial_wait_seconds=0,
+            max_wait_seconds=0,
+            jitter_seconds=0,
+        )
+    assert calls == 2
+    assert is_commit_ambiguous_error(exc=retry_exc.value) is True
+
+    # Pre-commit rollback failure is NOT marked commit-ambiguous.
+    async def _pre_commit_fail(_active_uow):
+        raise ValueError("validation failed before commit")
+
+    with pytest.raises(ValueError, match="validation failed before commit") as pre_exc:
+        await run_uow_with_retry(
+            _pre_commit_fail,
+            uow_factory=_simple_factory,
+            idempotent=False,
+            max_attempts=2,
+            initial_wait_seconds=0,
+            max_wait_seconds=0,
+            jitter_seconds=0,
+        )
+    assert is_commit_ambiguous_error(exc=pre_exc.value) is False
+
+
+async def test_run_uow_with_retry_outcome_and_ambiguous_retry_latching():
+    def _simple_factory():
+        return SqlAlchemyRotationUnitOfWork(session_factory=make_mock_session)
+
+    # Normal committed execution reports committed=True and had_ambiguous_commit=False.
+    async def _commit_op(active_uow):
+        await active_uow.commit()
+        return "saved"
+
+    committed_outcome = await run_uow_with_retry_outcome(_commit_op, uow_factory=_simple_factory)
+    assert committed_outcome == UowRetryOutcome(value="saved", committed=True, had_ambiguous_commit=False)
+
+    # Clean uncommitted return reports committed=False and had_ambiguous_commit=False.
+    uncommitted_outcome = await run_uow_with_retry_outcome(
+        lambda _active_uow: _return_async("noop"),
+        uow_factory=_simple_factory,
+    )
+    assert uncommitted_outcome == UowRetryOutcome(value="noop", committed=False, had_ambiguous_commit=False)
+
+    # Under idempotent=True, attempt 1 failing ambiguously during session.commit() followed by
+    # a pre-commit definite error on attempt 2 must still mark the final error commit-ambiguous.
+    fail_attempts = 0
+
+    def _ambiguous_first_commit_factory():
+        nonlocal fail_attempts
+        fail_attempts += 1
+        s = make_mock_session()
+        if fail_attempts == 1:
+            s.commit.side_effect = ConnectionResetError("ack lost")
+        return SqlAlchemyRotationUnitOfWork(session_factory=lambda: s)
+
+    async def _commit_first_then_precommit_fail(active_uow):
+        if fail_attempts == 1:
+            await active_uow.commit()
+        raise ValueError("attempt 2 definite error")
+
+    with pytest.raises(ValueError, match="attempt 2 definite error") as latched_exc:
+        await run_uow_with_retry(
+            _commit_first_then_precommit_fail,
+            uow_factory=_ambiguous_first_commit_factory,
+            idempotent=True,
+            max_attempts=2,
+            initial_wait_seconds=0,
+            max_wait_seconds=0,
+            jitter_seconds=0,
+        )
+    assert fail_attempts == 2
+    assert is_commit_ambiguous_error(exc=latched_exc.value) is True
+
+    # Under idempotent=True, attempt 1 failing ambiguously during commit() followed by an
+    # uncommitted clean return on attempt 2 reports had_ambiguous_commit=True.
+    return_attempts = 0
+
+    def _ambiguous_then_noop_factory():
+        nonlocal return_attempts
+        return_attempts += 1
+        s = make_mock_session()
+        if return_attempts == 1:
+            s.commit.side_effect = ConnectionResetError("ack lost")
+        return SqlAlchemyRotationUnitOfWork(session_factory=lambda: s)
+
+    async def _commit_first_then_return_noop(active_uow):
+        if return_attempts == 1:
+            await active_uow.commit()
+        return "already_applied"
+
+    ambiguous_return = await run_uow_with_retry_outcome(
+        _commit_first_then_return_noop,
+        uow_factory=_ambiguous_then_noop_factory,
+        idempotent=True,
+        max_attempts=2,
+        initial_wait_seconds=0,
+        max_wait_seconds=0,
+        jitter_seconds=0,
+    )
+    assert return_attempts == 2
+    assert ambiguous_return == UowRetryOutcome(
+        value="already_applied",
+        committed=False,
+        had_ambiguous_commit=True,
+    )
+
+
+async def _return_async[T](value: T) -> T:
+    return value

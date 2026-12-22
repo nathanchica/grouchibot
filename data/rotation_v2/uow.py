@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import timedelta
 from types import TracebackType
 from typing import Self
@@ -31,6 +32,15 @@ from data.rotation_v2.repositories.wakes import (
 )
 
 logger = logging.getLogger("grouchibot.data.rotation_v2.uow")
+
+
+@dataclass(frozen=True, slots=True)
+class UowRetryOutcome[T]:
+    """Result and commit state returned by `run_uow_with_retry_outcome`."""
+
+    value: T
+    committed: bool
+    had_ambiguous_commit: bool = False
 
 
 class SqlAlchemyRotationUnitOfWork:
@@ -226,6 +236,76 @@ class SqlAlchemyRotationUnitOfWork:
         return self._require_repo(self._wakes)
 
 
+async def run_uow_with_retry_outcome[T](
+    operation: Callable[[RotationUnitOfWork], Awaitable[T]],
+    *,
+    uow_factory: Callable[[], RotationUnitOfWork] | None = None,
+    idempotent: bool = False,
+    max_attempts: int | None = None,
+    initial_wait_seconds: float | None = None,
+    max_wait_seconds: float | None = None,
+    jitter_seconds: float | None = None,
+    operation_name: str | None = None,
+) -> UowRetryOutcome[T]:
+    """Runs `operation` inside a fresh Unit of Work per attempt and reports its commit outcome."""
+    factory = uow_factory if uow_factory is not None else SqlAlchemyRotationUnitOfWork
+    attempt_committed = False
+    # Tracks whether any attempt either committed or raised a commit-ambiguous error.
+    ever_commit_uncertain = False
+
+    async def _run() -> T:
+        nonlocal attempt_committed, ever_commit_uncertain
+        attempt_committed = False
+        try:
+            async with factory() as uow:
+                try:
+                    return await operation(uow)
+                finally:
+                    # Capture commit state before __aexit__ clears internal UoW flags.
+                    attempt_committed = uow.is_committed
+                    if attempt_committed:
+                        ever_commit_uncertain = True
+        except Exception as exc:
+            # Latch ambiguity immediately because session.commit() raises before setting is_committed.
+            if is_commit_ambiguous_error(exc=exc):
+                ever_commit_uncertain = True
+            raise
+
+    def _should_retry(exc: BaseException) -> bool:
+        if attempt_committed and not idempotent:
+            return False
+        return is_retryable_database_error(
+            exc=exc,
+            allow_connection_errors=idempotent or not is_commit_ambiguous_error(exc=exc),
+        )
+
+    try:
+        result = await run_with_retry(
+            _run,
+            kind="DB UnitOfWork",
+            should_retry=_should_retry,
+            max_attempts=max_attempts,
+            initial_wait_seconds=initial_wait_seconds,
+            max_wait_seconds=max_wait_seconds,
+            jitter_seconds=jitter_seconds,
+            operation_name=format_operation_name(operation, operation_name=operation_name),
+        )
+    except Exception as exc:
+        # Once any attempt committed or saw an ambiguous commit failure, a later error
+        # cannot be treated as a clean rollback by caches.
+        if ever_commit_uncertain and not is_commit_ambiguous_error(exc=exc):
+            marked = mark_commit_ambiguous(exc)
+            if marked is not exc:
+                raise marked from exc
+        raise
+
+    return UowRetryOutcome(
+        value=result,
+        committed=attempt_committed,
+        had_ambiguous_commit=ever_commit_uncertain and not attempt_committed,
+    )
+
+
 async def run_uow_with_retry[T](
     operation: Callable[[RotationUnitOfWork], Awaitable[T]],
     *,
@@ -238,34 +318,14 @@ async def run_uow_with_retry[T](
     operation_name: str | None = None,
 ) -> T:
     """Runs `operation` inside a fresh Unit of Work per attempt with transient DB retry safety."""
-    factory = uow_factory if uow_factory is not None else SqlAlchemyRotationUnitOfWork
-    attempt_committed = False
-
-    async def _run() -> T:
-        nonlocal attempt_committed
-        attempt_committed = False
-        async with factory() as uow:
-            try:
-                return await operation(uow)
-            finally:
-                # Capture commit state before __aexit__ clears internal UoW flags.
-                attempt_committed = uow.is_committed
-
-    def _should_retry(exc: BaseException) -> bool:
-        if attempt_committed and not idempotent:
-            return False
-        return is_retryable_database_error(
-            exc=exc,
-            allow_connection_errors=idempotent or not is_commit_ambiguous_error(exc=exc),
-        )
-
-    return await run_with_retry(
-        _run,
-        kind="DB UnitOfWork",
-        should_retry=_should_retry,
+    outcome = await run_uow_with_retry_outcome(
+        operation,
+        uow_factory=uow_factory,
+        idempotent=idempotent,
         max_attempts=max_attempts,
         initial_wait_seconds=initial_wait_seconds,
         max_wait_seconds=max_wait_seconds,
         jitter_seconds=jitter_seconds,
-        operation_name=format_operation_name(operation, operation_name=operation_name),
+        operation_name=operation_name,
     )
+    return outcome.value
