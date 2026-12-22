@@ -21,7 +21,12 @@ from data.availability.types import (
     UserAvailabilitySnapshot,
     WeeklyAvailabilityWindow,
 )
-from data.classicrank.types import ClassicRankCharacter
+from data.classicrank.types import (
+    ClassicRankCharacter,
+    ClassicRankGuild,
+    ClassicRankGuildPower,
+    ClassicRankGuildRosterMember,
+)
 from data.common.types import SnowflakeInput, UUIDInput
 from data.daily_levelup.constants import (
     DAILY_LEVELUP_MAX_ALLOWED_ROLES,
@@ -124,6 +129,10 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "get_classicrank_daily_history_for_day",
         "get_latest_prior_classicrank_history",
         "get_daily_levelup_post_server_ids",
+        "get_classicrank_guild",
+        "get_classicrank_guild_daily_snapshots_for_day",
+        "get_latest_prior_classicrank_guild_daily_snapshots",
+        "get_classicrank_guild_roster_snapshots_by_ids",
     },
     "data.classicrank.mutations": {
         "delete_classicrank_character",
@@ -134,6 +143,20 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "create_classicrank_daily_histories",
         "create_classicrank_daily_history",
         "create_daily_levelup_post",
+        "upsert_classicrank_guild",
+        "record_classicrank_guild_daily_snapshot",
+    },
+    "data.guild_roster_watch.queries": {
+        "get_guild_roster_watch_config",
+        "get_active_guild_roster_watch_configs",
+        "get_guild_roster_watch_post_server_ids",
+    },
+    "data.guild_roster_watch.mutations": {
+        "update_guild_roster_watch_config",
+        "register_watched_guild",
+        "remove_watched_guild",
+        "delete_guild_roster_watch_config",
+        "create_guild_roster_watch_post",
     },
     "data.daily_levelup.queries": {
         "get_daily_levelup_config",
@@ -310,6 +333,24 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "insert_classicrank_daily_history_rows",
         "insert_classicrank_daily_history_row",
         "insert_daily_levelup_post_row",
+        "select_classicrank_guild",
+        "upsert_classicrank_guild_row",
+        "replace_classicrank_guild_roster_members",
+        "insert_classicrank_guild_roster_snapshot_row",
+        "select_classicrank_guild_daily_snapshots_for_day",
+        "select_latest_prior_classicrank_guild_daily_snapshots",
+        "select_classicrank_guild_roster_snapshots_by_ids",
+    },
+    "data.guild_roster_watch.executors": {
+        "select_guild_roster_watch_config",
+        "select_active_guild_roster_watch_configs",
+        "lock_guild_roster_watch_for_update",
+        "upsert_guild_roster_watch_config_row",
+        "insert_watched_guild_row",
+        "delete_watched_guild_row",
+        "delete_guild_roster_watch_config_row",
+        "select_guild_roster_watch_post_server_ids",
+        "insert_guild_roster_watch_post_row",
     },
     "data.daily_levelup.executors": {
         "select_daily_levelup_config",
@@ -800,6 +841,9 @@ def test_metrics_result_and_input_dataclasses_are_frozen():
             "level",
             95,
         ),
+        (ClassicRankGuildPower(score=41.27, rank=415), "score", 99.0),
+        (ClassicRankGuildRosterMember(name="Lumi", level=54), "level", 55),
+        (ClassicRankGuild(world="windia", name="ChaneI", members=1), "members", 2),
         (counter_in, "delta", 5),
         (actor_in, "user_id", 999),
         (actor_day, "user_id", 999),

@@ -2,6 +2,7 @@ from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Protocol
 
+from sqlalchemy.exc import NoResultFound
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.classicrank import executors
@@ -10,22 +11,26 @@ from data.classicrank.cache import (
     invalidate_classicrank_character_cache,
     put_cached_classicrank_character,
 )
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD, ClassicRankGuildSnapshotKind
 from data.classicrank.models import (
     ClassicRankCharacterRecord,
     ClassicRankDailyHistoryRecord,
+    ClassicRankGuildRecord,
+    ClassicRankGuildRosterSnapshotRecord,
     DailyLevelupPostRecord,
 )
-from data.classicrank.types import ClassicRankCharacter
+from data.classicrank.types import ClassicRankCharacter, ClassicRankGuild
 from data.classicrank.validators import (
     CreateClassicRankDailyHistoriesInput,
     CreateClassicRankDailyHistoryInput,
     CreateDailyLevelupPostInput,
     DeleteClassicRankCharacterInput,
     DeleteClassicRankCharactersInput,
+    RecordClassicRankGuildDailySnapshotInput,
     UpsertClassicRankCharacterInput,
     UpsertClassicRankCharactersInput,
     UpsertClassicRankDailyHistoryInput,
+    UpsertClassicRankGuildInput,
     ValidatedClassicRankCharacterUpsert,
 )
 from data.client import ClientCacheScope
@@ -293,6 +298,86 @@ async def handle_create_daily_levelup_post(
             utc_day=params.utc_day,
             levelup_count=params.levelup_count,
             posted_at=params.posted_at,
+        )
+
+    return await run_transaction(_write, idempotent=True)
+
+
+async def handle_upsert_classicrank_guild(
+    *,
+    guild: ClassicRankGuild,
+    curr_time: datetime,
+) -> ClassicRankGuildRecord:
+    """Validates and atomically upserts a guild's metadata and latest roster members."""
+    params = UpsertClassicRankGuildInput.model_validate({"guild": guild, "curr_time": curr_time})
+
+    async def _write(session: AsyncSession) -> ClassicRankGuildRecord:
+        # Phase 1: Upsert the parent guild row so roster foreign keys are always satisfied.
+        await executors.upsert_classicrank_guild_row(
+            session=session,
+            guild=params.guild,
+            curr_time=params.curr_time,
+        )
+        # Phase 2: Replace latest roster members, then reload the guild with its fresh roster.
+        await executors.replace_classicrank_guild_roster_members(
+            session=session,
+            world=params.guild.world,
+            normalized_guild_name=params.guild.normalized_name,
+            members=params.guild.roster,
+        )
+        session.expire_all()
+        reloaded = await executors.select_classicrank_guild(
+            session=session,
+            world=params.guild.world,
+            normalized_name=params.guild.normalized_name,
+            include_roster=True,
+        )
+        if reloaded is None:
+            raise NoResultFound(
+                f"ClassicRankGuildRecord missing after upsert for {params.guild.world}/{params.guild.normalized_name}"
+            )
+        return reloaded
+
+    return await run_transaction(_write, idempotent=True)
+
+
+async def handle_record_classicrank_guild_daily_snapshot(
+    *,
+    guild: ClassicRankGuild,
+    utc_day: date,
+    curr_time: datetime,
+) -> ClassicRankGuildRosterSnapshotRecord | None:
+    """Validates and atomically persists guild metadata, latest roster, and today's daily snapshot."""
+    params = RecordClassicRankGuildDailySnapshotInput.model_validate(
+        {
+            "guild": guild,
+            "utc_day": utc_day,
+            "curr_time": curr_time,
+        }
+    )
+
+    async def _write(session: AsyncSession) -> ClassicRankGuildRosterSnapshotRecord | None:
+        # Phase 1: Update latest guild metadata and roster members for public display queries.
+        await executors.upsert_classicrank_guild_row(
+            session=session,
+            guild=params.guild,
+            curr_time=params.curr_time,
+        )
+        await executors.replace_classicrank_guild_roster_members(
+            session=session,
+            world=params.guild.world,
+            normalized_guild_name=params.guild.normalized_name,
+            members=params.guild.roster,
+        )
+        # Phase 2: Insert today's immutable daily snapshot without overwriting any existing row.
+        return await executors.insert_classicrank_guild_roster_snapshot_row(
+            session=session,
+            world=params.guild.world,
+            normalized_guild_name=params.guild.normalized_name,
+            snapshot_kind=ClassicRankGuildSnapshotKind.DAILY,
+            utc_day=params.utc_day,
+            captured_at=params.curr_time,
+            member_names=[member.name for member in params.guild.roster],
         )
 
     return await run_transaction(_write, idempotent=True)

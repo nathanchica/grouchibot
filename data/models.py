@@ -7,11 +7,19 @@ from data.availability.models import (
 from data.classicrank.models import (
     ClassicRankCharacterRecord,
     ClassicRankDailyHistoryRecord,
+    ClassicRankGuildRecord,
+    ClassicRankGuildRosterMemberRecord,
+    ClassicRankGuildRosterSnapshotRecord,
     DailyLevelupPostRecord,
 )
 from data.common.models import Base
 from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevelupRole
 from data.fame.models import FameMessage, FameMessageTarget, FameTransaction, UserFameTotal
+from data.guild_roster_watch.models import (
+    GuildRosterWatchPostRecord,
+    ServerGuildRosterWatchConfig,
+    ServerGuildRosterWatchGuild,
+)
 from data.metrics.models import UsageDailyActor, UsageDailyCounter, UsageDailySnapshot
 from data.party.models import Party, PartyLeader, PartyMember
 from data.rotation.models import (
@@ -32,10 +40,14 @@ __all__ = [
     "Base",
     "ClassicRankCharacterRecord",
     "ClassicRankDailyHistoryRecord",
+    "ClassicRankGuildRecord",
+    "ClassicRankGuildRosterMemberRecord",
+    "ClassicRankGuildRosterSnapshotRecord",
     "DailyLevelupPostRecord",
     "FameMessage",
     "FameMessageTarget",
     "FameTransaction",
+    "GuildRosterWatchPostRecord",
     "Party",
     "PartyLeader",
     "PartyMember",
@@ -50,6 +62,8 @@ __all__ = [
     "ServerConfigRole",
     "ServerDailyLevelupConfig",
     "ServerDailyLevelupRole",
+    "ServerGuildRosterWatchConfig",
+    "ServerGuildRosterWatchGuild",
     "UsageDailyActor",
     "UsageDailyCounter",
     "UsageDailySnapshot",

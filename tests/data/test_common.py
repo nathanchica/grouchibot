@@ -64,6 +64,7 @@ from data.common.validators import (
     normalize_single_line,
     str_enum_validator,
     strip_unsafe_chars,
+    validate_non_negative_float,
 )
 from data.party.constants import PartyKind
 from data.rotation.constants import RotationStatus
@@ -558,3 +559,14 @@ def test_str_enum_column_constraint_option():
 
     with pytest.raises(ValueError, match="constraint_name is required"):
         str_enum_column(PartyKind, create_constraint=True)
+
+
+def test_validate_non_negative_float():
+    assert validate_non_negative_float(value=0, name="score") == 0.0
+    assert validate_non_negative_float(value=0.0, name="score") == 0.0
+    assert validate_non_negative_float(value=41.27, name="score") == 41.27
+    assert validate_non_negative_float(value=5, name="score") == 5.0
+
+    for bad in (True, False, -0.001, -1, float("nan"), float("inf"), float("-inf"), "1.0", None, 10**400):
+        with pytest.raises(ValueError, match="score must be a non-negative finite number"):
+            validate_non_negative_float(value=bad, name="score")

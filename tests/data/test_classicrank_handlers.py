@@ -721,3 +721,194 @@ async def test_daily_history_and_post_mutations_validate_dedupe_and_normalize_tz
         await create_daily_levelup_post(server_id=0, utc_day=today, levelup_count=1, posted_at=recorded_utc)
     with pytest.raises(ValidationError):
         await create_daily_levelup_post(server_id=111, utc_day=today, levelup_count=-1, posted_at=recorded_utc)
+
+
+async def test_classicrank_guild_handlers_and_validation(monkeypatch: pytest.MonkeyPatch):
+    from sqlalchemy.exc import NoResultFound
+
+    from data.classicrank.constants import ClassicRankGuildSnapshotKind
+    from data.classicrank.models import (
+        ClassicRankGuildRecord,
+        ClassicRankGuildRosterSnapshotRecord,
+    )
+    from data.classicrank.mutations import (
+        record_classicrank_guild_daily_snapshot,
+        upsert_classicrank_guild,
+    )
+    from data.classicrank.queries import (
+        get_classicrank_guild,
+        get_classicrank_guild_daily_snapshots_for_day,
+        get_classicrank_guild_roster_snapshots_by_ids,
+        get_latest_prior_classicrank_guild_daily_snapshots,
+    )
+    from data.classicrank.types import (
+        ClassicRankGuild,
+        ClassicRankGuildPower,
+        ClassicRankGuildRosterMember,
+    )
+
+    t0 = datetime(2026, 12, 22, 0, 5, 0, tzinfo=UTC)
+    today = date(2026, 12, 22)
+    guild = ClassicRankGuild(
+        world="windia",
+        name="ChaneI",
+        display_name="Chanel",
+        members=1,
+        guild_power=ClassicRankGuildPower(score=41.27, rank=415),
+        roster=(ClassicRankGuildRosterMember(name="Lumi", world="windia", level=54),),
+    )
+    guild_row = ClassicRankGuildRecord(world="windia", normalized_name="chanei", name="ChaneI", members=1)
+    snap_row = ClassicRankGuildRosterSnapshotRecord(
+        id=1,
+        world="windia",
+        normalized_guild_name="chanei",
+        snapshot_kind=ClassicRankGuildSnapshotKind.DAILY,
+        utc_day=today,
+        captured_at=t0,
+        member_count=1,
+        member_names=["Lumi"],
+    )
+
+    monkeypatch.setattr(executors, "select_classicrank_guild", AsyncMock(return_value=guild_row))
+    monkeypatch.setattr(
+        executors,
+        "select_classicrank_guild_daily_snapshots_for_day",
+        AsyncMock(return_value={"chanei": snap_row}),
+    )
+    monkeypatch.setattr(
+        executors,
+        "select_latest_prior_classicrank_guild_daily_snapshots",
+        AsyncMock(return_value={"chanei": snap_row}),
+    )
+    monkeypatch.setattr(
+        executors,
+        "select_classicrank_guild_roster_snapshots_by_ids",
+        AsyncMock(return_value={1: snap_row}),
+    )
+    monkeypatch.setattr(executors, "upsert_classicrank_guild_row", AsyncMock(return_value=guild_row))
+    monkeypatch.setattr(executors, "replace_classicrank_guild_roster_members", AsyncMock())
+    monkeypatch.setattr(executors, "insert_classicrank_guild_roster_snapshot_row", AsyncMock(return_value=snap_row))
+
+    assert await get_classicrank_guild(name="  chanei  ", include_roster=True) is guild_row
+    assert await get_classicrank_guild_daily_snapshots_for_day(normalized_guild_names=[], utc_day=today) == {}
+    assert await get_classicrank_guild_daily_snapshots_for_day(
+        normalized_guild_names=["ChaneI"],
+        utc_day=today,
+    ) == {"chanei": snap_row}
+    assert await get_latest_prior_classicrank_guild_daily_snapshots(normalized_guild_names=[], before_day=today) == {}
+    assert await get_latest_prior_classicrank_guild_daily_snapshots(
+        normalized_guild_names=["ChaneI"],
+        before_day=today,
+    ) == {"chanei": snap_row}
+    assert await get_classicrank_guild_roster_snapshots_by_ids(snapshot_ids=[]) == {}
+    assert await get_classicrank_guild_roster_snapshots_by_ids(snapshot_ids=[1, 1]) == {1: snap_row}
+
+    assert await upsert_classicrank_guild(guild=guild, curr_time=t0) is guild_row
+    assert await record_classicrank_guild_daily_snapshot(guild=guild, utc_day=today, curr_time=t0) is snap_row
+
+    # Reload missing after guild upsert raises NoResultFound.
+    monkeypatch.setattr(executors, "select_classicrank_guild", AsyncMock(return_value=None))
+    with pytest.raises(NoResultFound, match="ClassicRankGuildRecord missing after upsert"):
+        await upsert_classicrank_guild(guild=guild, curr_time=t0)
+
+    # Validation checks: roster world mismatch, non-finite float, invalid URL, bad snapshot IDs.
+    with pytest.raises(ValidationError, match="world"):
+        await upsert_classicrank_guild(
+            guild=ClassicRankGuild(
+                world="windia",
+                name="ChaneI",
+                roster=(ClassicRankGuildRosterMember(name="Lumi", world="zenith"),),
+            ),
+            curr_time=t0,
+        )
+    with pytest.raises(ValidationError):
+        await upsert_classicrank_guild(
+            guild=ClassicRankGuild(
+                world="windia",
+                name="ChaneI",
+                guild_power=ClassicRankGuildPower(score=float("nan")),
+            ),
+            curr_time=t0,
+        )
+    with pytest.raises(ValidationError):
+        await upsert_classicrank_guild(
+            guild=ClassicRankGuild(world="windia", name="ChaneI", url="javascript:alert(1)"),
+            curr_time=t0,
+        )
+    with pytest.raises(ValidationError):
+        await get_classicrank_guild_roster_snapshots_by_ids(snapshot_ids=[0])
+
+    # Dict inputs are rejected on iterable fields, overflowing ints raise ValidationError, and invisible
+    # optional display names clear to None.
+    with pytest.raises(ValidationError, match="normalized_guild_names must be an iterable"):
+        await get_classicrank_guild_daily_snapshots_for_day(
+            normalized_guild_names={"chanei": 1},  # type: ignore[arg-type]
+            utc_day=today,
+        )
+    with pytest.raises(ValidationError, match="snapshot_ids must be an iterable"):
+        await get_classicrank_guild_roster_snapshots_by_ids(snapshot_ids={1: "a"})  # type: ignore[arg-type]
+    with pytest.raises(ValidationError, match="guild_masters must be an iterable"):
+        await upsert_classicrank_guild(
+            guild=ClassicRankGuild(world="windia", name="ChaneI", guild_masters={"Leader": 1}),  # type: ignore[arg-type]
+            curr_time=t0,
+        )
+    with pytest.raises(ValidationError, match="roster must be an iterable"):
+        await upsert_classicrank_guild(
+            guild=ClassicRankGuild(world="windia", name="ChaneI", roster={"Lumi": 1}),  # type: ignore[arg-type]
+            curr_time=t0,
+        )
+    with pytest.raises(ValidationError):
+        await upsert_classicrank_guild(
+            guild=ClassicRankGuild(
+                world="windia",
+                name="ChaneI",
+                guild_power=ClassicRankGuildPower(score=10**400),
+            ),
+            curr_time=t0,
+        )
+    from data.classicrank.validators import ValidatedClassicRankGuildUpsert
+
+    cleared_display = ValidatedClassicRankGuildUpsert.from_guild(
+        item=ClassicRankGuild(world="windia", name="ChaneI", display_name="\u200b")
+    )
+    assert cleared_display.display_name is None
+
+    # Canonical guild name enforces URL-path safety, while banner display_name stays permissive.
+    banner_display = ValidatedClassicRankGuildUpsert.from_guild(
+        item=ClassicRankGuild(world="windia", name="ChaneI", display_name="Chanel / NA #1?")
+    )
+    assert banner_display.display_name == "Chanel / NA #1?"
+    for unsafe_name in (
+        "Bad/Name",
+        "Bad\\Name",
+        "Bad?Name",
+        "Bad#Name",
+        "Bad%Name",
+        ".",
+        "..",
+        "tab\tname",
+        "nbsp\u00a0name",
+        "ctrl\x00char",
+        "zwj\u200dchar",
+    ):
+        with pytest.raises(ValidationError):
+            await upsert_classicrank_guild(
+                guild=ClassicRankGuild(world="windia", name=unsafe_name),
+                curr_time=t0,
+            )
+
+    # Read lookup by guild name stays permissive so legacy rows can still be queried.
+    monkeypatch.setattr(executors, "select_classicrank_guild", AsyncMock(return_value=guild_row))
+    assert await get_classicrank_guild(name="Legacy/Name") is guild_row
+
+    # PlainDate rejects datetime inputs across guild snapshot queries and mutations.
+    invalid_day: Any = t0
+    with pytest.raises(ValidationError):
+        await get_classicrank_guild_daily_snapshots_for_day(normalized_guild_names=["chanei"], utc_day=invalid_day)
+    with pytest.raises(ValidationError):
+        await get_latest_prior_classicrank_guild_daily_snapshots(
+            normalized_guild_names=["chanei"],
+            before_day=invalid_day,
+        )
+    with pytest.raises(ValidationError):
+        await record_classicrank_guild_daily_snapshot(guild=guild, utc_day=invalid_day, curr_time=t0)

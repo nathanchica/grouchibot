@@ -5,6 +5,8 @@ from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.classicrank.models import (
     ClassicRankCharacterRecord,
     ClassicRankDailyHistoryRecord,
+    ClassicRankGuildRecord,
+    ClassicRankGuildRosterSnapshotRecord,
     DailyLevelupPostRecord,
 )
 from data.classicrank.mutation_handlers import (
@@ -13,11 +15,13 @@ from data.classicrank.mutation_handlers import (
     handle_create_daily_levelup_post,
     handle_delete_classicrank_character,
     handle_delete_classicrank_characters,
+    handle_record_classicrank_guild_daily_snapshot,
     handle_upsert_classicrank_character,
     handle_upsert_classicrank_characters,
     handle_upsert_classicrank_daily_history,
+    handle_upsert_classicrank_guild,
 )
-from data.classicrank.types import ClassicRankCharacter
+from data.classicrank.types import ClassicRankCharacter, ClassicRankGuild
 
 
 async def upsert_classicrank_character(
@@ -198,4 +202,47 @@ async def create_daily_levelup_post(
         utc_day=utc_day,
         levelup_count=levelup_count,
         posted_at=posted_at,
+    )
+
+
+async def upsert_classicrank_guild(
+    *,
+    guild: ClassicRankGuild,
+    curr_time: datetime,
+) -> ClassicRankGuildRecord:
+    """Inserts or updates a ClassicRank guild's metadata and replaces its latest roster members.
+
+    Args:
+        guild: Guild metadata and roster payload to persist.
+        curr_time: Current UTC timestamp written to `fetched_at`, `updated_at`, and `created_at` (on insert).
+
+    Returns:
+        The persisted `ClassicRankGuildRecord` with `roster_members` loaded.
+    """
+    return await handle_upsert_classicrank_guild(
+        guild=guild,
+        curr_time=curr_time,
+    )
+
+
+async def record_classicrank_guild_daily_snapshot(
+    *,
+    guild: ClassicRankGuild,
+    utc_day: date,
+    curr_time: datetime,
+) -> ClassicRankGuildRosterSnapshotRecord | None:
+    """Persists latest guild metadata/roster and idempotently inserts today's daily roster snapshot.
+
+    Args:
+        guild: Guild metadata and roster payload captured for `utc_day`.
+        utc_day: Target UTC calendar date for the daily snapshot.
+        curr_time: Current UTC timestamp written to guild timestamps and snapshot `captured_at`.
+
+    Returns:
+        The newly inserted daily `ClassicRankGuildRosterSnapshotRecord`, or `None` if already recorded.
+    """
+    return await handle_record_classicrank_guild_daily_snapshot(
+        guild=guild,
+        utc_day=utc_day,
+        curr_time=curr_time,
     )

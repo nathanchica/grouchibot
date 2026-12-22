@@ -42,6 +42,19 @@ def validate_positive_float(*, value: float, name: str) -> float:
     return float(value)
 
 
+def validate_non_negative_float(*, value: object, name: str) -> float:
+    """Checks that `value` is a finite non-negative number (rejecting booleans and overflow)."""
+    if not is_strict_number(value):
+        raise ValueError(f"{name} must be a non-negative finite number")
+    try:
+        result = float(value)
+    except OverflowError as err:
+        raise ValueError(f"{name} must be a non-negative finite number") from err
+    if not math.isfinite(result) or result < 0:
+        raise ValueError(f"{name} must be a non-negative finite number")
+    return result
+
+
 def build_field_error(
     *,
     error_type: StrEnum,

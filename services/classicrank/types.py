@@ -5,6 +5,7 @@ from enum import StrEnum
 
 from data.classicrank.types import ClassicRankCharacter as ClassicRankCharacter
 from data.classicrank.validators import normalize_classicrank_character_name_key
+from data.common.validators import normalize_nfc_name_key
 from services.classicrank.errors import ClassicRankError
 
 
@@ -22,6 +23,32 @@ class ClassicRankApiBatch:
 
     characters: tuple[ClassicRankCharacter, ...]
     source_as_of: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ClassicRankGuildSearchMatch:
+    """Summary guild row returned by the ClassicRank guild search endpoint."""
+
+    world: str
+    name: str
+    classicrank_id: int | None = None
+    members: int | None = None
+    url: str | None = None
+
+    @property
+    def normalized_name(self) -> str:
+        """Returns the case-insensitive NFC-normalized lookup key for `name`."""
+        return normalize_nfc_name_key(name=self.name)
+
+
+@dataclass(frozen=True, slots=True)
+class ClassicRankGuildSearchResult:
+    """Guild exact-name search result including optional `meta.close_matches` suggestions."""
+
+    world: str
+    query: str
+    matches: tuple[ClassicRankGuildSearchMatch, ...] = ()
+    close_matches: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

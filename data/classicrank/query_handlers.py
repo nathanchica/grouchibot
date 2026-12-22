@@ -9,12 +9,21 @@ from data.classicrank.cache import (
     get_cached_classicrank_characters,
 )
 from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
-from data.classicrank.models import ClassicRankCharacterRecord, ClassicRankDailyHistoryRecord
+from data.classicrank.models import (
+    ClassicRankCharacterRecord,
+    ClassicRankDailyHistoryRecord,
+    ClassicRankGuildRecord,
+    ClassicRankGuildRosterSnapshotRecord,
+)
 from data.classicrank.validators import (
     GetClassicRankCharacterInput,
     GetClassicRankCharactersInput,
     GetClassicRankDailyHistoryForDayInput,
+    GetClassicRankGuildDailySnapshotsForDayInput,
+    GetClassicRankGuildInput,
+    GetClassicRankGuildRosterSnapshotsByIdsInput,
     GetDailyLevelupPostServerIdsInput,
+    GetLatestPriorClassicRankGuildDailySnapshotsInput,
     GetLatestPriorClassicRankHistoryInput,
 )
 from data.common.retry import run_read
@@ -162,6 +171,100 @@ async def handle_get_daily_levelup_post_server_ids(*, utc_day: date) -> set[int]
         return await executors.select_daily_levelup_post_server_ids(
             session=session,
             utc_day=params.utc_day,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_classicrank_guild(
+    *,
+    name: str,
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+    include_roster: bool = False,
+) -> ClassicRankGuildRecord | None:
+    """Validates inputs and returns a stored ClassicRank guild snapshot."""
+    params = GetClassicRankGuildInput(world=world, name=name, include_roster=include_roster)
+
+    async def _read(session: AsyncSession) -> ClassicRankGuildRecord | None:
+        return await executors.select_classicrank_guild(
+            session=session,
+            world=params.world,
+            normalized_name=params.normalized_name,
+            include_roster=params.include_roster,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_classicrank_guild_daily_snapshots_for_day(
+    *,
+    normalized_guild_names: Sequence[str],
+    utc_day: date,
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+) -> dict[str, ClassicRankGuildRosterSnapshotRecord]:
+    """Validates inputs and reads daily guild roster snapshots for `utc_day`."""
+    params = GetClassicRankGuildDailySnapshotsForDayInput.model_validate(
+        {
+            "world": world,
+            "normalized_guild_names": normalized_guild_names,
+            "utc_day": utc_day,
+        }
+    )
+    if not params.normalized_guild_names:
+        return {}
+
+    async def _read(session: AsyncSession) -> dict[str, ClassicRankGuildRosterSnapshotRecord]:
+        return await executors.select_classicrank_guild_daily_snapshots_for_day(
+            session=session,
+            world=params.world,
+            normalized_guild_names=params.normalized_guild_names,
+            utc_day=params.utc_day,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_latest_prior_classicrank_guild_daily_snapshots(
+    *,
+    normalized_guild_names: Sequence[str],
+    before_day: date,
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+) -> dict[str, ClassicRankGuildRosterSnapshotRecord]:
+    """Validates inputs and reads each guild's latest daily snapshot strictly before `before_day`."""
+    params = GetLatestPriorClassicRankGuildDailySnapshotsInput.model_validate(
+        {
+            "world": world,
+            "normalized_guild_names": normalized_guild_names,
+            "before_day": before_day,
+        }
+    )
+    if not params.normalized_guild_names:
+        return {}
+
+    async def _read(session: AsyncSession) -> dict[str, ClassicRankGuildRosterSnapshotRecord]:
+        return await executors.select_latest_prior_classicrank_guild_daily_snapshots(
+            session=session,
+            world=params.world,
+            normalized_guild_names=params.normalized_guild_names,
+            before_day=params.before_day,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_classicrank_guild_roster_snapshots_by_ids(
+    *,
+    snapshot_ids: Sequence[int],
+) -> dict[int, ClassicRankGuildRosterSnapshotRecord]:
+    """Validates IDs and reads guild roster snapshot records keyed by snapshot ID."""
+    params = GetClassicRankGuildRosterSnapshotsByIdsInput.model_validate({"snapshot_ids": snapshot_ids})
+    if not params.snapshot_ids:
+        return {}
+
+    async def _read(session: AsyncSession) -> dict[int, ClassicRankGuildRosterSnapshotRecord]:
+        return await executors.select_classicrank_guild_roster_snapshots_by_ids(
+            session=session,
+            snapshot_ids=params.snapshot_ids,
         )
 
     return await run_read(_read)
