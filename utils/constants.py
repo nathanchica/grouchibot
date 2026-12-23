@@ -14,3 +14,9 @@ MAX_SMALLINT: Final[int] = (1 << 15) - 1
 # Signed 64-bit integer (PostgreSQL BIGINT) bounds used to validate Discord snowflake IDs and numeric DB fields.
 MIN_BIGINT: Final[int] = -(1 << 63)
 MAX_BIGINT: Final[int] = (1 << 63) - 1
+
+# Common Unicode punctuation and invisible characters used in Discord formatting and mention escaping.
+UNICODE_BULLET: Final[str] = "\u2022"
+UNICODE_ELLIPSIS: Final[str] = "\u2026"
+UNICODE_EM_DASH: Final[str] = "\u2014"
+UNICODE_ZERO_WIDTH_SPACE: Final[str] = "\u200b"
