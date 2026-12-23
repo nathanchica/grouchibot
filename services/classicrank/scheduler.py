@@ -1,14 +1,11 @@
-import asyncio
-import inspect
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Final
 
 import discord
 
-from core.maintenance import get_next_utc_day_delay_seconds
 from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.classicrank.models import ClassicRankDailyHistoryRecord
 from data.classicrank.mutations import create_daily_levelup_post
@@ -44,31 +41,27 @@ from services.classicrank.daily_levelups import (
     collect_registered_character_entries,
     post_guild_daily_levelups,
 )
+from services.classicrank.scheduler_common import (
+    DAILY_UTC_GRACE_WINDOW,
+    DAILY_UTC_RETRY_BACKOFF_SECONDS,
+    PendingGuildTarget,
+    compute_utc_grace_sleep_seconds,
+    get_utc_day_start,
+    is_within_utc_grace_window,
+    partition_pending_guilds,
+    resolve_loop_now,
+    sleep_with,
+    validate_grace_window,
+    wait_for_bot_ready,
+    will_retry_fit_in_grace_window,
+)
 from services.common import resolve_now
-from utils.discord import GuildLookupStatus, resolve_cached_guild
 
 logger = logging.getLogger(__name__)
 
 # Catch up after a restart only during the first UTC hour so daytime restarts never post stale resets.
-DAILY_LEVELUP_GRACE_WINDOW: Final[timedelta] = timedelta(hours=1)
-DAILY_LEVELUP_RETRY_BACKOFF_SECONDS: Final[float] = 600.0
-
-
-@dataclass(frozen=True, slots=True)
-class _PendingGuildTarget:
-    """Cached Discord guild paired with its active daily level-up configuration."""
-
-    guild: discord.Guild
-    config: ServerDailyLevelupConfig
-
-
-@dataclass(frozen=True, slots=True)
-class _PendingGuildPartition:
-    """Pending guild configurations partitioned by bot cache availability."""
-
-    deliverable: tuple[_PendingGuildTarget, ...] = ()
-    missing_guild_ids: tuple[int, ...] = ()
-    unavailable_guild_ids: tuple[int, ...] = ()
+DAILY_LEVELUP_GRACE_WINDOW: Final[timedelta] = DAILY_UTC_GRACE_WINDOW
+DAILY_LEVELUP_RETRY_BACKOFF_SECONDS: Final[float] = DAILY_UTC_RETRY_BACKOFF_SECONDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,85 +93,6 @@ class _CapturePhaseResult:
         return self.abort_status is not None
 
 
-def _resolve_loop_now(*, now_fn: Callable[[], datetime] | None) -> datetime:
-    if now_fn is None or now_fn is resolve_now:
-        return resolve_now()
-    return resolve_now(curr_time=now_fn())
-
-
-async def _sleep_with(*, delay: float, sleep_fn: Callable[[float], Awaitable[None]] | None) -> None:
-    if sleep_fn is None:
-        await asyncio.sleep(delay)
-    else:
-        await sleep_fn(delay)
-
-
-def _validate_grace_window(*, grace_window: timedelta) -> timedelta:
-    if grace_window <= timedelta(0):
-        raise ValueError("grace_window must be a positive timedelta")
-    if grace_window > timedelta(days=1):
-        raise ValueError("grace_window must not exceed 24 hours")
-    return grace_window
-
-
-def _get_utc_day_start(*, curr_time: datetime) -> datetime:
-    utc_time = resolve_now(curr_time=curr_time)
-    return datetime(utc_time.year, utc_time.month, utc_time.day, tzinfo=UTC)
-
-
-def is_within_daily_levelup_grace_window(
-    *,
-    curr_time: datetime,
-    grace_window: timedelta = DAILY_LEVELUP_GRACE_WINDOW,
-) -> bool:
-    """Returns True when `curr_time` falls within `[00:00:00 UTC, grace_window)` of its UTC date."""
-    validated_window = _validate_grace_window(grace_window=grace_window)
-    utc_time = resolve_now(curr_time=curr_time)
-    day_start = _get_utc_day_start(curr_time=utc_time)
-    return day_start <= utc_time < (day_start + validated_window)
-
-
-def _will_retry_fit_in_grace_window(
-    *,
-    curr_time: datetime,
-    grace_end: datetime,
-    retry_backoff_seconds: float,
-) -> bool:
-    utc_time = resolve_now(curr_time=curr_time)
-    return (utc_time + timedelta(seconds=retry_backoff_seconds)) < grace_end
-
-
-def compute_daily_levelup_sleep_seconds(
-    *,
-    started_at: datetime,
-    finished_at: datetime,
-    should_retry: bool,
-    retry_backoff_seconds: float = DAILY_LEVELUP_RETRY_BACKOFF_SECONDS,
-    grace_window: timedelta = DAILY_LEVELUP_GRACE_WINDOW,
-) -> float:
-    """Computes sleep duration until either the next grace-window retry or next UTC 00:00:01."""
-    validated_backoff = validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
-    validated_window = _validate_grace_window(grace_window=grace_window)
-    started_utc = resolve_now(curr_time=started_at)
-    finished_utc = resolve_now(curr_time=finished_at)
-
-    next_utc_day_delay = get_next_utc_day_delay_seconds(
-        started_at=started_utc,
-        finished_at=finished_utc,
-    )
-    if not should_retry:
-        return next_utc_day_delay
-
-    grace_end = _get_utc_day_start(curr_time=started_utc) + validated_window
-    if _will_retry_fit_in_grace_window(
-        curr_time=finished_utc,
-        grace_end=grace_end,
-        retry_backoff_seconds=validated_backoff,
-    ):
-        return min(validated_backoff, next_utc_day_delay)
-    return next_utc_day_delay
-
-
 async def _reconcile_unrecorded_sent_posts(
     *,
     entries: Sequence[UnrecordedDailyLevelupPost],
@@ -204,49 +118,9 @@ async def _reconcile_unrecorded_sent_posts(
     return remaining
 
 
-def _partition_pending_guilds(
-    *,
-    bot: discord.Client,
-    pending_configs: Sequence[ServerDailyLevelupConfig],
-    utc_day: date,
-) -> _PendingGuildPartition:
-    """Partitions pending guild configs into cached deliverable targets, missing guilds, and Discord outages."""
-    deliverable: list[_PendingGuildTarget] = []
-    missing_guild_ids: list[int] = []
-    unavailable_guild_ids: list[int] = []
-
-    for cfg in pending_configs:
-        lookup = resolve_cached_guild(bot=bot, guild_id=cfg.server_id)
-        if lookup.status is GuildLookupStatus.MISSING:
-            missing_guild_ids.append(cfg.server_id)
-        elif lookup.status is GuildLookupStatus.UNAVAILABLE:
-            unavailable_guild_ids.append(cfg.server_id)
-        elif lookup.guild is not None:
-            deliverable.append(_PendingGuildTarget(guild=lookup.guild, config=cfg))
-
-    if missing_guild_ids:
-        logger.debug(
-            "Skipping daily level-up delivery for guild(s) not in bot cache on %s: %s",
-            utc_day.isoformat(),
-            ", ".join(str(guild_id) for guild_id in missing_guild_ids),
-        )
-    if unavailable_guild_ids:
-        logger.warning(
-            "Deferring daily level-up delivery for temporarily unavailable guild(s) on %s: %s",
-            utc_day.isoformat(),
-            ", ".join(str(guild_id) for guild_id in unavailable_guild_ids),
-        )
-
-    return _PendingGuildPartition(
-        deliverable=tuple(deliverable),
-        missing_guild_ids=tuple(missing_guild_ids),
-        unavailable_guild_ids=tuple(unavailable_guild_ids),
-    )
-
-
 async def _deliver_single_guild_post(
     *,
-    target: _PendingGuildTarget,
+    target: PendingGuildTarget[ServerDailyLevelupConfig],
     utc_day: date,
     curr_time: datetime,
     world: str,
@@ -288,10 +162,12 @@ async def _deliver_pending_guild_posts(
     today_history: Mapping[str, ClassicRankDailyHistoryRecord],
 ) -> _GuildDeliveryBatchResult:
     """Pre-fetches shared prior-day history once, then posts level-up announcements per available guild."""
-    partition = _partition_pending_guilds(
+    partition = partition_pending_guilds(
         bot=bot,
         pending_configs=pending_configs,
         utc_day=utc_day,
+        feature_label="daily level-up",
+        get_server_id=lambda cfg: cfg.server_id,
     )
     if not partition.deliverable:
         return _GuildDeliveryBatchResult(
@@ -377,7 +253,7 @@ async def _capture_and_resolve_today_history(
 
     # Evaluate the retry deadline against the post-capture clock so pass and loop agree at grace-end boundaries.
     finished_at = finish_time_fn()
-    if _will_retry_fit_in_grace_window(
+    if will_retry_fit_in_grace_window(
         curr_time=finished_at,
         grace_end=grace_end,
         retry_backoff_seconds=retry_backoff_seconds,
@@ -427,6 +303,33 @@ def _collect_unrecorded_sent_posts(
     return tuple(updated)
 
 
+def is_within_daily_levelup_grace_window(
+    *,
+    curr_time: datetime,
+    grace_window: timedelta = DAILY_LEVELUP_GRACE_WINDOW,
+) -> bool:
+    """Returns True when `curr_time` falls within `[00:00:00 UTC, grace_window)` of its UTC date."""
+    return is_within_utc_grace_window(curr_time=curr_time, grace_window=grace_window)
+
+
+def compute_daily_levelup_sleep_seconds(
+    *,
+    started_at: datetime,
+    finished_at: datetime,
+    should_retry: bool,
+    retry_backoff_seconds: float = DAILY_LEVELUP_RETRY_BACKOFF_SECONDS,
+    grace_window: timedelta = DAILY_LEVELUP_GRACE_WINDOW,
+) -> float:
+    """Computes sleep duration until either the next grace-window retry or next UTC 00:00:01."""
+    return compute_utc_grace_sleep_seconds(
+        started_at=started_at,
+        finished_at=finished_at,
+        should_retry=should_retry,
+        retry_backoff_seconds=retry_backoff_seconds,
+        grace_window=grace_window,
+    )
+
+
 async def run_daily_levelup_pass(
     *,
     bot: discord.Client,
@@ -441,25 +344,25 @@ async def run_daily_levelup_pass(
     now_fn: Callable[[], datetime] | None = None,
 ) -> DailyLevelupPassResult:
     """Runs one grace-window daily history capture and pending per-server announcement delivery pass."""
-    validated_window = _validate_grace_window(grace_window=grace_window)
+    validated_window = validate_grace_window(grace_window=grace_window)
     validated_backoff = validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
     normalized_world = normalize_classicrank_world(world=world)
 
-    utc_time = resolve_now(curr_time=curr_time) if curr_time is not None else _resolve_loop_now(now_fn=now_fn)
+    utc_time = resolve_now(curr_time=curr_time) if curr_time is not None else resolve_loop_now(now_fn=now_fn)
     utc_day = utc_time.date()
-    grace_end = _get_utc_day_start(curr_time=utc_time) + validated_window
+    grace_end = get_utc_day_start(curr_time=utc_time) + validated_window
     # Keep older unrecorded entries queued across UTC midnight until their DB rows are persisted.
     remaining_unrecorded: list[UnrecordedDailyLevelupPost] = list(unrecorded_sent_posts)
 
     def _resolve_pass_finish_time() -> datetime:
         if now_fn is not None:
-            return _resolve_loop_now(now_fn=now_fn)
+            return resolve_loop_now(now_fn=now_fn)
         if curr_time is not None:
             return utc_time
         return resolve_now()
 
     def _can_retry_at(*, at_time: datetime) -> bool:
-        return _will_retry_fit_in_grace_window(
+        return will_retry_fit_in_grace_window(
             curr_time=at_time,
             grace_end=grace_end,
             retry_backoff_seconds=validated_backoff,
@@ -655,7 +558,7 @@ async def run_daily_levelup_loop(
     sleep_fn: Callable[[float], Awaitable[None]] | None = None,
 ) -> None:
     """Runs daily ClassicRank history capture and level-up posts at 00:00 UTC with startup grace catch-up."""
-    validated_window = _validate_grace_window(grace_window=grace_window)
+    validated_window = validate_grace_window(grace_window=grace_window)
     validated_backoff = validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
     normalized_world = normalize_classicrank_world(world=world)
     last_completed_capture_day: date | None = None
@@ -664,15 +567,11 @@ async def run_daily_levelup_loop(
 
     while not bot.is_closed():
         # Wait until Discord's guild and member cache is ready before reading member roles/channels.
-        wait_until_ready = getattr(bot, "wait_until_ready", None)
-        if callable(wait_until_ready):
-            ready_awaitable = wait_until_ready()
-            if inspect.isawaitable(ready_awaitable):
-                await ready_awaitable
+        await wait_for_bot_ready(bot=bot)
         if bot.is_closed():
             break
 
-        started_at = _resolve_loop_now(now_fn=clock)
+        started_at = resolve_loop_now(now_fn=clock)
         pass_result = await run_daily_levelup_pass(
             bot=bot,
             connect_db=connect_db,
@@ -691,9 +590,7 @@ async def run_daily_levelup_loop(
         if bot.is_closed():
             break
 
-        finished_at = (
-            pass_result.finished_at if pass_result.finished_at is not None else _resolve_loop_now(now_fn=clock)
-        )
+        finished_at = pass_result.finished_at if pass_result.finished_at is not None else resolve_loop_now(now_fn=clock)
         should_retry = pass_result.status in (
             DailyLevelupPassStatus.RETRY_TRANSIENT_FAILURE,
             DailyLevelupPassStatus.SKIPPED_BOT_NOT_READY,
@@ -705,4 +602,4 @@ async def run_daily_levelup_loop(
             retry_backoff_seconds=validated_backoff,
             grace_window=validated_window,
         )
-        await _sleep_with(delay=delay, sleep_fn=sleep_fn)
+        await sleep_with(delay=delay, sleep_fn=sleep_fn)
