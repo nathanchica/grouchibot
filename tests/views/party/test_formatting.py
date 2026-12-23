@@ -334,7 +334,7 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
     assert format_party_self_header(party=party_with_temp, note="Saved!") == "## [zak] Zakum Run\nSaved!"
     assert (
         format_party_self_passport_header(user_id="200", display_name="Bob_Test")
-        == f"### [Bob\\_Test](https://discord.com/users/200){'\u2003' * 12}\u200b"
+        == f"### [Bob_Test](https://discord.com/users/200){'\u2003' * 12}\u200b"
     )
     assert (
         format_party_self_passport_header(user_id="200", display_name="A" * 40)
@@ -1177,11 +1177,11 @@ def test_format_party_availability_header_entry_and_body() -> None:
 
     now_result = PartyAvailabilityResult(summary=summary, target_utc=target_utc, is_now=True)
     now_header = format_party_availability_header(result=now_result)
-    assert now_header == f"## [zak\\_1] Zakum \\*Squad\\* \\[A\\]\n-# Available now • <t:{epoch}:F>"
+    assert now_header == f"## [zak_1] Zakum \\*Squad\\* \\[A\\]\n-# Available now • <t:{epoch}:F>"
 
     future_result = PartyAvailabilityResult(summary=summary, target_utc=target_utc, is_now=False)
     future_header = format_party_availability_header(result=future_result)
-    assert future_header == f"## [zak\\_1] Zakum \\*Squad\\* \\[A\\]\n-# Available at <t:{epoch}:F> (<t:{epoch}:R>)"
+    assert future_header == f"## [zak_1] Zakum \\*Squad\\* \\[A\\]\n-# Available at <t:{epoch}:F> (<t:{epoch}:R>)"
 
     full_entry = AvailablePartyMemberEntry(
         user_id=100,
