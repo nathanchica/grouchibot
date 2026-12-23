@@ -4,6 +4,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Final, NoReturn, Self
 from uuid import UUID
 
@@ -485,6 +486,30 @@ async def ensure_leader_or_admin_in_uow(
         alias=rotation.alias,
         is_leaderless=(len(leaders) == 0),
         requires_admin=False,
+    )
+
+
+async def ensure_user_in_roster_in_uow(
+    *,
+    uow: RotationUnitOfWork,
+    server_id: int,
+    rotation: RotationRecord,
+    user_id: int,
+    curr_time: datetime,
+    action: str,
+) -> None:
+    """Checks targeted user membership without loading the full rotation roster."""
+    memberships = await uow.roster.list_user_memberships(
+        user_id=user_id,
+        curr_time=curr_time,
+        server_id=server_id,
+    )
+    if any(ref.rotation_id == rotation.id and ref.is_roster_member for ref in memberships):
+        return
+    raise RotationV2ServiceError.user_not_in_roster(
+        user_id=user_id,
+        alias=rotation.alias,
+        action=action,
     )
 
 

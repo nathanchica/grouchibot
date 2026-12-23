@@ -93,6 +93,8 @@ class VacateBlocksSpec:
     fill_reason: RotationFillReason | None = None
     requested_by_user_id: int | None = None
     excluded_user_ids: frozenset[int] = frozenset()
+    # Users excluded only from immediate fill pings (not rotation-wide auto-scheduling).
+    fill_excluded_user_ids: frozenset[int] = frozenset()
     reschedule_future: bool = True
     open_imminent_fills: bool = True
 
@@ -114,10 +116,14 @@ class VacateBlocksSpec:
         frozen_excluded = frozenset(self.excluded_user_ids)
         for uid in frozen_excluded:
             validate_positive_snowflake(value=uid, field_name="excluded_user_id")
+        frozen_fill_excluded = frozenset(self.fill_excluded_user_ids)
+        for uid in frozen_fill_excluded:
+            validate_positive_snowflake(value=uid, field_name="fill_excluded_user_id")
         if self.open_imminent_fills and self.fill_reason is None:
             raise ValueError("fill_reason is required when open_imminent_fills is True")
         object.__setattr__(self, "blocks_to_vacate", tuple(self.blocks_to_vacate))
         object.__setattr__(self, "excluded_user_ids", frozen_excluded)
+        object.__setattr__(self, "fill_excluded_user_ids", frozen_fill_excluded)
         object.__setattr__(self, "now_utc", ensure_utc_datetime(self.now_utc))
 
 
@@ -672,6 +678,7 @@ async def vacate_blocks_in_uow(
         )
 
     # Phase 6: Reconcile any unvacated NEEDS_COVER blocks left behind by partially vacated cover windows.
+    all_fill_excluded_user_ids = spec.excluded_user_ids | spec.fill_excluded_user_ids
     opened_fills_list: list[OpenedFillRequest] = []
     effect_groups: list[Sequence[NonChannelPostCommitEffect]] = []
     shrunken_fills, shrunken_wakes = await _reconcile_partial_holder_fills_in_uow(
@@ -683,7 +690,7 @@ async def vacate_blocks_in_uow(
         current_block=current_block,
         now_utc=now,
         open_imminent_fills=spec.open_imminent_fills,
-        excluded_user_ids=spec.excluded_user_ids,
+        excluded_user_ids=all_fill_excluded_user_ids,
         membership=membership,
         candidate_loader=candidate_loader,
         preloaded_candidates=preloaded_candidates,
@@ -727,7 +734,9 @@ async def vacate_blocks_in_uow(
         assert spec.fill_reason is not None
         # Exclude both explicit callers' exclusions and every user whose imminent block was
         # just vacated on that slot so they are not pinged to cover the gap they just opened.
-        excluded_by_slot: dict[UUID, set[int]] = {slot_id: set(spec.excluded_user_ids) for slot_id in imminent_slot_ids}
+        excluded_by_slot: dict[UUID, set[int]] = {
+            slot_id: set(all_fill_excluded_user_ids) for slot_id in imminent_slot_ids
+        }
         for block in vacated_blocks:
             block_start = ensure_utc_datetime(block.block_start_utc)
             if current_block <= block_start < auto_start and block.slot_id in excluded_by_slot:

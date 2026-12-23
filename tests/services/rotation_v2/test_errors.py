@@ -1,10 +1,17 @@
 """Unit tests for `RotationV2ServiceError` codes, contexts, and constructors."""
 
+from datetime import UTC, datetime
 from uuid import uuid4
 
+from data.rotation_v2.constants import RotationCheckinStatus, RotationFillStatus
 from services.errors import ServiceError
 from services.rotation_v2.eligibility import RotationEligibilityFailure
-from services.rotation_v2.errors import RotationLastSlotTargetKind, RotationV2ErrorCode, RotationV2ServiceError
+from services.rotation_v2.errors import (
+    RotationDurationErrorReason,
+    RotationLastSlotTargetKind,
+    RotationV2ErrorCode,
+    RotationV2ServiceError,
+)
 
 
 def test_service_error_constructors_and_codes():
@@ -147,3 +154,109 @@ def test_step1_service_error_constructors_and_codes():
     assert RotationV2ServiceError.already_running(alias="main").context.alias == "main"
     assert RotationV2ServiceError.already_stopped(alias="main").context.alias == "main"
     assert RotationV2ServiceError.no_slots_configured(alias="main").context.alias == "main"
+
+
+def test_interactive_shift_service_error_constructors_and_codes():
+    rot_id = uuid4()
+    slot_id = uuid4()
+    checkin_id = uuid4()
+    fill_id = uuid4()
+    start = datetime(2026, 12, 23, 8, 0, tzinfo=UTC)
+    end = datetime(2026, 12, 23, 9, 0, tzinfo=UTC)
+
+    not_running = RotationV2ServiceError.rotation_not_running(alias="main", action="cover")
+    assert not_running.code is RotationV2ErrorCode.ROTATION_NOT_RUNNING
+    assert not_running.context.alias == "main"
+    assert not_running.context.action == "cover"
+
+    bad_duration = RotationV2ServiceError.invalid_duration(
+        reason=RotationDurationErrorReason.INVALID_UNTIL,
+        raw_value="until now",
+        max_hours=18,
+    )
+    assert bad_duration.code is RotationV2ErrorCode.INVALID_DURATION
+    assert bad_duration.context.duration_reason is RotationDurationErrorReason.INVALID_UNTIL
+    assert bad_duration.context.raw_value == "until now"
+    assert bad_duration.context.max_hours == 18
+
+    assert RotationV2ServiceError.checkin_not_found(checkin_id=checkin_id).context.checkin_id == checkin_id
+    resolved = RotationV2ServiceError.checkin_already_resolved(
+        checkin_id=checkin_id,
+        checkin_status=RotationCheckinStatus.CONFIRMED,
+    )
+    assert resolved.code is RotationV2ErrorCode.CHECKIN_ALREADY_RESOLVED
+    assert resolved.context.checkin_status is RotationCheckinStatus.CONFIRMED
+    wrong_user = RotationV2ServiceError.checkin_not_assigned_user(checkin_id=checkin_id, user_id=42)
+    assert wrong_user.code is RotationV2ErrorCode.CHECKIN_NOT_ASSIGNED_USER
+    assert wrong_user.context.user_id == 42
+
+    assert RotationV2ServiceError.no_scheduled_blocks(alias="main", user_id=42).code is (
+        RotationV2ErrorCode.NO_SCHEDULED_BLOCKS
+    )
+    assert RotationV2ServiceError.not_in_active_shift(alias="main", user_id=42).code is (
+        RotationV2ErrorCode.NOT_IN_ACTIVE_SHIFT
+    )
+    not_assigned = RotationV2ServiceError.cover_blocks_not_assigned(
+        alias="main",
+        user_id=42,
+        start_utc=start,
+        end_utc=end,
+    )
+    assert not_assigned.code is RotationV2ErrorCode.COVER_BLOCKS_NOT_ASSIGNED
+    assert not_assigned.context.start_utc == start
+    assert not_assigned.context.end_utc == end
+
+    already_cover = RotationV2ServiceError.cover_already_active(
+        alias="main",
+        slot_id=slot_id,
+        slot_name="Top",
+        team_name="Team 1",
+        fill_request_id=fill_id,
+    )
+    assert already_cover.code is RotationV2ErrorCode.COVER_ALREADY_ACTIVE
+    assert already_cover.context.fill_request_id == fill_id
+
+    assert RotationV2ServiceError.fill_request_not_found(fill_request_id=fill_id).context.fill_request_id == fill_id
+    closed_fill = RotationV2ServiceError.fill_request_already_closed(
+        fill_request_id=fill_id,
+        fill_status=RotationFillStatus.FILLED,
+    )
+    assert closed_fill.code is RotationV2ErrorCode.FILL_REQUEST_ALREADY_CLOSED
+    assert closed_fill.context.fill_status is RotationFillStatus.FILLED
+    assert RotationV2ServiceError.fill_request_not_holder_backed(fill_request_id=fill_id).code is (
+        RotationV2ErrorCode.FILL_REQUEST_NOT_HOLDER_BACKED
+    )
+    assert RotationV2ServiceError.fill_not_holder(fill_request_id=fill_id, user_id=42).code is (
+        RotationV2ErrorCode.FILL_NOT_HOLDER
+    )
+
+    assert RotationV2ServiceError.claim_gap_unavailable(
+        alias="main", slot_id=slot_id, fill_request_id=fill_id
+    ).code is (RotationV2ErrorCode.CLAIM_GAP_UNAVAILABLE)
+    assert RotationV2ServiceError.claim_window_not_imminent(alias="main", start_utc=start).code is (
+        RotationV2ErrorCode.CLAIM_WINDOW_NOT_IMMINENT
+    )
+    assert RotationV2ServiceError.claim_already_holder(alias="main", user_id=42).code is (
+        RotationV2ErrorCode.CLAIM_ALREADY_HOLDER
+    )
+    exceeds = RotationV2ServiceError.claim_exceeds_gap(
+        alias="main",
+        block_count=4,
+        max_blocks=2,
+        start_utc=start,
+        end_utc=end,
+    )
+    assert exceeds.code is RotationV2ErrorCode.CLAIM_EXCEEDS_GAP
+    assert exceeds.context.block_count == 4
+    assert exceeds.context.max_blocks == 2
+
+    conflict = RotationV2ServiceError.claim_user_conflict(
+        user_id=42,
+        start_utc=start,
+        conflict_rotation_id=rot_id,
+        conflict_alias="other",
+        alias="main",
+    )
+    assert conflict.code is RotationV2ErrorCode.CLAIM_USER_CONFLICT
+    assert conflict.context.conflict_rotation_id == rot_id
+    assert conflict.context.conflict_alias == "other"
