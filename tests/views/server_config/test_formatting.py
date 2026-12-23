@@ -137,6 +137,19 @@ def test_format_server_config_error_message_covers_all_supported_errors() -> Non
     )
     assert "at most 500 characters" in _format(ServerConfigError.daily_levelup_message_too_long(max_length=500))
     assert "at most 25 allowed roles" in _format(ServerConfigError.daily_levelup_too_many_roles(max_roles=25))
+
+    assert _format(ServerConfigError.guild_roster_watch_disabled()) == "This feature is currently disabled."
+    assert "text channel, announcement channel, or thread" in _format(
+        ServerConfigError.guild_roster_watch_channel_invalid(channel_id="456")
+    )
+    assert "Windia guild name" in _format(ServerConfigError.guild_roster_watch_guild_name_missing())
+    assert "at most 64 characters" in _format(ServerConfigError.guild_roster_watch_guild_name_too_long(max_length=64))
+    assert "Invalid guild name" in _format(
+        ServerConfigError.guild_roster_watch_guild_name_invalid(raw_value="bad/name")
+    )
+    already_msg = _format(ServerConfigError.guild_roster_watch_guild_already_registered(guild_name="*Star*"))
+    assert r"\*Star\*" in already_msg and "already registered" in already_msg
+    assert "at most 10 guilds" in _format(ServerConfigError.guild_roster_watch_too_many_guilds(max_guilds=10))
     assert seen_codes == set(ServerConfigErrorCode)
 
 

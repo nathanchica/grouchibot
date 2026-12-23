@@ -12,8 +12,8 @@ from data.daily_levelup.constants import (
     DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
     DEFAULT_DAILY_LEVELUP_MESSAGE,
 )
+from services.server_config.common import ALLOWED_ANNOUNCEMENT_CHANNEL_TYPES
 from services.server_config.daily_levelup import (
-    ALLOWED_DAILY_LEVELUP_CHANNEL_TYPES,
     get_server_daily_levelup_config,
     preview_daily_levelup_config,
     update_daily_levelup_allowed_roles,
@@ -53,7 +53,7 @@ class DailyLevelupChannelSelect(discord.ui.ChannelSelect["DailyLevelupConfigEdit
 
     def __init__(self, *, channel_id: int | None) -> None:
         super().__init__(
-            channel_types=list(ALLOWED_DAILY_LEVELUP_CHANNEL_TYPES),
+            channel_types=list(ALLOWED_ANNOUNCEMENT_CHANNEL_TYPES),
             placeholder="Select announcement channel (clear to unset)...",
             min_values=0,
             max_values=1,
