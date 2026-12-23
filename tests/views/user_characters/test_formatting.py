@@ -787,11 +787,37 @@ def test_unregistered_members_formatting_helpers() -> None:
         assert text == expected
         assert "\u2014" not in text
 
-    assert format_unregistered_member_row(user_id=101) == f"`{ROSTER_INDEX_PAD_CHAR}1` <@101>"
-    assert format_unregistered_member_row(user_id=101, index=99, index_width=3) == (
-        f"`{ROSTER_INDEX_PAD_CHAR}99` <@101>"
+    assert (
+        format_unregistered_member_row(user_id=101, display_name="Alice")
+        == f"`{ROSTER_INDEX_PAD_CHAR}1` [Alice](https://discord.com/users/101)"
     )
-    assert format_unregistered_member_row(user_id=101, index=100, index_width=3) == "`100` <@101>"
+    assert (
+        format_unregistered_member_row(user_id=101)
+        == f"`{ROSTER_INDEX_PAD_CHAR}1` [User 101](https://discord.com/users/101)"
+    )
+    assert (
+        format_unregistered_member_row(user_id=101, display_name="   ")
+        == f"`{ROSTER_INDEX_PAD_CHAR}1` [User 101](https://discord.com/users/101)"
+    )
+    assert (
+        format_unregistered_member_row(user_id=101, display_name="[Alice]* @everyone")
+        == f"`{ROSTER_INDEX_PAD_CHAR}1` [\\[Alice\\]\\* @\u200beveryone](https://discord.com/users/101)"
+    )
+    assert (
+        format_unregistered_member_row(user_id=101, display_name="VeryLongDisplayName", max_name_length=8)
+        == f"`{ROSTER_INDEX_PAD_CHAR}1` [VeryLon…](https://discord.com/users/101)"
+    )
+    assert (
+        format_unregistered_member_row(user_id=101, display_name="Alice", index=99, index_width=3)
+        == f"`{ROSTER_INDEX_PAD_CHAR}99` [Alice](https://discord.com/users/101)"
+    )
+    assert (
+        format_unregistered_member_row(user_id=101, display_name="Alice", index=100, index_width=3)
+        == "`100` [Alice](https://discord.com/users/101)"
+    )
+    for bad_max_len in (0, -1, True):
+        with pytest.raises(ValueError, match="max_length must be positive"):
+            format_unregistered_member_row(user_id=101, display_name="Alice", max_name_length=bad_max_len)
 
     assert format_unregistered_members_body(entries=(), empty_text="Empty") == "Empty"
 
@@ -803,7 +829,10 @@ def test_unregistered_members_formatting_helpers() -> None:
         empty_text="Empty",
         start_index=9,
     )
-    assert two_digit_body == f"`{ROSTER_INDEX_PAD_CHAR}9` <@1>\n`10` <@2>"
+    assert (
+        two_digit_body
+        == f"`{ROSTER_INDEX_PAD_CHAR}9` [Alice](https://discord.com/users/1)\n`10` [Bob](https://discord.com/users/2)"
+    )
 
     three_digit_body = format_unregistered_members_body(
         entries=(
@@ -813,7 +842,10 @@ def test_unregistered_members_formatting_helpers() -> None:
         empty_text="Empty",
         start_index=99,
     )
-    assert three_digit_body == f"`{ROSTER_INDEX_PAD_CHAR}99` <@1>\n`100` <@2>"
+    assert (
+        three_digit_body
+        == f"`{ROSTER_INDEX_PAD_CHAR}99` [Alice](https://discord.com/users/1)\n`100` [Bob](https://discord.com/users/2)"
+    )
     assert "\u2014" not in three_digit_body
 
     for bad_start in (0, -1, True):
