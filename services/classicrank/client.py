@@ -18,13 +18,26 @@ from data.classicrank.constants import (
     CLASSICRANK_TEXT_FIELD_MAX_LENGTH,
     CLASSICRANK_URL_MAX_LENGTH,
 )
+from data.classicrank.types import (
+    ClassicRankGuild,
+    ClassicRankGuildPower,
+    ClassicRankGuildRosterMember,
+)
 from data.classicrank.validators import (
+    ClassicRankGuildPathNameError,
+    normalize_bounded_classicrank_guild_name,
     normalize_bounded_classicrank_name,
     normalize_classicrank_character_name_key,
+    normalize_classicrank_guild_name_key,
+    normalize_classicrank_guild_path_name,
     normalize_classicrank_text,
     normalize_classicrank_world,
 )
-from data.common.validators import normalize_http_url, validate_positive_float
+from data.common.validators import (
+    normalize_http_url,
+    validate_non_negative_float,
+    validate_positive_float,
+)
 from services.classicrank.constants import (
     CLASSICRANK_API_KEY_ENV_VAR,
     CLASSICRANK_BASE_URL,
@@ -34,6 +47,7 @@ from services.classicrank.constants import (
     CLASSICRANK_DEFAULT_TIMEOUT_SECONDS,
     CLASSICRANK_DEFAULT_WORLD,
     CLASSICRANK_FREE_BATCH_LIMIT,
+    CLASSICRANK_GUILD_CLOSE_MATCHES_MAX,
     CLASSICRANK_KEYED_BATCH_FIELDS,
     CLASSICRANK_MAX_ERROR_BODY_BYTES,
     CLASSICRANK_MAX_RESPONSE_BYTES,
@@ -43,7 +57,12 @@ from services.classicrank.constants import (
     DEFAULT_CLASSICRANK_USER_AGENT,
 )
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
-from services.classicrank.types import ClassicRankApiBatch, ClassicRankCharacter
+from services.classicrank.types import (
+    ClassicRankApiBatch,
+    ClassicRankCharacter,
+    ClassicRankGuildSearchMatch,
+    ClassicRankGuildSearchResult,
+)
 from utils.constants import MAX_BIGINT, MIN_BIGINT
 from utils.validation import is_strict_int
 
@@ -96,6 +115,14 @@ def normalize_classicrank_lookup_name(*, raw_name: object) -> str:
         raise ClassicRankError.invalid_name(name=normalized, reason="too_long")
 
     return normalized
+
+
+def normalize_classicrank_guild_lookup_name(*, raw_name: object) -> str:
+    """Validates and NFC-normalizes a guild name for ClassicRank path and search lookups."""
+    try:
+        return normalize_classicrank_guild_path_name(raw_name=raw_name)
+    except ClassicRankGuildPathNameError as err:
+        raise ClassicRankError.invalid_name(name=err.name, reason=err.reason) from err
 
 
 def _parse_retry_after_seconds(*, value: str | None, curr_time: datetime | None = None) -> float | None:
@@ -201,13 +228,211 @@ def _parse_guild_name(*, value: object) -> str | None:
     return _parse_optional_text(value=value.get("name"))
 
 
-def _validate_non_negative_float(*, value: object, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        raise ValueError(f"{name} must be a non-negative finite number")
-    result = float(value)
-    if not math.isfinite(result) or result < 0:
-        raise ValueError(f"{name} must be a non-negative finite number")
-    return result
+def _parse_optional_non_negative_float(*, value: object) -> float | None:
+    try:
+        return validate_non_negative_float(value=value, name="value")
+    except ValueError:
+        return None
+
+
+def _resolve_payload_world(*, payload: dict[str, object], default_world: str) -> str:
+    expected_world = normalize_classicrank_world(world=default_world)
+    raw_world = _parse_optional_str(value=payload.get("world"))
+    if raw_world is None:
+        return expected_world
+    try:
+        world = normalize_classicrank_world(world=raw_world)
+    except ValueError:
+        return expected_world
+    if world != expected_world:
+        raise ClassicRankError.invalid_response(reason="world_mismatch", status_code=200)
+    return world
+
+
+def _parse_guild_power(*, value: object) -> ClassicRankGuildPower | None:
+    if not isinstance(value, dict):
+        return None
+    score = _parse_optional_non_negative_float(value=value.get("score"))
+    rank = _parse_optional_int(value=value.get("rank"), min_value=1, max_value=MAX_BIGINT)
+    world_rank = _parse_optional_int(value=value.get("world_rank"), min_value=1, max_value=MAX_BIGINT)
+    rank_yesterday = _parse_optional_int(value=value.get("rank_yesterday"), min_value=1, max_value=MAX_BIGINT)
+    if score is None and rank is None and world_rank is None and rank_yesterday is None:
+        return None
+    return ClassicRankGuildPower(
+        score=score,
+        rank=rank,
+        world_rank=world_rank,
+        rank_yesterday=rank_yesterday,
+    )
+
+
+def _parse_guild_roster_member_payload(*, payload: object, default_world: str) -> ClassicRankGuildRosterMember:
+    if not isinstance(payload, dict):
+        raise ClassicRankError.invalid_response(reason="invalid_roster_member_payload", status_code=200)
+
+    raw_name = _parse_optional_str(value=payload.get("name"))
+    if raw_name is None:
+        raise ClassicRankError.invalid_response(reason="missing_roster_member_name", status_code=200)
+    name = _parse_valid_character_name(value=raw_name)
+    if name is None:
+        raise ClassicRankError.invalid_response(reason="invalid_roster_member_name", status_code=200)
+
+    world = _resolve_payload_world(payload=payload, default_world=default_world)
+    raw_guild_master = payload.get("guild_master")
+    raw_seen_in_game = payload.get("seen_in_game")
+    raw_probably_left = payload.get("probably_left")
+
+    return ClassicRankGuildRosterMember(
+        name=name,
+        world=world,
+        level=_parse_optional_int(value=payload.get("level"), min_value=0, max_value=MAX_BIGINT),
+        job=_parse_optional_text(value=payload.get("job")),
+        role=_parse_optional_text(value=payload.get("role")),
+        guild_master=raw_guild_master if isinstance(raw_guild_master, bool) else False,
+        joined_at=_parse_iso_utc_datetime(value=payload.get("joined_at")),
+        seen_in_game=raw_seen_in_game if isinstance(raw_seen_in_game, bool) else None,
+        last_seen=_parse_iso_utc_datetime(value=payload.get("last_seen")),
+        levels_7d=_parse_optional_int(value=payload.get("levels_7d"), min_value=0, max_value=MAX_BIGINT),
+        probably_left=raw_probably_left if isinstance(raw_probably_left, bool) else False,
+    )
+
+
+def _parse_canonical_guild_name(*, value: object) -> str:
+    raw_name = _parse_optional_str(value=value)
+    if raw_name is None:
+        raise ClassicRankError.invalid_response(reason="missing_name", status_code=200)
+    # Apply the same lookup validation so stored canonical names remain valid for future URL-path fetches.
+    try:
+        return normalize_classicrank_guild_lookup_name(raw_name=raw_name)
+    except ClassicRankError as err:
+        raise ClassicRankError.invalid_response(reason="invalid_name", status_code=200) from err
+
+
+def _parse_guild_payload(*, payload: object, default_world: str) -> ClassicRankGuild:
+    if not isinstance(payload, dict):
+        raise ClassicRankError.invalid_response(reason="invalid_guild_payload", status_code=200)
+
+    name = _parse_canonical_guild_name(value=payload.get("name"))
+
+    world = _resolve_payload_world(payload=payload, default_world=default_world)
+
+    raw_roster = payload.get("roster")
+    if not isinstance(raw_roster, list):
+        raise ClassicRankError.invalid_response(reason="invalid_roster_list", status_code=200)
+
+    # Deduplicate roster entries case-insensitively (NFC), keeping the first entry per character.
+    roster: list[ClassicRankGuildRosterMember] = []
+    seen_roster_keys: set[str] = set()
+    for item in raw_roster:
+        member = _parse_guild_roster_member_payload(payload=item, default_world=world)
+        if member.normalized_name in seen_roster_keys:
+            continue
+        seen_roster_keys.add(member.normalized_name)
+        roster.append(member)
+
+    raw_members = payload.get("members")
+    if raw_members is None:
+        members = len(roster)
+    else:
+        members = _parse_required_int(
+            value=raw_members,
+            field_name="members",
+            min_value=0,
+            max_value=MAX_BIGINT,
+        )
+
+    raw_display_name = _parse_optional_str(value=payload.get("display_name"))
+    display_name = (
+        normalize_bounded_classicrank_guild_name(name=raw_display_name) if raw_display_name is not None else None
+    )
+
+    emblem_obj = payload.get("emblem")
+    emblem_image_url = _parse_http_url(value=emblem_obj.get("image")) if isinstance(emblem_obj, dict) else None
+
+    guild_masters: list[str] = []
+    seen_gm_keys: set[str] = set()
+    raw_gms = payload.get("guild_masters")
+    if isinstance(raw_gms, list):
+        for gm_item in raw_gms:
+            gm_name = _parse_valid_character_name(value=gm_item)
+            if gm_name is None:
+                continue
+            gm_key = normalize_classicrank_character_name_key(name=gm_name)
+            if gm_key in seen_gm_keys:
+                continue
+            seen_gm_keys.add(gm_key)
+            guild_masters.append(gm_name)
+
+    raw_claimed = payload.get("claimed")
+    raw_verified = payload.get("verified")
+
+    return ClassicRankGuild(
+        world=world,
+        name=name,
+        members=members,
+        display_name=display_name,
+        classicrank_id=_parse_optional_int(value=payload.get("id"), min_value=1, max_value=MAX_BIGINT),
+        game_guild_id=_parse_optional_int(value=payload.get("game_guild_id"), min_value=1, max_value=MAX_BIGINT),
+        emblem_image_url=emblem_image_url,
+        guild_masters=tuple(guild_masters),
+        guild_type=_parse_optional_text(value=payload.get("guild_type")),
+        claimed=raw_claimed if isinstance(raw_claimed, bool) else None,
+        verified=raw_verified if isinstance(raw_verified, bool) else None,
+        capacity=_parse_optional_int(value=payload.get("capacity"), min_value=0, max_value=MAX_BIGINT),
+        active_7d=_parse_optional_int(value=payload.get("active_7d"), min_value=0, max_value=MAX_BIGINT),
+        total_level=_parse_optional_int(value=payload.get("total_level"), min_value=0, max_value=MAX_BIGINT),
+        average_level=_parse_optional_non_negative_float(value=payload.get("average_level")),
+        top15_average_level=_parse_optional_non_negative_float(value=payload.get("top15_average_level")),
+        levels_7d=_parse_optional_int(value=payload.get("levels_7d"), min_value=0, max_value=MAX_BIGINT),
+        guild_power=_parse_guild_power(value=payload.get("guild_power")),
+        url=_parse_http_url(value=payload.get("url")),
+        updated_at=_parse_iso_utc_datetime(value=payload.get("updated_at")),
+        roster=tuple(roster),
+    )
+
+
+def _parse_guild_search_match_payload(*, payload: object, default_world: str) -> ClassicRankGuildSearchMatch:
+    if not isinstance(payload, dict):
+        raise ClassicRankError.invalid_response(reason="invalid_guild_search_match", status_code=200)
+
+    name = _parse_canonical_guild_name(value=payload.get("name"))
+
+    world = _resolve_payload_world(payload=payload, default_world=default_world)
+    return ClassicRankGuildSearchMatch(
+        world=world,
+        name=name,
+        classicrank_id=_parse_optional_int(value=payload.get("id"), min_value=1, max_value=MAX_BIGINT),
+        members=_parse_optional_int(value=payload.get("members"), min_value=0, max_value=MAX_BIGINT),
+        url=_parse_http_url(value=payload.get("url")),
+    )
+
+
+def _parse_close_matches(*, meta: object) -> tuple[str, ...]:
+    if not isinstance(meta, dict):
+        return ()
+    raw_close = meta.get("close_matches")
+    if not isinstance(raw_close, list):
+        return ()
+
+    suggestions: list[str] = []
+    seen_keys: set[str] = set()
+    for item in raw_close:
+        # Support both plain string entries and dict entries containing a "name" field.
+        candidate = item.get("name") if isinstance(item, dict) else item
+        if not isinstance(candidate, str):
+            continue
+        try:
+            cleaned = normalize_classicrank_guild_lookup_name(raw_name=candidate)
+        except ClassicRankError:
+            continue
+        key = normalize_classicrank_guild_name_key(name=cleaned)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        suggestions.append(cleaned)
+        if len(suggestions) >= CLASSICRANK_GUILD_CLOSE_MATCHES_MAX:
+            break
+    return tuple(suggestions)
 
 
 def _parse_character_payload(*, payload: object, default_world: str) -> ClassicRankCharacter:
@@ -221,18 +446,7 @@ def _parse_character_payload(*, payload: object, default_world: str) -> ClassicR
     if name is None:
         raise ClassicRankError.invalid_response(reason="invalid_name", status_code=200)
 
-    expected_world = normalize_classicrank_world(world=default_world)
-    raw_world = _parse_optional_str(value=payload.get("world"))
-    if raw_world is not None:
-        try:
-            world = normalize_classicrank_world(world=raw_world)
-        except ValueError:
-            world = expected_world
-        else:
-            if world != expected_world:
-                raise ClassicRankError.invalid_response(reason="world_mismatch", status_code=200)
-    else:
-        world = expected_world
+    world = _resolve_payload_world(payload=payload, default_world=default_world)
 
     display_name = _parse_valid_character_name(value=payload.get("display_name")) or name
     level = _parse_required_int(
@@ -308,7 +522,7 @@ def split_classicrank_batch_chunks(
 
 
 class ClassicRankClient:
-    """Async HTTP client for fetching character information from ClassicRank API v1."""
+    """Async HTTP client for fetching character and guild information from ClassicRank API v1."""
 
     def __init__(
         self,
@@ -329,7 +543,7 @@ class ClassicRankClient:
 
         normalized_world = normalize_classicrank_world(world=world)
         validated_timeout = validate_positive_float(value=timeout_seconds, name="timeout_seconds")
-        validated_chunk_delay = _validate_non_negative_float(
+        validated_chunk_delay = validate_non_negative_float(
             value=batch_chunk_delay_seconds,
             name="batch_chunk_delay_seconds",
         )
@@ -512,7 +726,8 @@ class ClassicRankClient:
 
         api_message = None if status == 200 else self._extract_error_message(body_bytes=raw_bytes)
         will_raise_auth_failed = False
-        if (status == 400 and ignored_read_key_header is not None) or status == 401:
+        # ClassicRank pauses keyless access with 503 ("keys still work"), so an ignored key + 503 is an auth failure.
+        if (status in (400, 503) and ignored_read_key_header is not None) or status == 401:
             will_raise_auth_failed = True
         elif status == 403:
             cf_mitigated = response_headers.get("cf-mitigated")
@@ -537,11 +752,17 @@ class ClassicRankClient:
                 raise ClassicRankError.invalid_response(reason="invalid_root_type", status_code=200)
             return decoded
 
+        def _auth_failed_reason(*, fallback: str) -> str:
+            detail = api_message or fallback
+            if ignored_read_key_header is not None:
+                return f"read_key_ignored:{ignored_read_key_header}:{detail}"
+            return detail
+
         if status == 400:
             if ignored_read_key_header is not None:
                 raise ClassicRankError.auth_failed(
                     status_code=400,
-                    reason=f"read_key_ignored:{ignored_read_key_header}:{api_message or 'bad_request'}",
+                    reason=_auth_failed_reason(fallback="bad_request"),
                 )
             raise ClassicRankError.invalid_name(name=name, reason=api_message or "bad_request")
         if status == 404:
@@ -554,11 +775,22 @@ class ClassicRankClient:
                 world=world or self._world,
             )
         if status == 401:
-            raise ClassicRankError.auth_failed(status_code=401, reason=api_message or "unauthorized")
+            raise ClassicRankError.auth_failed(
+                status_code=401,
+                reason=_auth_failed_reason(fallback="unauthorized"),
+            )
         if status == 403:
             if not will_raise_auth_failed:
                 raise ClassicRankError.upstream_unavailable(status_code=403, reason="cloudflare_challenge")
-            raise ClassicRankError.auth_failed(status_code=403, reason=api_message or "forbidden")
+            raise ClassicRankError.auth_failed(
+                status_code=403,
+                reason=_auth_failed_reason(fallback="forbidden"),
+            )
+        if status == 503 and ignored_read_key_header is not None:
+            raise ClassicRankError.auth_failed(
+                status_code=503,
+                reason=_auth_failed_reason(fallback="service_unavailable"),
+            )
 
         raise ClassicRankError.upstream_unavailable(status_code=status, reason=api_message or f"http_{status}")
 
@@ -613,8 +845,8 @@ class ClassicRankClient:
 
         for chunk_idx, chunk in enumerate(chunks):
             # Pace multi-chunk fetches to stay within ClassicRank's read rate guidelines.
-            if chunk_idx > 0 and self._batch_chunk_delay_seconds > 0:
-                await asyncio.sleep(self._batch_chunk_delay_seconds)
+            if chunk_idx > 0:
+                await self.sleep_read_pace()
             try:
                 payload = await self._request_json(
                     path="/characters",
@@ -649,6 +881,56 @@ class ClassicRankClient:
                     source_as_of = chunk_as_of
 
         return ClassicRankApiBatch(characters=tuple(results), source_as_of=source_as_of)
+
+    async def sleep_read_pace(self) -> None:
+        """Sleeps for the configured read-pace delay between consecutive ClassicRank API calls."""
+        if self._batch_chunk_delay_seconds > 0:
+            await asyncio.sleep(self._batch_chunk_delay_seconds)
+
+    async def fetch_guild(self, *, name: str, world: str | None = None) -> ClassicRankGuild:
+        """Fetches a single guild's metadata and full roster from ClassicRank."""
+        normalized_name = normalize_classicrank_guild_lookup_name(raw_name=name)
+        target_world = self._resolve_world(world=world)
+        encoded_name = quote(normalized_name, safe="")
+        payload = await self._request_json(
+            path=f"/guilds/{target_world}/{encoded_name}",
+            params={},
+            name=normalized_name,
+            world=target_world,
+        )
+        return _parse_guild_payload(payload=payload.get("data"), default_world=target_world)
+
+    async def search_guild_matches(self, *, name: str, world: str | None = None) -> ClassicRankGuildSearchResult:
+        """Searches ClassicRank guilds by exact name and returns matches plus close-match suggestions."""
+        normalized_name = normalize_classicrank_guild_lookup_name(raw_name=name)
+        target_world = self._resolve_world(world=world)
+        payload = await self._request_json(
+            path="/guilds",
+            params={"name": normalized_name, "world": target_world},
+            name=normalized_name,
+            world=target_world,
+        )
+        raw_data = payload.get("data")
+        if not isinstance(raw_data, list):
+            raise ClassicRankError.invalid_response(reason="invalid_data_list", status_code=200)
+
+        matches: list[ClassicRankGuildSearchMatch] = []
+        seen_keys: set[tuple[str, str]] = set()
+        for item in raw_data:
+            match = _parse_guild_search_match_payload(payload=item, default_world=target_world)
+            key = (match.world, match.normalized_name)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            matches.append(match)
+
+        close_matches = _parse_close_matches(meta=payload.get("meta"))
+        return ClassicRankGuildSearchResult(
+            world=target_world,
+            query=normalized_name,
+            matches=tuple(matches),
+            close_matches=close_matches,
+        )
 
 
 def get_classicrank_client() -> ClassicRankClient:

@@ -1,5 +1,4 @@
 import logging
-import math
 from collections.abc import Awaitable, Callable
 from typing import Final
 
@@ -14,9 +13,10 @@ from data.common.errors import (
     is_retryable_database_error,
     mark_commit_ambiguous,
 )
+from data.common.validators import validate_non_negative_float
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from utils.metrics import increment_metric
-from utils.validation import is_strict_int, is_strict_number
+from utils.validation import is_strict_int
 
 logger = logging.getLogger("grouchibot.data.retry")
 
@@ -31,12 +31,6 @@ DEFAULT_PING_RETRY_MAX_WAIT_SECONDS: Final[float] = 4.0
 DEFAULT_PING_RETRY_JITTER_SECONDS: Final[float] = 0.5
 
 
-def _validate_non_negative_float(value: float, *, name: str) -> float:
-    if not is_strict_number(value) or not math.isfinite(value) or value < 0:
-        raise ValueError(f"{name} must be a non-negative finite number")
-    return float(value)
-
-
 def _resolve_retry_config(
     *,
     max_attempts: int | None,
@@ -48,16 +42,16 @@ def _resolve_retry_config(
     if not is_strict_int(resolved_attempts) or resolved_attempts < 1:
         raise ValueError("max_attempts must be an integer of at least 1")
 
-    resolved_initial = _validate_non_negative_float(
-        DEFAULT_DB_RETRY_INITIAL_WAIT_SECONDS if initial_wait_seconds is None else initial_wait_seconds,
+    resolved_initial = validate_non_negative_float(
+        value=DEFAULT_DB_RETRY_INITIAL_WAIT_SECONDS if initial_wait_seconds is None else initial_wait_seconds,
         name="initial_wait_seconds",
     )
-    resolved_max = _validate_non_negative_float(
-        DEFAULT_DB_RETRY_MAX_WAIT_SECONDS if max_wait_seconds is None else max_wait_seconds,
+    resolved_max = validate_non_negative_float(
+        value=DEFAULT_DB_RETRY_MAX_WAIT_SECONDS if max_wait_seconds is None else max_wait_seconds,
         name="max_wait_seconds",
     )
-    resolved_jitter = _validate_non_negative_float(
-        DEFAULT_DB_RETRY_JITTER_SECONDS if jitter_seconds is None else jitter_seconds,
+    resolved_jitter = validate_non_negative_float(
+        value=DEFAULT_DB_RETRY_JITTER_SECONDS if jitter_seconds is None else jitter_seconds,
         name="jitter_seconds",
     )
 

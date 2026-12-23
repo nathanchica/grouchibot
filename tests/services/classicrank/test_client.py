@@ -735,3 +735,436 @@ def test_split_classicrank_batch_chunks_validation():
     with pytest.raises(ValueError, match="max_query_bytes"):
         split_classicrank_batch_chunks(names=["Alice"], batch_limit=2, max_query_bytes=False)
     assert split_classicrank_batch_chunks(names=[], batch_limit=2, max_query_bytes=10) == []
+
+
+def _sample_guild_dict(
+    *,
+    name: str = "ChaneI",
+    world: str = "windia",
+    display_name: str | None = "Chanel",
+    roster: list[dict[str, object]] | None = None,
+) -> dict[str, object]:
+    return {
+        "id": 40,
+        "world": world,
+        "name": name,
+        "display_name": display_name,
+        "game_guild_id": 1163,
+        "emblem": {
+            "bg": 1012,
+            "bg_color": 7,
+            "mark": 4010,
+            "mark_color": 7,
+            "image": "https://classicrank.com/assets/guildmarks/cache/40.png",
+        },
+        "guild_masters": ["Leader", "leader", "Second"],
+        "claimed": True,
+        "verified": True,
+        "guild_type": "Casual",
+        "capacity": 200,
+        "members": 29,
+        "active_7d": 21,
+        "total_level": 1802,
+        "average_level": 62.14,
+        "top15_average_level": 78.4,
+        "levels_7d": 37,
+        "guild_power": {
+            "score": 41.27,
+            "rank": 415,
+            "world_rank": 301,
+            "rank_yesterday": 420,
+            "parts": {"core": 812.4411, "weekly": 3021.9, "depth": 9.1},
+        },
+        "url": f"https://classicrank.com/guild/{world}/{name}",
+        "updated_at": "2026-12-21T18:04:00Z",
+        "roster": roster
+        if roster is not None
+        else [
+            {
+                "name": "Lumi",
+                "world": world,
+                "level": 54,
+                "job": "Cleric",
+                "role": "Member",
+                "guild_master": False,
+                "joined_at": "2026-12-01T10:00:00Z",
+                "seen_in_game": True,
+                "last_seen": "2026-12-21T17:55:10Z",
+                "levels_7d": 2,
+                "probably_left": True,
+            },
+            {
+                "name": "lumi",
+                "world": world,
+                "level": 99,
+            },
+            {
+                "name": "Leader",
+                "world": world,
+                "level": 90,
+                "job": "Priest",
+                "role": "Master",
+                "guild_master": True,
+                "probably_left": False,
+            },
+        ],
+    }
+
+
+def test_normalize_classicrank_guild_lookup_name_valid_and_invalid():
+    from data.classicrank.constants import CLASSICRANK_GUILD_NAME_MAX_LENGTH
+    from services.classicrank.client import normalize_classicrank_guild_lookup_name
+
+    assert normalize_classicrank_guild_lookup_name(raw_name="  ChaneI  ") == "ChaneI"
+    assert normalize_classicrank_guild_lookup_name(raw_name="Dark Knights") == "Dark Knights"
+    assert normalize_classicrank_guild_lookup_name(raw_name="Dark  Knights") == "Dark Knights"
+    assert normalize_classicrank_guild_lookup_name(raw_name="Cafe\u0301 Guild") == "Caf\u00e9 Guild"
+    assert normalize_classicrank_guild_lookup_name(raw_name="G" * CLASSICRANK_GUILD_NAME_MAX_LENGTH) == (
+        "G" * CLASSICRANK_GUILD_NAME_MAX_LENGTH
+    )
+
+    for bad in (
+        None,
+        123,
+        "",
+        "   ",
+        "tab\tname",
+        "line\nname",
+        "nbsp\u00a0name",
+        "bad/slash",
+        "bad\\slash",
+        "bad?query",
+        "bad#frag",
+        "bad%pct",
+        ".",
+        "..",
+        "ctrl\x00char",
+        "zw\u200bchar",
+        "zwj\u200dchar",
+        "\u0301",
+        "G" * (CLASSICRANK_GUILD_NAME_MAX_LENGTH + 1),
+    ):
+        with pytest.raises(ClassicRankError) as exc_info:
+            normalize_classicrank_guild_lookup_name(raw_name=bad)
+        assert exc_info.value.code is ClassicRankErrorCode.INVALID_NAME
+
+
+async def test_fetch_guild_parses_full_payload_dedupes_and_url_encodes():
+    payload = {"data": _sample_guild_dict(name="Dark Knights", display_name="DK Banner")}
+    session = _make_mock_session(_make_mock_response(status=200, payload=payload))
+    client = ClassicRankClient(api_key="crk_guild_secret", user_agent="grouchibot-test/1.0", session=session)
+
+    guild = await client.fetch_guild(name="  Dark Knights  ")
+    assert guild.world == "windia"
+    assert guild.name == "Dark Knights"
+    assert guild.display_name == "DK Banner"
+    assert guild.classicrank_id == 40
+    assert guild.game_guild_id == 1163
+    assert guild.emblem_image_url == "https://classicrank.com/assets/guildmarks/cache/40.png"
+    assert guild.guild_masters == ("Leader", "Second")
+    assert guild.guild_type == "Casual"
+    assert guild.claimed is True
+    assert guild.verified is True
+    assert guild.capacity == 200
+    assert guild.members == 29
+    assert guild.active_7d == 21
+    assert guild.total_level == 1802
+    assert guild.average_level == 62.14
+    assert guild.top15_average_level == 78.4
+    assert guild.levels_7d == 37
+    assert guild.guild_power is not None
+    assert guild.guild_power.score == 41.27
+    assert guild.guild_power.rank == 415
+    assert guild.guild_power.world_rank == 301
+    assert guild.guild_power.rank_yesterday == 420
+    assert guild.updated_at == datetime(2026, 12, 21, 18, 4, 0, tzinfo=UTC)
+    assert [m.name for m in guild.roster] == ["Lumi", "Leader"]
+    assert guild.roster[0].probably_left is True
+    assert guild.roster[0].level == 54
+    assert guild.roster[0].seen_in_game is True
+    assert guild.roster[0].joined_at == datetime(2026, 12, 1, 10, 0, 0, tzinfo=UTC)
+    assert guild.roster[1].guild_master is True
+
+    url, params, headers = session.recorded_calls[0]
+    assert url == f"{CLASSICRANK_BASE_URL}/guilds/windia/Dark%20Knights"
+    assert params == {}
+    assert headers["Authorization"] == "Bearer crk_guild_secret"
+
+    # Missing members field defaults to len(roster), empty rosters and overflowing numeric ints degrade cleanly.
+    minimal_data = _sample_guild_dict(name="Solo")
+    minimal_data.pop("members")
+    minimal_data["guild_power"] = {"score": -1, "rank": 0}
+    minimal_data["display_name"] = None
+    empty_data = _sample_guild_dict(name="EmptyGuild", roster=[])
+    empty_data["average_level"] = 10**400
+    empty_data["guild_power"] = {"score": 10**400}
+    minimal_session = _make_mock_session(
+        _make_mock_response(status=200, payload={"data": minimal_data}),
+        _make_mock_response(status=200, payload={"data": empty_data}),
+    )
+    minimal_client = ClassicRankClient(api_key="crk_guild_secret", session=minimal_session)
+    minimal_guild = await minimal_client.fetch_guild(name="Solo")
+    assert minimal_guild.members == 2
+    assert minimal_guild.guild_power is None
+    assert minimal_guild.display_name is None
+
+    empty_guild = await minimal_client.fetch_guild(name="EmptyGuild")
+    assert empty_guild.roster == ()
+    assert empty_guild.average_level is None
+    assert empty_guild.guild_power is None
+
+
+async def test_fetch_guild_errors_and_malformed_payloads():
+    secret = "crk_secret_do_not_leak"
+    responses = [
+        _make_mock_response(status=404, payload={"error": {"status": 404, "message": "Guild not found."}}),
+        _make_mock_response(status=400, headers={"X-Read-Key": "ignored (revoked)"}),
+        _make_mock_response(status=401, payload={"error": {"status": 401, "message": "Unauthorized"}}),
+        _make_mock_response(status=403, headers={"Content-Type": "application/json"}),
+        _make_mock_response(
+            status=403,
+            headers={"Content-Type": "text/html", "cf-mitigated": "challenge"},
+            raw_body=b"<html>challenge</html>",
+        ),
+        _make_mock_response(status=429, headers={"Retry-After": "9"}),
+        _make_mock_response(status=502, raw_body=b"bad gateway"),
+        _make_mock_response(status=200, payload={"data": "not-a-dict"}),
+        _make_mock_response(status=200, payload={"data": {"name": "NoRoster"}}),
+        _make_mock_response(status=200, payload={"data": _sample_guild_dict(name="Bad/Name")}),
+        _make_mock_response(status=200, payload={"data": _sample_guild_dict(world="zenith")}),
+        _make_mock_response(
+            status=200,
+            payload={"data": _sample_guild_dict(roster=[{"name": "BadWorld", "world": "zenith"}])},
+        ),
+        _make_mock_response(
+            status=200,
+            payload={"data": _sample_guild_dict(roster=[{}])},
+        ),
+        _make_mock_response(
+            status=200,
+            payload={"data": _sample_guild_dict(roster=[{"name": "A" * 26, "world": "windia"}])},
+        ),
+        _make_mock_response(
+            status=200,
+            payload={"data": {**_sample_guild_dict(), "members": True}},
+        ),
+        _make_mock_response(
+            status=200,
+            payload={"data": _sample_guild_dict(roster=["not-a-dict"])},  # type: ignore[list-item]
+        ),
+    ]
+    session = _make_mock_session(*responses)
+    client = ClassicRankClient(api_key=secret, session=session)
+
+    expected_codes = [
+        ClassicRankErrorCode.NOT_FOUND,
+        ClassicRankErrorCode.AUTH_FAILED,
+        ClassicRankErrorCode.AUTH_FAILED,
+        ClassicRankErrorCode.AUTH_FAILED,
+        ClassicRankErrorCode.UPSTREAM_UNAVAILABLE,
+        ClassicRankErrorCode.RATE_LIMITED,
+        ClassicRankErrorCode.UPSTREAM_UNAVAILABLE,
+        ClassicRankErrorCode.INVALID_RESPONSE,
+        ClassicRankErrorCode.INVALID_RESPONSE,
+        ClassicRankErrorCode.INVALID_RESPONSE,
+        ClassicRankErrorCode.INVALID_RESPONSE,
+        ClassicRankErrorCode.INVALID_RESPONSE,
+        ClassicRankErrorCode.INVALID_RESPONSE,
+        ClassicRankErrorCode.INVALID_RESPONSE,
+        ClassicRankErrorCode.INVALID_RESPONSE,
+        ClassicRankErrorCode.INVALID_RESPONSE,
+    ]
+    for expected_code in expected_codes:
+        with pytest.raises(ClassicRankError) as exc_info:
+            await client.fetch_guild(name="ChaneI", world="windia")
+        assert exc_info.value.code is expected_code
+        assert secret not in str(exc_info.value)
+
+
+async def test_fetch_guild_preserves_ignored_read_key_and_validates_pre_request(
+    caplog: pytest.LogCaptureFixture,
+):
+    import logging
+
+    from data.classicrank.constants import CLASSICRANK_GUILD_NAME_MAX_LENGTH
+
+    secret = "crk_secret_ignored_key"
+    session = _make_mock_session(
+        _make_mock_response(
+            status=401,
+            headers={"X-Read-Key": "ignored (revoked)"},
+            payload={"error": {"status": 401, "message": "Read key required."}},
+        ),
+        _make_mock_response(
+            status=403,
+            headers={"Content-Type": "application/json", "X-Read-Key": "ignored (disabled)"},
+            payload={"error": {"status": 403, "message": "Forbidden"}},
+        ),
+        _make_mock_response(
+            status=503,
+            headers={"X-Read-Key": "ignored (unknown key)"},
+            payload={"error": {"status": 503, "message": "Keyless paused"}},
+        ),
+        _make_mock_response(
+            status=503,
+            payload={"error": {"status": 503, "message": "Transient outage"}},
+        ),
+    )
+    client = ClassicRankClient(api_key=secret, session=session)
+
+    # Pre-request invalid guild name and world fail without issuing any HTTP call.
+    with pytest.raises(ClassicRankError) as bad_name_exc:
+        await client.fetch_guild(name="Bad/Guild")
+    assert bad_name_exc.value.code is ClassicRankErrorCode.INVALID_NAME
+    with pytest.raises(ClassicRankError) as bad_search_exc:
+        await client.search_guild_matches(name="Bad/Guild")
+    assert bad_search_exc.value.code is ClassicRankErrorCode.INVALID_NAME
+    with pytest.raises(ValueError):
+        await client.fetch_guild(name="ChaneI", world="Bad World!")
+    with pytest.raises(ValueError):
+        await client.search_guild_matches(name="ChaneI", world="Bad World!")
+    assert session.recorded_calls == []
+
+    # 401, 403, and 503 with X-Read-Key: ignored all raise AUTH_FAILED with the header intact and no duplicate logs.
+    with caplog.at_level(logging.ERROR, logger="services.classicrank.client"):
+        for expected_status, expected_reason in (
+            (401, "read_key_ignored:ignored (revoked):Read key required."),
+            (403, "read_key_ignored:ignored (disabled):Forbidden"),
+            (503, "read_key_ignored:ignored (unknown key):Keyless paused"),
+        ):
+            with pytest.raises(ClassicRankError) as exc_info:
+                await client.fetch_guild(name="ChaneI", world="windia")
+            assert exc_info.value.code is ClassicRankErrorCode.AUTH_FAILED
+            assert exc_info.value.context.status_code == expected_status
+            assert exc_info.value.context.reason == expected_reason
+            assert secret not in str(exc_info.value)
+
+        # Plain 503 without ignored key remains a transient UPSTREAM_UNAVAILABLE error.
+        with pytest.raises(ClassicRankError) as transient_exc:
+            await client.fetch_guild(name="ChaneI", world="windia")
+        assert transient_exc.value.code is ClassicRankErrorCode.UPSTREAM_UNAVAILABLE
+        assert transient_exc.value.is_transient is True
+    assert caplog.records == []
+
+    # Optional null or malformed guild metadata degrades cleanly to None / empty tuple.
+    degraded_session = _make_mock_session(
+        _make_mock_response(
+            status=200,
+            payload={
+                "data": {
+                    "world": "windia",
+                    "name": "Degraded",
+                    "display_name": "D" * (CLASSICRANK_GUILD_NAME_MAX_LENGTH + 1),
+                    "emblem": {"image": "javascript:alert(1)"},
+                    "guild_masters": None,
+                    "guild_power": None,
+                    "url": "not a url",
+                    "members": 0,
+                    "roster": [],
+                }
+            },
+        ),
+        _make_mock_response(
+            status=200,
+            payload={
+                "data": {
+                    "world": "windia",
+                    "name": "NoEmblem",
+                    "emblem": None,
+                    "guild_masters": ["Good", "bad\x00gm", "\u200b", "X" * 26, "good", 123],
+                    "members": 0,
+                    "roster": [],
+                }
+            },
+        ),
+    )
+    degraded_client = ClassicRankClient(api_key=secret, session=degraded_session)
+    degraded = await degraded_client.fetch_guild(name="Degraded")
+    assert degraded.display_name is None
+    assert degraded.emblem_image_url is None
+    assert degraded.guild_masters == ()
+    assert degraded.guild_power is None
+    assert degraded.url is None
+
+    no_emblem = await degraded_client.fetch_guild(name="NoEmblem")
+    assert no_emblem.emblem_image_url is None
+    assert no_emblem.guild_masters == ("Good", "badgm")
+
+
+async def test_search_guild_matches_close_matches_cap_and_errors(monkeypatch: pytest.MonkeyPatch):
+    import services.classicrank.client as cr_client_module
+
+    sleep_calls: list[float] = []
+
+    async def _fake_sleep(seconds: float) -> None:
+        sleep_calls.append(seconds)
+
+    monkeypatch.setattr(cr_client_module.asyncio, "sleep", _fake_sleep)
+
+    session = _make_mock_session(
+        _make_mock_response(
+            status=200,
+            payload={
+                "data": [
+                    {
+                        "id": 40,
+                        "world": "windia",
+                        "name": "ChaneI",
+                        "members": 29,
+                        "url": "https://classicrank.com/guild/windia/ChaneI",
+                    },
+                    {
+                        "id": 40,
+                        "world": "windia",
+                        "name": "chanei",
+                        "members": 29,
+                    },
+                ],
+                "meta": {
+                    "close_matches": [
+                        "Chanel",
+                        "Bad/Match",
+                        {"name": "Chane1"},
+                        "chanel",
+                        "Channel",
+                        "ChaneII",
+                        "ChaneIII",
+                        "IgnoredSeventh",
+                    ]
+                },
+            },
+        ),
+        _make_mock_response(status=200, payload={"data": [], "meta": {"close_matches": ["ChaneI"]}}),
+        _make_mock_response(status=200, payload={"data": [{"world": "windia", "name": "Bad/Name"}]}),
+        _make_mock_response(status=200, payload={"data": "bad"}),
+        _make_mock_response(status=404, payload={"error": {"status": 404, "message": "Not found"}}),
+        _make_mock_response(status=429, headers={"Retry-After": "3"}),
+    )
+    client = ClassicRankClient(api_key="crk_key", batch_chunk_delay_seconds=1.25, session=session)
+
+    res = await client.search_guild_matches(name="  Chanel  ")
+    assert res.world == "windia"
+    assert res.query == "Chanel"
+    assert [m.name for m in res.matches] == ["ChaneI"]
+    assert res.close_matches == ("Chanel", "Chane1", "Channel", "ChaneII", "ChaneIII")
+
+    url, params, _ = session.recorded_calls[0]
+    assert url == f"{CLASSICRANK_BASE_URL}/guilds"
+    assert params == {"name": "Chanel", "world": "windia"}
+
+    empty_res = await client.search_guild_matches(name="Missing")
+    assert empty_res.matches == ()
+    assert empty_res.close_matches == ("ChaneI",)
+
+    for expected_code in (
+        ClassicRankErrorCode.INVALID_RESPONSE,
+        ClassicRankErrorCode.INVALID_RESPONSE,
+        ClassicRankErrorCode.NOT_FOUND,
+        ClassicRankErrorCode.RATE_LIMITED,
+    ):
+        with pytest.raises(ClassicRankError) as exc_info:
+            await client.search_guild_matches(name="Missing")
+        assert exc_info.value.code is expected_code
+
+    await client.sleep_read_pace()
+    assert sleep_calls == [1.25]

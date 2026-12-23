@@ -222,7 +222,7 @@ def test_render_migration_item_renders_utc_datetime_as_sa_datetime():
         for column in table.columns
         if isinstance(column.type, UTCDateTime)
     ]
-    assert len(utc_columns) == 55
+    assert len(utc_columns) == 66
     for column in utc_columns:
         assert render._repr_type(column.type, autogen_ctx) == "sa.DateTime(timezone=True)"
 
@@ -233,7 +233,7 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0015_classicrank_guild_name"]
+    assert heads == ["0016_guild_roster_watch"]
 
 
 def test_alembic_revision_ids_fit_version_num_column():
@@ -318,6 +318,19 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "ix_daily_levelup_posts_day_server" in upgrade_sql
     assert "ALTER TABLE classicrank_characters ADD COLUMN guild_name VARCHAR(64);" in upgrade_sql
     assert "ck_classicrank_characters_guild_name_nonempty" in upgrade_sql
+    assert "CREATE TABLE classicrank_guilds (" in upgrade_sql
+    assert "ix_classicrank_guilds_world_fetched_at" in upgrade_sql
+    assert "CREATE TABLE classicrank_guild_roster_members (" in upgrade_sql
+    assert "CREATE TABLE classicrank_guild_roster_snapshots (" in upgrade_sql
+    assert "uq_cr_guild_roster_snaps_daily" in upgrade_sql
+    assert "ix_cr_guild_roster_snaps_daily_lookup" in upgrade_sql
+    assert "CREATE TABLE server_guild_roster_watch_configs (" in upgrade_sql
+    assert "CREATE TABLE server_guild_roster_watch_guilds (" in upgrade_sql
+    assert "ix_guild_watch_guilds_server_order" in upgrade_sql
+    assert "ix_guild_watch_guilds_world_key" in upgrade_sql
+    assert "ix_guild_watch_guilds_baseline" in upgrade_sql
+    assert "CREATE TABLE guild_roster_watch_posts (" in upgrade_sql
+    assert "ix_guild_roster_watch_posts_day_server" in upgrade_sql
 
     migration_tables, migration_indexes = _extract_migration_ddl(upgrade_sql)
     dialect = postgresql.dialect()
@@ -347,6 +360,15 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert downgrade_sql.index("DROP TABLE server_daily_levelup_roles;") < downgrade_sql.index(
         "DROP TABLE server_daily_levelup_configs;"
     )
+    assert downgrade_sql.index("DROP TABLE server_guild_roster_watch_guilds;") < downgrade_sql.index(
+        "DROP TABLE server_guild_roster_watch_configs;"
+    )
+    assert downgrade_sql.index("DROP TABLE server_guild_roster_watch_guilds;") < downgrade_sql.index(
+        "DROP TABLE classicrank_guild_roster_snapshots;"
+    )
+    assert downgrade_sql.index("DROP TABLE classicrank_guild_roster_members;") < downgrade_sql.index(
+        "DROP TABLE classicrank_guilds;"
+    )
     assert downgrade_sql.index("DROP TABLE fame_message_targets;") < downgrade_sql.index("DROP TABLE fame_messages;")
     assert downgrade_sql.index("DROP TABLE fame_card_targets;") < downgrade_sql.index("DROP TABLE fame_cards;")
     assert downgrade_sql.index("DROP TABLE party_members;") < downgrade_sql.index("DROP TABLE parties;")
@@ -363,6 +385,18 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert downgrade_sql.index("DROP TABLE rotation_slots;") < downgrade_sql.index("DROP TABLE rotation_teams;")
     assert downgrade_sql.index("DROP TABLE rotation_teams;") < downgrade_sql.index("DROP TABLE rotations;")
     assert downgrade_sql.index("DROP TABLE rotations;") < downgrade_sql.index("DROP TABLE parties;")
+
+    step_down_0016_buf = io.StringIO()
+    step_down_0016_cfg = _make_alembic_config(output_buffer=step_down_0016_buf)
+    command.downgrade(step_down_0016_cfg, "0016_guild_roster_watch:0015_classicrank_guild_name", sql=True)
+    step_down_0016_sql = step_down_0016_buf.getvalue()
+    assert "DROP INDEX ix_guild_roster_watch_posts_day_server;" in step_down_0016_sql
+    assert "DROP TABLE guild_roster_watch_posts;" in step_down_0016_sql
+    assert "DROP TABLE server_guild_roster_watch_guilds;" in step_down_0016_sql
+    assert "DROP TABLE server_guild_roster_watch_configs;" in step_down_0016_sql
+    assert "DROP TABLE classicrank_guild_roster_snapshots;" in step_down_0016_sql
+    assert "DROP TABLE classicrank_guild_roster_members;" in step_down_0016_sql
+    assert "DROP TABLE classicrank_guilds;" in step_down_0016_sql
 
     step_down_0015_buf = io.StringIO()
     step_down_0015_cfg = _make_alembic_config(output_buffer=step_down_0015_buf)

@@ -2,12 +2,21 @@ from collections.abc import Sequence
 from datetime import date
 
 from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
-from data.classicrank.models import ClassicRankCharacterRecord, ClassicRankDailyHistoryRecord
+from data.classicrank.models import (
+    ClassicRankCharacterRecord,
+    ClassicRankDailyHistoryRecord,
+    ClassicRankGuildRecord,
+    ClassicRankGuildRosterSnapshotRecord,
+)
 from data.classicrank.query_handlers import (
     handle_get_classicrank_character,
     handle_get_classicrank_characters,
     handle_get_classicrank_daily_history_for_day,
+    handle_get_classicrank_guild,
+    handle_get_classicrank_guild_daily_snapshots_for_day,
+    handle_get_classicrank_guild_roster_snapshots_by_ids,
     handle_get_daily_levelup_post_server_ids,
+    handle_get_latest_prior_classicrank_guild_daily_snapshots,
     handle_get_latest_prior_classicrank_history,
 )
 
@@ -114,3 +123,87 @@ async def get_daily_levelup_post_server_ids(*, utc_day: date) -> set[int]:
         Set of Discord server IDs with a `DailyLevelupPostRecord` for `utc_day`.
     """
     return await handle_get_daily_levelup_post_server_ids(utc_day=utc_day)
+
+
+async def get_classicrank_guild(
+    *,
+    name: str,
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+    include_roster: bool = False,
+) -> ClassicRankGuildRecord | None:
+    """Returns a stored ClassicRank guild snapshot with optional latest roster members.
+
+    Args:
+        name: Guild name to look up (case-insensitive).
+        world: ClassicRank world identifier (defaults to `windia`).
+        include_roster: Whether to eagerly load `roster_members`.
+
+    Returns:
+        The matching `ClassicRankGuildRecord`, or `None` if no snapshot is stored.
+    """
+    return await handle_get_classicrank_guild(
+        name=name,
+        world=world,
+        include_roster=include_roster,
+    )
+
+
+async def get_classicrank_guild_daily_snapshots_for_day(
+    *,
+    normalized_guild_names: Sequence[str],
+    utc_day: date,
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+) -> dict[str, ClassicRankGuildRosterSnapshotRecord]:
+    """Returns shared daily guild roster snapshots for `utc_day` keyed by `normalized_guild_name`.
+
+    Args:
+        normalized_guild_names: Sequence of guild names or normalized lookup keys.
+        utc_day: Target UTC calendar date.
+        world: ClassicRank world identifier (defaults to `windia`).
+
+    Returns:
+        Mapping of `normalized_guild_name` to `ClassicRankGuildRosterSnapshotRecord`.
+    """
+    return await handle_get_classicrank_guild_daily_snapshots_for_day(
+        normalized_guild_names=normalized_guild_names,
+        utc_day=utc_day,
+        world=world,
+    )
+
+
+async def get_latest_prior_classicrank_guild_daily_snapshots(
+    *,
+    normalized_guild_names: Sequence[str],
+    before_day: date,
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+) -> dict[str, ClassicRankGuildRosterSnapshotRecord]:
+    """Returns each guild's most recent daily roster snapshot strictly before `before_day`.
+
+    Args:
+        normalized_guild_names: Sequence of guild names or normalized lookup keys.
+        before_day: Exclusive upper-bound UTC calendar date.
+        world: ClassicRank world identifier (defaults to `windia`).
+
+    Returns:
+        Mapping of `normalized_guild_name` to the latest prior `ClassicRankGuildRosterSnapshotRecord`.
+    """
+    return await handle_get_latest_prior_classicrank_guild_daily_snapshots(
+        normalized_guild_names=normalized_guild_names,
+        before_day=before_day,
+        world=world,
+    )
+
+
+async def get_classicrank_guild_roster_snapshots_by_ids(
+    *,
+    snapshot_ids: Sequence[int],
+) -> dict[int, ClassicRankGuildRosterSnapshotRecord]:
+    """Returns guild roster snapshot rows keyed by primary key ID.
+
+    Args:
+        snapshot_ids: Sequence of snapshot primary key IDs to fetch.
+
+    Returns:
+        Mapping of snapshot `id` to `ClassicRankGuildRosterSnapshotRecord`.
+    """
+    return await handle_get_classicrank_guild_roster_snapshots_by_ids(snapshot_ids=snapshot_ids)

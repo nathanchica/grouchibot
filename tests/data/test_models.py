@@ -35,7 +35,12 @@ from data.classicrank.constants import (
     CLASSICRANK_WORLD_MAX_LENGTH,
     CLASSICRANK_WORLD_PATTERN,
 )
-from data.classicrank.models import ClassicRankCharacterRecord
+from data.classicrank.models import (
+    ClassicRankCharacterRecord,
+    ClassicRankGuildRecord,
+    ClassicRankGuildRosterMemberRecord,
+    ClassicRankGuildRosterSnapshotRecord,
+)
 from data.client import UnsupportedPostgreSQLVersionError
 from data.common.models import Base, UTCDateTime, ensure_utc_datetime
 from data.fame.constants import (
@@ -44,6 +49,11 @@ from data.fame.constants import (
     FameTransactionType,
 )
 from data.fame.models import FameMessage, FameMessageTarget, FameTransaction, UserFameTotal
+from data.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS
+from data.guild_roster_watch.models import (
+    ServerGuildRosterWatchConfig,
+    ServerGuildRosterWatchGuild,
+)
 from data.metrics.constants import (
     GLOBAL_METRIC_SERVER_ID,
     METRIC_KEY_MAX_LENGTH,
@@ -113,11 +123,17 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
     {
         "classicrank_characters",
         "classicrank_character_daily_history",
+        "classicrank_guilds",
+        "classicrank_guild_roster_members",
+        "classicrank_guild_roster_snapshots",
         "daily_levelup_posts",
+        "guild_roster_watch_posts",
         "server_configs",
         "server_config_roles",
         "server_daily_levelup_configs",
         "server_daily_levelup_roles",
+        "server_guild_roster_watch_configs",
+        "server_guild_roster_watch_guilds",
         "user_fame_totals",
         "fame_transactions",
         "fame_messages",
@@ -926,6 +942,67 @@ def test_classicrank_characters_postgres_ddl():
     )
 
 
+def test_guild_roster_watch_and_classicrank_guild_postgres_ddl():
+    guilds_sql = _compile_table_ddl("classicrank_guilds")
+    assert "CONSTRAINT pk_classicrank_guilds PRIMARY KEY (world, normalized_name)" in guilds_sql
+    assert "guild_masters TEXT[] DEFAULT '{}' NOT NULL" in guilds_sql
+    assert "average_level DOUBLE PRECISION" in guilds_sql
+    assert "guild_power_score DOUBLE PRECISION" in guilds_sql
+    assert "average_level < 'Infinity'::double precision" in guilds_sql
+    assert "top15_average_level < 'Infinity'::double precision" in guilds_sql
+    assert "guild_power_score < 'Infinity'::double precision" in guilds_sql
+
+    guild_indexes = _compile_index_ddls("classicrank_guilds")
+    assert "ix_classicrank_guilds_world_fetched_at" in guild_indexes
+
+    roster_sql = _compile_table_ddl("classicrank_guild_roster_members")
+    assert (
+        "CONSTRAINT pk_classicrank_guild_roster_members "
+        "PRIMARY KEY (world, normalized_guild_name, normalized_name)" in roster_sql
+    )
+    assert "CONSTRAINT fk_cr_guild_roster_members_guild" in roster_sql
+    assert "ON DELETE CASCADE" in roster_sql
+    assert "probably_left BOOLEAN DEFAULT false NOT NULL" in roster_sql
+
+    snaps_sql = _compile_table_ddl("classicrank_guild_roster_snapshots")
+    assert "id BIGINT GENERATED ALWAYS AS IDENTITY" in snaps_sql
+    assert "CONSTRAINT uq_cr_guild_roster_snaps_id_world_guild UNIQUE (id, world, normalized_guild_name)" in snaps_sql
+    assert "snapshot_kind IN ('daily', 'registration')" in snaps_sql
+    assert "member_count = coalesce(array_length(member_names, 1), 0)" in snaps_sql
+
+    snap_indexes = _compile_index_ddls("classicrank_guild_roster_snapshots")
+    assert "uq_cr_guild_roster_snaps_daily" in snap_indexes
+    assert "WHERE snapshot_kind = 'daily'" in snap_indexes["uq_cr_guild_roster_snaps_daily"]
+    assert "ix_cr_guild_roster_snaps_daily_lookup" in snap_indexes
+
+    watch_cfg_sql = _compile_table_ddl("server_guild_roster_watch_configs")
+    assert "CONSTRAINT pk_server_guild_roster_watch_configs PRIMARY KEY (server_id)" in watch_cfg_sql
+    assert "server_configs" not in watch_cfg_sql
+
+    watch_guilds_sql = _compile_table_ddl("server_guild_roster_watch_guilds")
+    assert (
+        "CONSTRAINT pk_server_guild_roster_watch_guilds "
+        "PRIMARY KEY (server_id, world, normalized_guild_name)" in watch_guilds_sql
+    )
+    assert "ON DELETE CASCADE" in watch_guilds_sql
+    assert "ON DELETE RESTRICT" in watch_guilds_sql
+    assert (
+        "FOREIGN KEY(baseline_snapshot_id, world, normalized_guild_name) "
+        "REFERENCES classicrank_guild_roster_snapshots (id, world, normalized_guild_name)" in watch_guilds_sql
+    )
+
+    watch_guild_indexes = _compile_index_ddls("server_guild_roster_watch_guilds")
+    assert set(watch_guild_indexes) == {
+        "ix_guild_watch_guilds_server_order",
+        "ix_guild_watch_guilds_world_key",
+        "ix_guild_watch_guilds_baseline",
+    }
+
+    posts_sql = _compile_table_ddl("guild_roster_watch_posts")
+    assert "CONSTRAINT pk_guild_roster_watch_posts PRIMARY KEY (server_id, utc_day)" in posts_sql
+    assert "ix_guild_roster_watch_posts_day_server" in _compile_index_ddls("guild_roster_watch_posts")
+
+
 def test_metrics_postgres_ddl():
     counters_sql = _compile_table_ddl("usage_daily_counters")
     assert "day DATE NOT NULL" in counters_sql
@@ -1321,6 +1398,58 @@ def test_orm_model_instantiation_repr_and_properties():
     assert cloned_cr is not cr_record
     assert cloned_cr.guild_name == "Hive"
 
+    guild_record = ClassicRankGuildRecord(
+        world="windia",
+        normalized_name="chanei",
+        name="ChaneI",
+        display_name="Chanel",
+        members=1,
+        guild_masters=["Leader"],
+        guild_power_score=41.27,
+        guild_power_rank=415,
+        guild_power_world_rank=301,
+        guild_power_rank_yesterday=420,
+        roster_members=[
+            ClassicRankGuildRosterMemberRecord(
+                world="windia",
+                normalized_guild_name="chanei",
+                normalized_name="lumi",
+                name="Lumi",
+                level=54,
+                job="Cleric",
+                role="Member",
+                guild_master=False,
+                probably_left=True,
+            )
+        ],
+    )
+    dto_guild = guild_record.to_guild(include_roster=True)
+    assert dto_guild.name == "ChaneI"
+    assert dto_guild.display_name == "Chanel"
+    assert dto_guild.guild_power is not None and dto_guild.guild_power.score == 41.27
+    assert len(dto_guild.roster) == 1
+    assert dto_guild.roster[0].probably_left is True
+
+    watch_cfg = ServerGuildRosterWatchConfig(
+        server_id=111,
+        channel_id=555,
+        guilds=[
+            ServerGuildRosterWatchGuild(
+                server_id=111,
+                world="windia",
+                normalized_guild_name="chanei",
+                guild_name="ChaneI",
+                baseline_snapshot_id=7,
+            )
+        ],
+    )
+    assert watch_cfg.watched_guild_names == ["ChaneI"]
+    assert GUILD_ROSTER_WATCH_MAX_GUILDS == 10
+    assert repr(ClassicRankGuildRosterSnapshotRecord(id=7)) == "<ClassicRankGuildRosterSnapshotRecord id=7>"
+    # Transient records without guild_masters initialized convert safely without raising TypeError.
+    transient_guild = ClassicRankGuildRecord(world="windia", normalized_name="solo", name="Solo", members=0)
+    assert transient_guild.to_guild().guild_masters == ()
+
     counter = UsageDailyCounter(
         day=date(2026, 12, 9),
         server_id=GLOBAL_METRIC_SERVER_ID,
@@ -1419,7 +1548,7 @@ def test_all_relationships_use_lazy_raise():
     relationships = [
         (mapper.class_.__name__, rel.key, rel.lazy) for mapper in Base.registry.mappers for rel in mapper.relationships
     ]
-    assert len(relationships) == 23
+    assert len(relationships) == 28
     for model_name, rel_key, lazy_mode in relationships:
         assert lazy_mode == "raise", f"{model_name}.{rel_key} must use lazy='raise', got {lazy_mode!r}"
 
@@ -1442,13 +1571,24 @@ def test_all_datetime_columns_use_utc_normalization():
         "classicrank_characters.created_at",
         "classicrank_characters.updated_at",
         "classicrank_character_daily_history.recorded_at",
+        "classicrank_guilds.source_updated_at",
+        "classicrank_guilds.fetched_at",
+        "classicrank_guilds.created_at",
+        "classicrank_guilds.updated_at",
+        "classicrank_guild_roster_members.joined_at",
+        "classicrank_guild_roster_members.last_seen",
+        "classicrank_guild_roster_snapshots.captured_at",
         "daily_levelup_posts.posted_at",
+        "guild_roster_watch_posts.posted_at",
         "server_configs.created_at",
         "server_configs.updated_at",
         "server_config_roles.created_at",
         "server_daily_levelup_configs.created_at",
         "server_daily_levelup_configs.updated_at",
         "server_daily_levelup_roles.created_at",
+        "server_guild_roster_watch_configs.created_at",
+        "server_guild_roster_watch_configs.updated_at",
+        "server_guild_roster_watch_guilds.created_at",
         "user_fame_totals.last_famed_at",
         "fame_transactions.timestamp",
         "fame_messages.created_at",

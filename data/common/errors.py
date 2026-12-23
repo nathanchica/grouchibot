@@ -158,6 +158,22 @@ class UserCharacterCapacityError(ValueError):
         super().__init__(f"User cannot exceed {max_characters} characters")
 
 
+class GuildRosterWatchCapacityError(ValueError):
+    """Raised when registering a guild would exceed the maximum per-server watched guild limit."""
+
+    def __init__(
+        self,
+        *,
+        max_guilds: int,
+        current_count: int | None = None,
+        requested_count: int | None = None,
+    ) -> None:
+        self.max_guilds = max_guilds
+        self.current_count = current_count
+        self.requested_count = requested_count
+        super().__init__(f"Server cannot watch more than {max_guilds} guilds")
+
+
 class UserTimezoneRequiredError(ValueError):
     """Raised when saving availability without a configured user timezone."""
 

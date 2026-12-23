@@ -2,19 +2,28 @@ from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Final, cast
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, insert, select, text
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import Insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 from sqlalchemy.sql.selectable import TypedReturnsRows
 
-from data.classicrank.constants import CLASSICRANK_UPSERT_BATCH_SIZE
+from data.classicrank.constants import CLASSICRANK_UPSERT_BATCH_SIZE, ClassicRankGuildSnapshotKind
 from data.classicrank.models import (
     ClassicRankCharacterRecord,
     ClassicRankDailyHistoryRecord,
+    ClassicRankGuildRecord,
+    ClassicRankGuildRosterMemberRecord,
+    ClassicRankGuildRosterSnapshotRecord,
     DailyLevelupPostRecord,
 )
-from data.classicrank.validators import ValidatedClassicRankCharacterUpsert
+from data.classicrank.validators import (
+    ValidatedClassicRankCharacterUpsert,
+    ValidatedClassicRankGuildRosterMemberUpsert,
+    ValidatedClassicRankGuildUpsert,
+)
 
 _UPSERT_UPDATE_COLUMNS: Final[tuple[str, ...]] = (
     "name",
@@ -35,6 +44,33 @@ _UPSERT_UPDATE_COLUMNS: Final[tuple[str, ...]] = (
     "profile_url",
     "guild_name",
     "source_as_of",
+    "fetched_at",
+    "updated_at",
+)
+
+_GUILD_UPSERT_UPDATE_COLUMNS: Final[tuple[str, ...]] = (
+    "name",
+    "display_name",
+    "classicrank_id",
+    "game_guild_id",
+    "emblem_image_url",
+    "guild_masters",
+    "guild_type",
+    "claimed",
+    "verified",
+    "capacity",
+    "members",
+    "active_7d",
+    "total_level",
+    "average_level",
+    "top15_average_level",
+    "levels_7d",
+    "guild_power_score",
+    "guild_power_rank",
+    "guild_power_world_rank",
+    "guild_power_rank_yesterday",
+    "url",
+    "source_updated_at",
     "fetched_at",
     "updated_at",
 )
@@ -67,6 +103,43 @@ def _build_upsert_values(
         "profile_url": character.profile_url,
         "guild_name": character.guild_name,
         "source_as_of": source_as_of,
+        "fetched_at": curr_time,
+        "created_at": curr_time,
+        "updated_at": curr_time,
+    }
+
+
+def _build_guild_upsert_values(
+    *,
+    guild: ValidatedClassicRankGuildUpsert,
+    curr_time: datetime,
+) -> dict[str, object]:
+    power = guild.guild_power
+    return {
+        "world": guild.world,
+        "normalized_name": guild.normalized_name,
+        "name": guild.name,
+        "display_name": guild.display_name,
+        "classicrank_id": guild.classicrank_id,
+        "game_guild_id": guild.game_guild_id,
+        "emblem_image_url": guild.emblem_image_url,
+        "guild_masters": list(guild.guild_masters),
+        "guild_type": guild.guild_type,
+        "claimed": guild.claimed,
+        "verified": guild.verified,
+        "capacity": guild.capacity,
+        "members": guild.members,
+        "active_7d": guild.active_7d,
+        "total_level": guild.total_level,
+        "average_level": guild.average_level,
+        "top15_average_level": guild.top15_average_level,
+        "levels_7d": guild.levels_7d,
+        "guild_power_score": power.score if power is not None else None,
+        "guild_power_rank": power.rank if power is not None else None,
+        "guild_power_world_rank": power.world_rank if power is not None else None,
+        "guild_power_rank_yesterday": power.rank_yesterday if power is not None else None,
+        "url": guild.url,
+        "source_updated_at": guild.updated_at,
         "fetched_at": curr_time,
         "created_at": curr_time,
         "updated_at": curr_time,
@@ -390,7 +463,6 @@ async def select_latest_prior_classicrank_history(
     # so missed days still fall back to the character's most recent recorded snapshot.
     statement = (
         select(ClassicRankDailyHistoryRecord)
-        .distinct(ClassicRankDailyHistoryRecord.normalized_name)
         .where(
             ClassicRankDailyHistoryRecord.world == world,
             ClassicRankDailyHistoryRecord.normalized_name.in_(unique_names),
@@ -400,6 +472,7 @@ async def select_latest_prior_classicrank_history(
             ClassicRankDailyHistoryRecord.normalized_name.asc(),
             ClassicRankDailyHistoryRecord.utc_day.desc(),
         )
+        .ext(postgresql.distinct_on(ClassicRankDailyHistoryRecord.normalized_name))
         .execution_options(populate_existing=True)
     )
     rows = (await session.scalars(statement)).all()
@@ -568,3 +641,287 @@ async def insert_daily_levelup_post_row(
         select(DailyLevelupPostRecord).from_statement(insert_statement).execution_options(populate_existing=True)
     )
     return await session.scalar(statement)
+
+
+async def select_classicrank_guild(
+    *,
+    session: AsyncSession,
+    world: str,
+    normalized_name: str,
+    include_roster: bool = False,
+) -> ClassicRankGuildRecord | None:
+    """Selects a stored `ClassicRankGuildRecord` by `(world, normalized_name)`.
+
+    Args:
+        session: Active SQLAlchemy async session.
+        world: Lowercase ClassicRank world identifier.
+        normalized_name: Case-insensitive NFC-normalized guild key.
+        include_roster: Whether to eagerly load `roster_members`.
+
+    Returns:
+        The matching `ClassicRankGuildRecord`, or `None` if not stored.
+    """
+    statement = (
+        select(ClassicRankGuildRecord)
+        .where(
+            ClassicRankGuildRecord.world == world,
+            ClassicRankGuildRecord.normalized_name == normalized_name,
+        )
+        .execution_options(populate_existing=True)
+    )
+    if include_roster:
+        statement = statement.options(selectinload(ClassicRankGuildRecord.roster_members))
+    return await session.scalar(statement)
+
+
+async def upsert_classicrank_guild_row(
+    *,
+    session: AsyncSession,
+    guild: ValidatedClassicRankGuildUpsert,
+    curr_time: datetime,
+) -> ClassicRankGuildRecord:
+    """Inserts or updates a `classicrank_guilds` row and returns the persisted record.
+
+    Args:
+        session: Active SQLAlchemy async session inside a transaction.
+        guild: Validated ClassicRank guild payload.
+        curr_time: Current UTC timestamp written to `fetched_at`, `updated_at`, and `created_at` (on insert).
+
+    Returns:
+        The persisted `ClassicRankGuildRecord` row.
+    """
+    insert_statement = pg_insert(ClassicRankGuildRecord).values(
+        _build_guild_upsert_values(guild=guild, curr_time=curr_time)
+    )
+    excluded = insert_statement.excluded
+    upsert_statement = insert_statement.on_conflict_do_update(
+        index_elements=[ClassicRankGuildRecord.world, ClassicRankGuildRecord.normalized_name],
+        set_={column: getattr(excluded, column) for column in _GUILD_UPSERT_UPDATE_COLUMNS},
+    ).returning(ClassicRankGuildRecord)
+    statement = (
+        select(ClassicRankGuildRecord).from_statement(upsert_statement).execution_options(populate_existing=True)
+    )
+    result = await session.execute(statement)
+    return result.scalar_one()
+
+
+async def replace_classicrank_guild_roster_members(
+    *,
+    session: AsyncSession,
+    world: str,
+    normalized_guild_name: str,
+    members: Sequence[ValidatedClassicRankGuildRosterMemberUpsert],
+) -> None:
+    """Replaces all latest roster member rows for `(world, normalized_guild_name)`.
+
+    Args:
+        session: Active SQLAlchemy async session inside a transaction.
+        world: Lowercase ClassicRank world identifier.
+        normalized_guild_name: Case-insensitive NFC-normalized guild key.
+        members: Validated and deduplicated roster member entries to persist.
+
+    Returns:
+        `None`.
+    """
+    # Delete existing rows first so members who left the guild are removed from the latest roster snapshot.
+    await session.execute(
+        delete(ClassicRankGuildRosterMemberRecord)
+        .where(
+            ClassicRankGuildRosterMemberRecord.world == world,
+            ClassicRankGuildRosterMemberRecord.normalized_guild_name == normalized_guild_name,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if not members:
+        return None
+
+    sorted_members = sorted(members, key=lambda item: item.normalized_name)
+    for start in range(0, len(sorted_members), CLASSICRANK_UPSERT_BATCH_SIZE):
+        chunk = sorted_members[start : start + CLASSICRANK_UPSERT_BATCH_SIZE]
+        rows = [
+            {
+                "world": world,
+                "normalized_guild_name": normalized_guild_name,
+                "normalized_name": member.normalized_name,
+                "name": member.name,
+                "level": member.level,
+                "job": member.job,
+                "role": member.role,
+                "guild_master": member.guild_master,
+                "joined_at": member.joined_at,
+                "seen_in_game": member.seen_in_game,
+                "last_seen": member.last_seen,
+                "levels_7d": member.levels_7d,
+                "probably_left": member.probably_left,
+            }
+            for member in chunk
+        ]
+        await session.execute(insert(ClassicRankGuildRosterMemberRecord).values(rows))
+
+
+async def insert_classicrank_guild_roster_snapshot_row(
+    *,
+    session: AsyncSession,
+    world: str,
+    normalized_guild_name: str,
+    snapshot_kind: ClassicRankGuildSnapshotKind,
+    utc_day: date,
+    captured_at: datetime,
+    member_names: Sequence[str],
+) -> ClassicRankGuildRosterSnapshotRecord | None:
+    """Inserts an immutable guild roster snapshot row.
+
+    Daily snapshots use `ON CONFLICT DO NOTHING` against the partial unique index so a shared
+    daily snapshot is never overwritten during grace-window retries.
+
+    Args:
+        session: Active SQLAlchemy async session inside a transaction.
+        world: Lowercase ClassicRank world identifier.
+        normalized_guild_name: Case-insensitive NFC-normalized guild key.
+        snapshot_kind: Whether this is a shared `daily` or per-server `registration` snapshot.
+        utc_day: UTC calendar date associated with the snapshot.
+        captured_at: UTC timestamp recording when the snapshot was captured.
+        member_names: Canonical character names present in the guild roster.
+
+    Returns:
+        The newly inserted `ClassicRankGuildRosterSnapshotRecord`, or `None` if a daily snapshot
+        already existed for `(world, normalized_guild_name, utc_day)`.
+    """
+    # Coerce StrEnum inputs so raw strings like "daily" still hit the ON CONFLICT branch.
+    resolved_kind = ClassicRankGuildSnapshotKind(snapshot_kind)
+    names_list = list(member_names)
+    insert_statement = pg_insert(ClassicRankGuildRosterSnapshotRecord).values(
+        {
+            "world": world,
+            "normalized_guild_name": normalized_guild_name,
+            "snapshot_kind": resolved_kind,
+            "utc_day": utc_day,
+            "captured_at": captured_at,
+            "member_count": len(names_list),
+            "member_names": names_list,
+        }
+    )
+    if resolved_kind is ClassicRankGuildSnapshotKind.DAILY:
+        # Target the partial unique index so only one daily snapshot exists per guild and UTC day.
+        write_statement = insert_statement.on_conflict_do_nothing(
+            index_elements=[
+                ClassicRankGuildRosterSnapshotRecord.world,
+                ClassicRankGuildRosterSnapshotRecord.normalized_guild_name,
+                ClassicRankGuildRosterSnapshotRecord.utc_day,
+            ],
+            index_where=text("snapshot_kind = 'daily'"),
+        ).returning(ClassicRankGuildRosterSnapshotRecord)
+    else:
+        write_statement = insert_statement.returning(ClassicRankGuildRosterSnapshotRecord)
+
+    statement = (
+        select(ClassicRankGuildRosterSnapshotRecord)
+        .from_statement(write_statement)
+        .execution_options(populate_existing=True)
+    )
+    return await session.scalar(statement)
+
+
+async def select_classicrank_guild_daily_snapshots_for_day(
+    *,
+    session: AsyncSession,
+    world: str,
+    normalized_guild_names: Sequence[str],
+    utc_day: date,
+) -> dict[str, ClassicRankGuildRosterSnapshotRecord]:
+    """Selects shared daily roster snapshots on `utc_day` keyed by `normalized_guild_name`.
+
+    Args:
+        session: Active SQLAlchemy async session.
+        world: Lowercase ClassicRank world identifier.
+        normalized_guild_names: Case-insensitive NFC-normalized guild keys.
+        utc_day: Target UTC calendar date.
+
+    Returns:
+        Mapping of `normalized_guild_name` to `ClassicRankGuildRosterSnapshotRecord`.
+    """
+    unique_names = list(dict.fromkeys(normalized_guild_names))
+    if not unique_names:
+        return {}
+
+    statement = (
+        select(ClassicRankGuildRosterSnapshotRecord)
+        .where(
+            ClassicRankGuildRosterSnapshotRecord.world == world,
+            ClassicRankGuildRosterSnapshotRecord.normalized_guild_name.in_(unique_names),
+            ClassicRankGuildRosterSnapshotRecord.snapshot_kind == ClassicRankGuildSnapshotKind.DAILY,
+            ClassicRankGuildRosterSnapshotRecord.utc_day == utc_day,
+        )
+        .execution_options(populate_existing=True)
+    )
+    rows = (await session.scalars(statement)).all()
+    return {row.normalized_guild_name: row for row in rows}
+
+
+async def select_latest_prior_classicrank_guild_daily_snapshots(
+    *,
+    session: AsyncSession,
+    world: str,
+    normalized_guild_names: Sequence[str],
+    before_day: date,
+) -> dict[str, ClassicRankGuildRosterSnapshotRecord]:
+    """Selects each guild's most recent daily roster snapshot strictly before `before_day`.
+
+    Args:
+        session: Active SQLAlchemy async session.
+        world: Lowercase ClassicRank world identifier.
+        normalized_guild_names: Case-insensitive NFC-normalized guild keys.
+        before_day: Exclusive upper-bound UTC calendar date.
+
+    Returns:
+        Mapping of `normalized_guild_name` to the latest prior `ClassicRankGuildRosterSnapshotRecord`.
+    """
+    unique_names = list(dict.fromkeys(normalized_guild_names))
+    if not unique_names:
+        return {}
+
+    # PostgreSQL DISTINCT ON selects the newest prior daily snapshot per guild in one query.
+    statement = (
+        select(ClassicRankGuildRosterSnapshotRecord)
+        .where(
+            ClassicRankGuildRosterSnapshotRecord.world == world,
+            ClassicRankGuildRosterSnapshotRecord.normalized_guild_name.in_(unique_names),
+            ClassicRankGuildRosterSnapshotRecord.snapshot_kind == ClassicRankGuildSnapshotKind.DAILY,
+            ClassicRankGuildRosterSnapshotRecord.utc_day < before_day,
+        )
+        .order_by(
+            ClassicRankGuildRosterSnapshotRecord.normalized_guild_name.asc(),
+            ClassicRankGuildRosterSnapshotRecord.utc_day.desc(),
+        )
+        .ext(postgresql.distinct_on(ClassicRankGuildRosterSnapshotRecord.normalized_guild_name))
+        .execution_options(populate_existing=True)
+    )
+    rows = (await session.scalars(statement)).all()
+    return {row.normalized_guild_name: row for row in rows}
+
+
+async def select_classicrank_guild_roster_snapshots_by_ids(
+    *,
+    session: AsyncSession,
+    snapshot_ids: Sequence[int],
+) -> dict[int, ClassicRankGuildRosterSnapshotRecord]:
+    """Selects guild roster snapshots by primary key ID.
+
+    Args:
+        session: Active SQLAlchemy async session.
+        snapshot_ids: Sequence of snapshot primary key IDs.
+
+    Returns:
+        Mapping of snapshot `id` to `ClassicRankGuildRosterSnapshotRecord`.
+    """
+    unique_ids = list(dict.fromkeys(snapshot_ids))
+    if not unique_ids:
+        return {}
+
+    statement = (
+        select(ClassicRankGuildRosterSnapshotRecord)
+        .where(ClassicRankGuildRosterSnapshotRecord.id.in_(unique_ids))
+        .execution_options(populate_existing=True)
+    )
+    rows = (await session.scalars(statement)).all()
+    return {row.id: row for row in rows}

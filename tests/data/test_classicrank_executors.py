@@ -571,3 +571,216 @@ async def test_insert_daily_levelup_post_row_compiles_on_conflict_do_nothing():
         "posted_at": posted_at,
     }
     assert stmt._execution_options.get("populate_existing") is True
+
+
+async def test_guild_executors_compile_expected_postgres_sql():
+    from data.classicrank.constants import ClassicRankGuildSnapshotKind
+    from data.classicrank.executors import (
+        insert_classicrank_guild_roster_snapshot_row,
+        replace_classicrank_guild_roster_members,
+        select_classicrank_guild,
+        select_classicrank_guild_daily_snapshots_for_day,
+        select_classicrank_guild_roster_snapshots_by_ids,
+        select_latest_prior_classicrank_guild_daily_snapshots,
+        upsert_classicrank_guild_row,
+    )
+    from data.classicrank.models import (
+        ClassicRankGuildRecord,
+        ClassicRankGuildRosterSnapshotRecord,
+    )
+    from data.classicrank.types import (
+        ClassicRankGuild,
+        ClassicRankGuildPower,
+        ClassicRankGuildRosterMember,
+    )
+    from data.classicrank.validators import ValidatedClassicRankGuildUpsert
+
+    session = _mock_session()
+    curr_time = datetime(2026, 12, 22, 0, 5, 0, tzinfo=UTC)
+    utc_day = date(2026, 12, 22)
+
+    guild_record = ClassicRankGuildRecord(world="windia", normalized_name="chanei", name="ChaneI", members=1)
+    session.scalar.return_value = guild_record
+    loaded = await select_classicrank_guild(
+        session=session,
+        world="windia",
+        normalized_name="chanei",
+        include_roster=True,
+    )
+    assert loaded is guild_record
+    select_stmt = session.scalar.await_args.args[0]
+    select_sql, _ = compile_pg(select_stmt)
+    assert "FROM classicrank_guilds" in select_sql
+    assert len(select_stmt._with_options) == 1
+
+    await select_classicrank_guild(
+        session=session,
+        world="windia",
+        normalized_name="chanei",
+        include_roster=False,
+    )
+    assert len(session.scalar.await_args.args[0]._with_options) == 0
+
+    validated = ValidatedClassicRankGuildUpsert.from_guild(
+        item=ClassicRankGuild(
+            world="windia",
+            name="ChaneI",
+            display_name="Chanel",
+            members=1,
+            guild_masters=("Leader",),
+            guild_power=ClassicRankGuildPower(score=41.27, rank=415),
+            roster=(ClassicRankGuildRosterMember(name="Lumi", world="windia", level=54, probably_left=True),),
+        )
+    )
+    upsert_result = MagicMock()
+    upsert_result.scalar_one.return_value = guild_record
+    session.execute.return_value = upsert_result
+    assert await upsert_classicrank_guild_row(session=session, guild=validated, curr_time=curr_time) is guild_record
+    upsert_sql, upsert_params = compile_pg(session.execute.await_args.args[0])
+    assert "INSERT INTO classicrank_guilds" in upsert_sql
+    assert "ON CONFLICT (world, normalized_name) DO UPDATE" in upsert_sql
+    assert "created_at = excluded.created_at" not in upsert_sql
+    assert upsert_params["guild_power_score"] == 41.27
+
+    session.execute.reset_mock()
+    from data.classicrank.validators import ValidatedClassicRankGuildRosterMemberUpsert
+
+    unsorted_members = [
+        ValidatedClassicRankGuildRosterMemberUpsert(name="Zed", world="windia"),
+        ValidatedClassicRankGuildRosterMemberUpsert(name="Alpha", world="windia"),
+    ]
+    await replace_classicrank_guild_roster_members(
+        session=session,
+        world="windia",
+        normalized_guild_name="chanei",
+        members=unsorted_members,
+    )
+    assert session.execute.await_count == 2
+    del_sql, _ = compile_pg(session.execute.await_args_list[0].args[0])
+    ins_sql, ins_params = compile_pg(session.execute.await_args_list[1].args[0])
+    assert "DELETE FROM classicrank_guild_roster_members" in del_sql
+    assert "INSERT INTO classicrank_guild_roster_members" in ins_sql
+    assert ins_params["normalized_name_m0"] == "alpha"
+    assert ins_params["normalized_name_m1"] == "zed"
+
+    session.execute.reset_mock()
+    await replace_classicrank_guild_roster_members(
+        session=session,
+        world="windia",
+        normalized_guild_name="chanei",
+        members=(),
+    )
+    assert session.execute.await_count == 1
+
+    # Rosters exceeding CLASSICRANK_UPSERT_BATCH_SIZE (500) chunk inserts after the initial delete.
+    from data.classicrank.constants import CLASSICRANK_UPSERT_BATCH_SIZE
+
+    large_roster = [
+        ValidatedClassicRankGuildRosterMemberUpsert(name=f"Member{i}", world="windia")
+        for i in range(CLASSICRANK_UPSERT_BATCH_SIZE + 5)
+    ]
+    session.execute.reset_mock()
+    await replace_classicrank_guild_roster_members(
+        session=session,
+        world="windia",
+        normalized_guild_name="chanei",
+        members=large_roster,
+    )
+    assert session.execute.await_count == 3
+
+    snap = ClassicRankGuildRosterSnapshotRecord(
+        id=9,
+        world="windia",
+        normalized_guild_name="chanei",
+        snapshot_kind=ClassicRankGuildSnapshotKind.DAILY,
+        utc_day=utc_day,
+        captured_at=curr_time,
+        member_count=1,
+        member_names=["Lumi"],
+    )
+    session.scalar.return_value = snap
+    assert (
+        await insert_classicrank_guild_roster_snapshot_row(
+            session=session,
+            world="windia",
+            normalized_guild_name="chanei",
+            snapshot_kind=ClassicRankGuildSnapshotKind.DAILY,
+            utc_day=utc_day,
+            captured_at=curr_time,
+            member_names=["Lumi"],
+        )
+        is snap
+    )
+    daily_sql, _ = compile_pg(session.scalar.await_args.args[0])
+    assert "ON CONFLICT (world, normalized_guild_name, utc_day) WHERE snapshot_kind = 'daily' DO NOTHING" in daily_sql
+
+    # Raw "daily" string still triggers the partial unique index ON CONFLICT branch.
+    session.scalar.return_value = None
+    assert (
+        await insert_classicrank_guild_roster_snapshot_row(
+            session=session,
+            world="windia",
+            normalized_guild_name="chanei",
+            snapshot_kind="daily",  # type: ignore[arg-type]
+            utc_day=utc_day,
+            captured_at=curr_time,
+            member_names=["Lumi"],
+        )
+        is None
+    )
+    raw_daily_sql, _ = compile_pg(session.scalar.await_args.args[0])
+    assert (
+        "ON CONFLICT (world, normalized_guild_name, utc_day) WHERE snapshot_kind = 'daily' DO NOTHING" in raw_daily_sql
+    )
+
+    session.scalar.return_value = snap
+    await insert_classicrank_guild_roster_snapshot_row(
+        session=session,
+        world="windia",
+        normalized_guild_name="chanei",
+        snapshot_kind=ClassicRankGuildSnapshotKind.REGISTRATION,
+        utc_day=utc_day,
+        captured_at=curr_time,
+        member_names=["Lumi"],
+    )
+    reg_sql, _ = compile_pg(session.scalar.await_args.args[0])
+    assert "ON CONFLICT" not in reg_sql
+
+    assert (
+        await select_classicrank_guild_daily_snapshots_for_day(
+            session=session,
+            world="windia",
+            normalized_guild_names=[],
+            utc_day=utc_day,
+        )
+        == {}
+    )
+    assert (
+        await select_latest_prior_classicrank_guild_daily_snapshots(
+            session=session,
+            world="windia",
+            normalized_guild_names=[],
+            before_day=utc_day,
+        )
+        == {}
+    )
+    assert await select_classicrank_guild_roster_snapshots_by_ids(session=session, snapshot_ids=[]) == {}
+
+    scalars_res = MagicMock()
+    scalars_res.all.return_value = [snap]
+    session.scalars.return_value = scalars_res
+    assert await select_classicrank_guild_daily_snapshots_for_day(
+        session=session,
+        world="windia",
+        normalized_guild_names=["chanei", "chanei"],
+        utc_day=utc_day,
+    ) == {"chanei": snap}
+    assert await select_latest_prior_classicrank_guild_daily_snapshots(
+        session=session,
+        world="windia",
+        normalized_guild_names=["chanei"],
+        before_day=utc_day,
+    ) == {"chanei": snap}
+    prior_sql, _ = compile_pg(session.scalars.await_args.args[0])
+    assert "DISTINCT ON (classicrank_guild_roster_snapshots.normalized_guild_name)" in prior_sql
+    assert await select_classicrank_guild_roster_snapshots_by_ids(session=session, snapshot_ids=[9, 9]) == {9: snap}
