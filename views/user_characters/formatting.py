@@ -40,7 +40,7 @@ from utils.text import (
     normalize_single_line,
 )
 from views.classicrank.formatting import format_classicrank_source_footer
-from views.common import require_positive_int
+from views.common import format_user_profile_link, require_positive_int
 from views.roster import (
     DEFAULT_ROSTER_PAGE_SIZE,
     ROSTER_VIEW_TIMEOUT_SECONDS,
@@ -59,6 +59,7 @@ SERVER_CHARACTERS_PAGE_SIZE: Final[int] = DEFAULT_ROSTER_PAGE_SIZE
 UNREGISTERED_MEMBERS_LIST_TITLE: Final[str] = "## Unregistered Members"
 UNREGISTERED_MEMBERS_INCOMPLETE_NOTICE: Final[str] = "Member list may be incomplete (showing cached members only)."
 UNREGISTERED_MEMBERS_PAGE_SIZE: Final[int] = 25
+UNREGISTERED_MEMBER_NAME_MAX_LENGTH: Final[int] = 32
 UNREGISTERED_MEMBERS_TIMEOUT_SECONDS: Final[float] = ROSTER_VIEW_TIMEOUT_SECONDS
 MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH: Final[int] = 100
 CHARACTER_REGISTER_CONFIRM_TIMEOUT_SECONDS: Final[float] = 60.0
@@ -276,12 +277,20 @@ def format_unregistered_members_empty_text(
 def format_unregistered_member_row(
     *,
     user_id: int,
+    display_name: str | None = None,
     index: int = 1,
     index_width: int | None = None,
+    max_name_length: int = UNREGISTERED_MEMBER_NAME_MAX_LENGTH,
 ) -> str:
-    """Formats one code-numbered unregistered member line with a non-pinging user mention."""
+    """Formats one code-numbered unregistered member line with a clickable masked profile link."""
     index_code = format_roster_index_code(index=index, index_width=index_width)
-    return f"{index_code} <@{user_id}>"
+    # Use a masked profile link so members uncached on the viewer's client never render as @unknown-user.
+    profile_link = format_user_profile_link(
+        user_id=user_id,
+        display_name=display_name,
+        max_length=max_name_length,
+    )
+    return f"{index_code} {profile_link}"
 
 
 def format_unregistered_members_body(
@@ -298,6 +307,7 @@ def format_unregistered_members_body(
     return "\n".join(
         format_unregistered_member_row(
             user_id=entry.user_id,
+            display_name=entry.display_name,
             index=row_index,
             index_width=index_width,
         )

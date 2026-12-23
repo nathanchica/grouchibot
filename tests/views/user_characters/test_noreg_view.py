@@ -135,7 +135,7 @@ async def test_noreg_view_validation_empty_single_and_worst_case() -> None:
     assert _collect_action_buttons(singular_view.container) == []
     singular_text = _collect_text(singular_view.container)
     assert "-# 1 member" in singular_text
-    assert f"`{ROSTER_INDEX_PAD_CHAR}1` <@100000000000000001>" in singular_text
+    assert f"`{ROSTER_INDEX_PAD_CHAR}1` [Member1](https://discord.com/users/100000000000000001)" in singular_text
 
     full_page_view = UnregisteredMembersListView(
         view_ctx=view_ctx,
@@ -170,24 +170,28 @@ async def test_noreg_view_validation_empty_single_and_worst_case() -> None:
         assert expected_empty in incomplete_text
         assert "\u2014" not in incomplete_text
 
-    # Worst-case 25-entry page with long role filter and incomplete-cache notice remains well below 4000 chars.
+    # Worst-case 25-entry page with max uint64 snowflakes, escaped 32-char names, long role filter, and cache notice.
+    max_snowflake = 18_446_744_073_709_551_615
     worst_view = UnregisteredMembersListView(
         view_ctx=view_ctx,
         snapshot=UnregisteredServerMembersSnapshot(
             server_id=111,
             entries=tuple(
                 UnregisteredServerMemberEntry(
-                    user_id=9_999_999_999_999_999_999 - i,
-                    display_name="X" * 32,
+                    user_id=max_snowflake - i,
+                    display_name="*" * 32,
                 )
                 for i in range(UNREGISTERED_MEMBERS_PAGE_SIZE)
             ),
-            role_id=9_999_999_999_999_999_999,
+            role_id=max_snowflake,
             eligible_member_count=100,
             member_cache_incomplete=True,
         ),
     )
-    assert f"-# Note: {UNREGISTERED_MEMBERS_INCOMPLETE_NOTICE}" in _collect_text(worst_view.container)
+    worst_text = _collect_text(worst_view.container)
+    assert f"-# Note: {UNREGISTERED_MEMBERS_INCOMPLETE_NOTICE}" in worst_text
+    assert f"https://discord.com/users/{max_snowflake})" in worst_text
+    assert f"<@{max_snowflake}>" not in worst_text
     assert worst_view.content_length() < 4000
 
 
@@ -210,9 +214,9 @@ async def test_noreg_view_pagination_admin_guards_and_timeouts(
 
         page0_text = _collect_text(view.container)
         assert "Page 1 of 3 • 51 members" in page0_text
-        assert f"`{ROSTER_INDEX_PAD_CHAR}1` <@100000000000000001>" in page0_text
-        assert "`25` <@100000000000000025>" in page0_text
-        assert "<@100000000000000026>" not in page0_text
+        assert f"`{ROSTER_INDEX_PAD_CHAR}1` [Member1](https://discord.com/users/100000000000000001)" in page0_text
+        assert "`25` [Member25](https://discord.com/users/100000000000000025)" in page0_text
+        assert "https://discord.com/users/100000000000000026" not in page0_text
 
         # Non-caller rejected before deferring.
         other_inter = _make_interaction(user_id=999)
@@ -271,15 +275,15 @@ async def test_noreg_view_pagination_admin_guards_and_timeouts(
         assert edit_kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
         page1_text = _collect_text(view.container)
         assert "Page 2 of 3 • 51 members" in page1_text
-        assert "`26` <@100000000000000026>" in page1_text
-        assert "`50` <@100000000000000050>" in page1_text
+        assert "`26` [Member26](https://discord.com/users/100000000000000026)" in page1_text
+        assert "`50` [Member50](https://discord.com/users/100000000000000050)" in page1_text
 
         next_inter_2 = _make_interaction(user_id=222)
         await view.next_button.callback(next_inter_2)  # type: ignore[arg-type]
         assert view.page == 2
         assert view.prev_button.disabled is False
         assert view.next_button.disabled is True
-        assert "`51` <@100000000000000051>" in _collect_text(view.container)
+        assert "`51` [Member51](https://discord.com/users/100000000000000051)" in _collect_text(view.container)
 
         prev_inter = _make_interaction(user_id=222)
         await view.prev_button.callback(prev_inter)  # type: ignore[arg-type]
@@ -301,10 +305,11 @@ async def test_noreg_view_pagination_admin_guards_and_timeouts(
     try:
         hundred_view.set_page(page=3)
         page3_text = _collect_text(hundred_view.container)
-        assert f"`{ROSTER_INDEX_PAD_CHAR}76` <@100000000000000076>" in page3_text
-        assert "`100` <@100000000000000100>" in page3_text
+        assert f"`{ROSTER_INDEX_PAD_CHAR}76` [Member76](https://discord.com/users/100000000000000076)" in page3_text
+        assert "`100` [Member100](https://discord.com/users/100000000000000100)" in page3_text
         hundred_view.set_page(page=4)
-        assert "`101` <@100000000000000101>" in _collect_text(hundred_view.container)
+        page4_text = _collect_text(hundred_view.container)
+        assert "`101` [Member101](https://discord.com/users/100000000000000101)" in page4_text
     finally:
         hundred_view.stop()
 
