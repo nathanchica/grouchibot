@@ -14,7 +14,6 @@ from data.rotation_v2.types import (
 )
 from data.rotation_v2.uow import run_uow_with_retry
 from data.rotation_v2.validators import (
-    ClosePlaytimeSessionInput,
     CreateTeamInput,
     RenameTeamInput,
 )
@@ -43,6 +42,7 @@ from services.rotation_v2.eligibility import (
 )
 from services.rotation_v2.errors import RotationLastSlotTargetKind, RotationV2ServiceError
 from services.rotation_v2.grid import resolve_utc_now
+from services.rotation_v2.playtime import close_playtime_session_in_uow
 from services.rotation_v2.policies import ensure_not_last_slot_while_running, ensure_team_capacity
 from services.rotation_v2.scheduling import (
     RotationPreloadInputs,
@@ -438,12 +438,11 @@ async def delete_team(
             active_sessions = await uow.playtime.list_active_for_rotation(rotation_id=locked.id)
             for session in active_sessions:
                 if session.slot_id in team_slot_ids:
-                    closed = await uow.playtime.close_session(
-                        ClosePlaytimeSessionInput(
-                            session_id=session.id,
-                            ended_at=max(now, session.started_at),
-                            end_reason=RotationPlaytimeEndReason.SLOT_DELETED,
-                        )
+                    closed = await close_playtime_session_in_uow(
+                        uow=uow,
+                        session=session,
+                        ended_at=now,
+                        end_reason=RotationPlaytimeEndReason.SLOT_DELETED,
                     )
                     closed_sessions.append(closed)
 

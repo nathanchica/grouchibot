@@ -57,6 +57,8 @@ class RotationV2ErrorCode(StrEnum):
     MEMBER_INELIGIBLE = "rotation_member_ineligible"
     SEED_CONFLICT = "rotation_seed_conflict"
     SEED_REQUIRES_STOPPED = "rotation_seed_requires_stopped"
+    ALREADY_IN_ROSTER = "rotation_already_in_roster"
+    PRIVATE_ROTATION_JOIN = "rotation_private_join"
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,16 +216,25 @@ class RotationV2ServiceError(ServiceError[RotationV2ErrorCode, RotationV2ErrorCo
         )
 
     @classmethod
-    def already_running(cls) -> Self:
-        return cls(code=RotationV2ErrorCode.ALREADY_RUNNING, context=RotationV2ErrorContext())
+    def already_running(cls, *, alias: str | None = None) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.ALREADY_RUNNING,
+            context=RotationV2ErrorContext(alias=alias),
+        )
 
     @classmethod
-    def already_stopped(cls) -> Self:
-        return cls(code=RotationV2ErrorCode.ALREADY_STOPPED, context=RotationV2ErrorContext())
+    def already_stopped(cls, *, alias: str | None = None) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.ALREADY_STOPPED,
+            context=RotationV2ErrorContext(alias=alias),
+        )
 
     @classmethod
-    def no_slots_configured(cls) -> Self:
-        return cls(code=RotationV2ErrorCode.NO_SLOTS_CONFIGURED, context=RotationV2ErrorContext())
+    def no_slots_configured(cls, *, alias: str | None = None) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.NO_SLOTS_CONFIGURED,
+            context=RotationV2ErrorContext(alias=alias),
+        )
 
     @classmethod
     def last_slotted_team_running(
@@ -511,4 +522,27 @@ class RotationV2ServiceError(ServiceError[RotationV2ErrorCode, RotationV2ErrorCo
         return cls(
             code=RotationV2ErrorCode.SEED_REQUIRES_STOPPED,
             context=RotationV2ErrorContext(alias=alias, action=action),
+        )
+
+    @classmethod
+    def already_in_roster(
+        cls,
+        *,
+        user_id: int,
+        alias: str | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.ALREADY_IN_ROSTER,
+            context=RotationV2ErrorContext(user_id=user_id, alias=alias),
+        )
+
+    @classmethod
+    def private_rotation_join(
+        cls,
+        *,
+        alias: str | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.PRIVATE_ROTATION_JOIN,
+            context=RotationV2ErrorContext(alias=alias),
         )

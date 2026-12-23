@@ -171,3 +171,8 @@ def test_policy_optional_context_metadata():
     assert exc_info.value.context.alias == "main"
     assert exc_info.value.context.team_name == "ch19"
     assert exc_info.value.context.slot_name == "Top"
+
+    with pytest.raises(RotationV2ServiceError) as exc_info:
+        ensure_has_slots_to_start(slot_count=0, alias="main")
+    assert exc_info.value.code is RotationV2ErrorCode.NO_SLOTS_CONFIGURED
+    assert exc_info.value.context.alias == "main"

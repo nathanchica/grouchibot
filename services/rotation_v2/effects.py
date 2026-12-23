@@ -173,6 +173,40 @@ def _evict_stale_sticky_for_binding(
     )
 
 
+def sort_wake_effects(effects: Sequence[SchedulerWakeEffect]) -> tuple[SchedulerWakeEffect, ...]:
+    """Deduplicates and deterministically orders scheduler wake effects."""
+    unique = tuple(dict.fromkeys(effects))
+    return tuple(
+        sorted(
+            unique,
+            key=lambda item: (
+                item.wake_at_utc,
+                item.wake_kind.value,
+                str(item.rotation_id or ""),
+            ),
+        )
+    )
+
+
+def merge_post_commit_effects(
+    *effect_groups: Sequence[NonChannelPostCommitEffect],
+) -> tuple[NonChannelPostCommitEffect, ...]:
+    """Deduplicates and deterministically orders sticky and scheduler wake effects."""
+    wake_effects: list[SchedulerWakeEffect] = []
+    sticky_effects: list[StickyBoardEffect] = []
+    seen_sticky: set[StickyBoardEffect] = set()
+
+    for group in effect_groups:
+        for effect in group:
+            if isinstance(effect, SchedulerWakeEffect):
+                wake_effects.append(effect)
+            elif effect not in seen_sticky:
+                seen_sticky.add(effect)
+                sticky_effects.append(effect)
+
+    return (*sort_wake_effects(wake_effects), *sticky_effects)
+
+
 def apply_channel_binding_effect(
     *,
     effect: ChannelBindingEffect,

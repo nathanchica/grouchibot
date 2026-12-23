@@ -27,6 +27,8 @@ from services.rotation_v2.effects import (
     SetChannelBindingStatusEffect,
     StickyBoardEffect,
     apply_channel_binding_effect,
+    merge_post_commit_effects,
+    sort_wake_effects,
 )
 from services.rotation_v2.sticky import (
     ClaimableGapDescriptor,
@@ -869,6 +871,15 @@ async def test_sticky_store_tracks_dynamic_client_scope_monkeypatch(monkeypatch:
     current_scope[0] = (True, 2)
     assert sticky_store.peek(channel_id=200) is None
     assert cache.peek_binding(server_id=100, channel_id=200) is None
+
+
+def test_sort_and_merge_post_commit_effects():
+    rot_id = uuid4()
+    w1 = SchedulerWakeEffect(RotationWakeKind.PLAYTIME_BOUNDARY, _utc(7, 0), rot_id)
+    w2 = SchedulerWakeEffect(RotationWakeKind.CHECKIN_DUE, _utc(6, 45), rot_id)
+    s1 = StickyBoardEffect(server_id=100, channel_id=200, rotation_id=rot_id)
+    assert sort_wake_effects((w1, w2, w1)) == (w2, w1)
+    assert merge_post_commit_effects((w1, s1), (w2, s1, w1)) == (w2, w1, s1)
 
 
 def test_services_rotation_v2_respects_layer_encapsulation():

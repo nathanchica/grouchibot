@@ -22,7 +22,6 @@ from data.rotation_v2.constants import (
 from data.rotation_v2.errors import (
     RotationBlockConflictError,
     RotationExclusivityConflictKind,
-    RotationNotFoundError,
 )
 from data.rotation_v2.types import (
     CachedRotationChannelBinding,
@@ -51,7 +50,6 @@ from services.rotation_v2.scheduling import (
     fill_open_blocks_for_rotation,
     fill_open_blocks_in_uow,
     load_preloaded_candidates,
-    rank_fill_candidates_in_uow,
     read_preload_inputs_in_uow,
     replenish_rotation_horizon,
 )
@@ -435,7 +433,7 @@ async def test_fill_and_replenish_dispatch_wakes_and_skip_fresh_horizon():
     assert any(isinstance(effect, StickyBoardEffect) for effect in res.effects)
 
 
-async def test_rank_fill_candidates_and_sticky_gaps_in_uow():
+async def test_compute_sticky_claimable_gaps_in_uow():
     rot = _rotation(horizon_end_utc=_utc(12, 0))
     team = RotationTeamRecord(
         id=uuid4(), rotation_id=rot.id, name="Team 1", sort_order=1, created_at=_utc(0, 0), updated_at=_utc(0, 0)
@@ -452,58 +450,7 @@ async def test_rank_fill_candidates_and_sticky_gaps_in_uow():
         created_at=_utc(0, 0),
         updated_at=_utc(0, 0),
     )
-    snap = RotationSchedulingSnapshot(
-        rotation=rot,
-        teams=(team,),
-        slots=(slot,),
-        members=(
-            RotationMemberRecord(rotation_id=rot.id, user_id=1, joined_at=_utc(0, 0), sort_order=1),
-            RotationMemberRecord(rotation_id=rot.id, user_id=2, joined_at=_utc(0, 5), sort_order=2),
-        ),
-    )
-    uow = _make_fake_uow(rotation=rot, snapshot=snap)
-    loader = AsyncMock(
-        return_value=LoadedSchedulingCandidates(
-            candidates=(
-                EngineCandidateSpec(
-                    user_id=1, joined_at=_utc(0, 0), sort_order=1, available_blocks=frozenset({_utc(7, 0)})
-                ),
-                EngineCandidateSpec(
-                    user_id=2, joined_at=_utc(0, 5), sort_order=2, available_blocks=frozenset({_utc(7, 0)})
-                ),
-            ),
-            eligibility_by_user={
-                1: MemberEligibilityResult(user_id=1),
-                2: MemberEligibilityResult(user_id=2),
-            },
-            ineligible_user_ids=frozenset(),
-        )
-    )
-
-    ranked_res = await rank_fill_candidates_in_uow(
-        uow=uow,
-        server_id=100,
-        rotation_id=rot.id,
-        slot_id=slot.id,
-        target_block_utc=_utc(7, 0),
-        now_utc=_utc(6, 16),
-        candidate_loader=loader,
-    )
-    assert ranked_res is not None
-    assert [c.user_id for c in ranked_res.ranked_candidates] == [2, 1]
-    assert ranked_res.batch.user_ids == (2, 1)
-
-    with pytest.raises(ValueError, match="already ended"):
-        await rank_fill_candidates_in_uow(
-            uow=uow,
-            server_id=100,
-            rotation_id=rot.id,
-            slot_id=slot.id,
-            target_block_utc=_utc(6, 0),
-            now_utc=_utc(6, 30),
-            candidate_loader=loader,
-        )
-
+    uow = _make_fake_uow(rotation=rot)
     fill_req = RotationFillRequestRecord(
         id=uuid4(),
         rotation_id=rot.id,
@@ -553,34 +500,6 @@ async def test_rank_fill_candidates_and_sticky_gaps_in_uow():
     )
     empty_uow.schedule.get_blocks.assert_not_awaited()
     empty_uow.fills.list_active_for_rotation.assert_not_awaited()
-
-    # rank_fill_candidates_in_uow forwards excluded_user_ids and validates inputs before DB snapshot reads.
-    excluded_res = await rank_fill_candidates_in_uow(
-        uow=uow,
-        server_id=100,
-        rotation_id=rot.id,
-        slot_id=slot.id,
-        target_block_utc=_utc(7, 0),
-        now_utc=_utc(6, 16),
-        excluded_user_ids=(2,),
-        candidate_loader=loader,
-    )
-    assert excluded_res is not None
-    assert [c.user_id for c in excluded_res.ranked_candidates] == [1]
-
-    uow.schedule.get_scheduling_snapshot.reset_mock()
-    with pytest.raises(ValueError, match=r"membership\.server_id"):
-        await rank_fill_candidates_in_uow(
-            uow=uow,
-            server_id=100,
-            rotation_id=rot.id,
-            slot_id=slot.id,
-            target_block_utc=_utc(7, 0),
-            now_utc=_utc(6, 16),
-            membership=ServerMembershipSnapshot(server_id=999),
-            candidate_loader=loader,
-        )
-    uow.schedule.get_scheduling_snapshot.assert_not_awaited()
 
 
 async def test_scheduling_error_paths_reconciliation_and_cache_isolation():
@@ -906,121 +825,6 @@ async def test_scheduling_concurrent_join_stale_window_sticky_effect_and_rank_pa
             now_utc=_utc(6, 16),
             locked_rotation=rot,
         )
-
-    # rank_fill_candidates_in_uow: missing rotation (RotationNotFoundError), stopped, missing slot,
-    # preloaded_candidates reuse, and already_pinged_user_ids validation.
-    not_found_uow = _make_fake_uow(rotation=rot)
-    not_found_uow.schedule.get_scheduling_snapshot.side_effect = RotationNotFoundError(rotation_id=rot.id)
-    assert (
-        await rank_fill_candidates_in_uow(
-            uow=not_found_uow,
-            server_id=100,
-            rotation_id=rot.id,
-            slot_id=slot.id,
-            target_block_utc=_utc(7, 0),
-            now_utc=_utc(6, 16),
-        )
-        is None
-    )
-
-    stopped_rank_uow = _make_fake_uow(
-        rotation=_rotation(rotation_id=rot.id, status=RotationStatus.STOPPED),
-        snapshot=RotationSchedulingSnapshot(
-            rotation=_rotation(rotation_id=rot.id, status=RotationStatus.STOPPED),
-            teams=(team,),
-            slots=(slot,),
-            members=(member_1,),
-        ),
-    )
-    assert (
-        await rank_fill_candidates_in_uow(
-            uow=stopped_rank_uow,
-            server_id=100,
-            rotation_id=rot.id,
-            slot_id=slot.id,
-            target_block_utc=_utc(7, 0),
-            now_utc=_utc(6, 16),
-        )
-        is None
-    )
-
-    missing_slot_uow = _make_fake_uow(
-        rotation=rot,
-        snapshot=RotationSchedulingSnapshot(rotation=rot, teams=(team,), slots=(slot,), members=(member_1,)),
-    )
-    assert (
-        await rank_fill_candidates_in_uow(
-            uow=missing_slot_uow,
-            server_id=100,
-            rotation_id=rot.id,
-            slot_id=uuid4(),
-            target_block_utc=_utc(7, 0),
-            now_utc=_utc(6, 16),
-        )
-        is None
-    )
-
-    reuse_loader = AsyncMock()
-    preloaded_for_rank = LoadedSchedulingCandidates(
-        candidates=(
-            EngineCandidateSpec(
-                user_id=1, joined_at=_utc(0, 0), sort_order=1, available_blocks=frozenset({_utc(7, 0)})
-            ),
-        ),
-        eligibility_by_user={1: MemberEligibilityResult(user_id=1)},
-        ineligible_user_ids=frozenset(),
-        window_start_utc=_utc(7, 0),
-        availability_end_utc=_utc(7, 0) + timedelta(hours=18),
-    )
-    reused_rank = await rank_fill_candidates_in_uow(
-        uow=missing_slot_uow,
-        server_id=100,
-        rotation_id=rot.id,
-        slot_id=slot.id,
-        target_block_utc=_utc(7, 0),
-        now_utc=_utc(6, 16),
-        preloaded_candidates=preloaded_for_rank,
-        candidate_loader=reuse_loader,
-    )
-    assert reused_rank is not None
-    assert [c.user_id for c in reused_rank.ranked_candidates] == [1]
-    reuse_loader.assert_not_awaited()
-
-    with pytest.raises(ValueError, match="already_pinged_user_id"):
-        await rank_fill_candidates_in_uow(
-            uow=missing_slot_uow,
-            server_id=100,
-            rotation_id=rot.id,
-            slot_id=slot.id,
-            target_block_utc=_utc(7, 0),
-            now_utc=_utc(6, 16),
-            already_pinged_user_ids=(True,),
-        )
-
-    # Targeting the active current_block (06:00 at now=06:16) succeeds.
-    active_preloaded = LoadedSchedulingCandidates(
-        candidates=(
-            EngineCandidateSpec(
-                user_id=1, joined_at=_utc(0, 0), sort_order=1, available_blocks=frozenset({_utc(6, 0)})
-            ),
-        ),
-        eligibility_by_user={1: MemberEligibilityResult(user_id=1)},
-        ineligible_user_ids=frozenset(),
-        window_start_utc=_utc(6, 0),
-        availability_end_utc=_utc(6, 0) + timedelta(hours=18),
-    )
-    active_rank = await rank_fill_candidates_in_uow(
-        uow=missing_slot_uow,
-        server_id=100,
-        rotation_id=rot.id,
-        slot_id=slot.id,
-        target_block_utc=_utc(6, 0),
-        now_utc=_utc(6, 16),
-        preloaded_candidates=active_preloaded,
-        candidate_loader=reuse_loader,
-    )
-    assert active_rank is not None
-    assert [c.user_id for c in active_rank.ranked_candidates] == [1]
 
 
 async def test_horizon_extension_sticky_effect_and_empty_roster_skip():
@@ -1419,3 +1223,61 @@ async def test_preload_helpers_validate_arguments_directly():
             preload_inputs=None,
             membership=ServerMembershipSnapshot(server_id=999),
         )
+
+    # roster_loaded=False short-circuits even when synthetic members were appended.
+    unloaded_inputs = scheduling_mod.RotationPreloadInputs(
+        rotation_id=uuid4(),
+        read_now=_utc(6, 0),
+        preload_start=_utc(7, 0),
+        preload_availability_end=_utc(25, 0),
+        members=(RotationMemberRecord(rotation_id=uuid4(), user_id=2, joined_at=_utc(6, 0), sort_order=0),),
+        roster_loaded=False,
+    )
+    loader = AsyncMock()
+    assert (
+        await load_preloaded_candidates(
+            server_id=100,
+            preload_inputs=unloaded_inputs,
+            candidate_loader=loader,
+        )
+        is None
+    )
+    loader.assert_not_awaited()
+
+
+async def test_read_preload_inputs_include_current_block():
+    running = _rotation(status=RotationStatus.RUNNING, horizon_end_utc=_utc(30, 0))
+    member = RotationMemberRecord(
+        rotation_id=running.id,
+        user_id=1,
+        joined_at=_utc(0, 0),
+        sort_order=1,
+    )
+    run_uow = _make_fake_uow(rotation=running)
+    run_uow.roster.list_all_members.return_value = (member,)
+
+    # Without include_current_block, min_schedule_start_utc (30:00) >= horizon_end (30:00) skips roster load.
+    default_inputs = await read_preload_inputs_in_uow(
+        uow=run_uow,
+        server_id=100,
+        rotation=running,
+        read_now=_utc(6, 12),
+        min_schedule_start_utc=_utc(30, 0),
+    )
+    assert default_inputs is not None
+    assert default_inputs.preload_start == _utc(30, 0)
+    assert default_inputs.roster_loaded is False
+
+    # With include_current_block=True, preload_start includes 6:00 and loads the roster.
+    imminent_inputs = await read_preload_inputs_in_uow(
+        uow=run_uow,
+        server_id=100,
+        rotation=running,
+        read_now=_utc(6, 12),
+        min_schedule_start_utc=_utc(30, 0),
+        include_current_block=True,
+    )
+    assert imminent_inputs is not None
+    assert imminent_inputs.preload_start == _utc(6, 0)
+    assert imminent_inputs.roster_loaded is True
+    assert imminent_inputs.members == (member,)
