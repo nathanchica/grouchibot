@@ -117,6 +117,28 @@ def test_escape_discord_text_preserves_single_pipes_and_breaks_consecutive_pipes
     assert escape_discord_text(text="## heading | one\n> quote\n- item") == "\\## heading | one\n\\> quote\n\\- item"
 
 
+def test_escape_discord_text_preserves_single_intraword_underscores_and_escapes_others() -> None:
+    for escape_brackets in (False, True):
+        assert escape_discord_text(text="Alice_Smith", escape_brackets=escape_brackets) == "Alice_Smith"
+        assert escape_discord_text(text="zak_1 café_latte", escape_brackets=escape_brackets) == "zak_1 café_latte"
+        # Decomposed Unicode combining marks attached to a word base stay intraword, even without an NFC form.
+        assert escape_discord_text(text="cafe\u0301_latte", escape_brackets=escape_brackets) == "cafe\u0301_latte"
+        assert escape_discord_text(text="g\u0301_latte", escape_brackets=escape_brackets) == "g\u0301_latte"
+        assert escape_discord_text(text="e\u0301\u0327_x", escape_brackets=escape_brackets) == "e\u0301\u0327_x"
+        # Standalone or underscore-attached combining marks are not treated as word characters.
+        assert escape_discord_text(text="\u0301_latte", escape_brackets=escape_brackets) == "\u0301\\_latte"
+        assert escape_discord_text(text=" \u0301_latte", escape_brackets=escape_brackets) == " \u0301\\_latte"
+        assert escape_discord_text(text="a_\u0301b", escape_brackets=escape_brackets) == "a\\_\u0301b"
+        assert escape_discord_text(text="_italic_", escape_brackets=escape_brackets) == "\\_italic\\_"
+        assert escape_discord_text(text="__underline__", escape_brackets=escape_brackets) == "\\_\\_underline\\_\\_"
+        assert escape_discord_text(text="a__b__c", escape_brackets=escape_brackets) == "a\\_\\_b\\_\\_c"
+        assert escape_discord_text(text="_a_b_", escape_brackets=escape_brackets) == "\\_a_b\\_"
+        assert escape_discord_text(text="foo_~bar", escape_brackets=escape_brackets) == "foo\\_\\~bar"
+        assert escape_discord_text(text="prefix_", escape_brackets=escape_brackets) == "prefix\\_"
+        assert escape_discord_text(text="_suffix", escape_brackets=escape_brackets) == "\\_suffix"
+        assert escape_discord_text(text=r"a\_b", escape_brackets=escape_brackets) == "a\\\\\\_b"
+
+
 def test_escape_discord_text_neutralizes_multiple_and_nested_markdown_links() -> None:
     assert (
         escape_discord_text(text="[one](https://a.example) [two](https://b.example)")

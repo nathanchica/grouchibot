@@ -1217,7 +1217,7 @@ def test_format_rotation_start_stop_and_skipped_seed_warnings() -> None:
         started_at=started_at,
         horizon_end_utc=horizon_end,
     )
-    assert "## Rotation Started - [hene\\_1] Henesys \\*Map\\* `Running`" in header
+    assert "## Rotation Started - [hene_1] Henesys \\*Map\\* `Running`" in header
     assert f"<t:{int(started_at.timestamp())}:t>" in header
     assert f"<t:{int(started_at.timestamp())}:R>" in header
     assert f"<t:{int(horizon_end.timestamp())}:f>" in header

@@ -159,7 +159,7 @@ def test_slot_priority_editor_view_validation_initial_layout_and_4000_char_budge
 
         empty_text = _collect_text(empty_view.container)
         assert "## Priority Members - \\*Top\\* \\[Lane\\]" in empty_text
-        assert "[h\\_n] \\[Henesys\\] \\*Farm\\* | Team: **\\*ch19\\* \\[Main\\]**" in empty_text
+        assert "[h_n] \\[Henesys\\] \\*Farm\\* | Team: **\\*ch19\\* \\[Main\\]**" in empty_text
         assert "**Current Priority Members (0/25)**" in empty_text
         assert "*No priority members configured.*" in empty_text
         assert empty_view.content_length() < 4000

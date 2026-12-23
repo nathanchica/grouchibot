@@ -800,6 +800,10 @@ def test_unregistered_members_formatting_helpers() -> None:
         == f"`{ROSTER_INDEX_PAD_CHAR}1` [User 101](https://discord.com/users/101)"
     )
     assert (
+        format_unregistered_member_row(user_id=101, display_name="Alice_Smith")
+        == f"`{ROSTER_INDEX_PAD_CHAR}1` [Alice_Smith](https://discord.com/users/101)"
+    )
+    assert (
         format_unregistered_member_row(user_id=101, display_name="[Alice]* @everyone")
         == f"`{ROSTER_INDEX_PAD_CHAR}1` [\\[Alice\\]\\* @\u200beveryone](https://discord.com/users/101)"
     )

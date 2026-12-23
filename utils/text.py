@@ -23,6 +23,7 @@ _CUSTOM_EMOJI_RE = re.compile(r"(<a?:[a-zA-Z0-9_]{2,32}:[0-9]{17,20}>)")
 _ROLE_MENTION_RE = re.compile(r"<@&([0-9]+)>")
 _USER_MENTION_RE = re.compile(r"<@!?([0-9]{15,22})>")
 _MASS_MENTION_RE = re.compile(r"@(everyone|here)", re.IGNORECASE)
+_NON_UNDERSCORE_WORD_RE = re.compile(r"[^\W_]")
 _MARKDOWN_ESCAPE_RE = re.compile(
     r"([_\\~*`]|^>(?:>>)?\s|\[(?=(?:[^\[\]\n]++|\[[^\[\]\n]*+\])++\]\([^)\n]+\))|^#{1,3}|^\s*-)",
     re.MULTILINE,
@@ -122,13 +123,37 @@ def escape_discord_mentions(
     return _MASS_MENTION_RE.sub("@\u200b\\1", escaped)
 
 
+def _is_intraword_underscore(*, text: str, index: int) -> bool:
+    """Returns True when `text[index]` is a single `_` flanked by non-underscore word characters."""
+    if index <= 0 or index + 1 >= len(text):
+        return False
+    # Combining marks immediately after `_` attach to `_` itself rather than forming a following word character.
+    if _NON_UNDERSCORE_WORD_RE.match(text[index + 1]) is None:
+        return False
+    # Walk back past Unicode combining marks (category M*) attached to the preceding base character.
+    prev_index = index - 1
+    while prev_index >= 0 and unicodedata.category(text[prev_index])[0] == "M":
+        prev_index -= 1
+    return prev_index >= 0 and _NON_UNDERSCORE_WORD_RE.match(text[prev_index]) is not None
+
+
+def _escape_markdown_match(match: re.Match[str]) -> str:
+    """Escapes a matched markdown token, leaving single intraword underscores unescaped."""
+    token = match.group(1)
+    # Discord renders \_ literally inside masked links and does not trigger emphasis on single intraword underscores.
+    if token == "_" and _is_intraword_underscore(text=match.string, index=match.start()):
+        return "_"
+    return f"\\{token}"
+
+
 def escape_discord_text(*, text: str, escape_brackets: bool = False) -> str:
     """Escapes Discord markdown and mentions while preserving valid custom emojis.
 
-    Single `|` characters are left unescaped (preventing literal backslashes inside
-    `[label](url)` links), while consecutive pipes (`||+`) are broken with zero-width
-    spaces so spoiler syntax cannot trigger. When `escape_brackets` is True, also escapes
-    standalone `[` and `]` so text is safe inside `[label](url)` links.
+    Single `|` characters and single intraword `_` characters (such as `Alice_Smith`)
+    are left unescaped (preventing literal backslashes inside `[label](url)` links), while
+    consecutive pipes (`||+`) are broken with zero-width spaces and boundary or repeated
+    underscores (`_foo_`, `__foo__`) are escaped. When `escape_brackets` is True, also
+    escapes standalone `[` and `]` so text is safe inside `[label](url)` links.
     """
     parts = _CUSTOM_EMOJI_RE.split(text)
     escaped_parts: list[str] = []
@@ -137,7 +162,7 @@ def escape_discord_text(*, text: str, escape_brackets: bool = False) -> str:
             escaped_parts.append(part)
         else:
             markdown_re = _LINK_LABEL_ESCAPE_RE if escape_brackets else _MARKDOWN_ESCAPE_RE
-            escaped_md = markdown_re.sub(r"\\\1", part)
+            escaped_md = markdown_re.sub(_escape_markdown_match, part)
             escaped_pipes = _CONSECUTIVE_PIPE_RE.sub("|\u200b", escaped_md)
             escaped_parts.append(escape_discord_mentions(text=escaped_pipes))
     return "".join(escaped_parts)
