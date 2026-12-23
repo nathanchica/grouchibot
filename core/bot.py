@@ -18,6 +18,7 @@ from core.maintenance import run_daily_maintenance, run_daily_maintenance_loop
 from core.metrics_hooks import MENTION_STARTED_AT_ATTR, MetricsHooksMixin
 from data.metrics.constants import MetricName, MetricUserType
 from handlers.common import is_mention_command_succeeded
+from services.classicrank.guild_roster_watch_scheduler import run_guild_roster_watch_loop
 from services.classicrank.scheduler import run_daily_levelup_loop
 from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, check_user_restriction
 from services.errors import DatabaseUnavailableError, RestrictionVerificationError
@@ -60,6 +61,7 @@ class GrouchiBot(MetricsHooksMixin, commands.Bot):
         self._background_tasks: set[asyncio.Task[object]] = set()
         self._daily_availability_maintenance_task: asyncio.Task[object] | None = None
         self._daily_levelup_task: asyncio.Task[object] | None = None
+        self._guild_roster_watch_task: asyncio.Task[object] | None = None
         self.mention_idempotency: IdempotencyGuard[tuple[str, str]] = IdempotencyGuard()
         self.add_check(self._check_user_not_restricted)
 
@@ -190,3 +192,11 @@ class GrouchiBot(MetricsHooksMixin, commands.Bot):
             )
             self._daily_levelup_task = levelup_task
             self._track_background_task(task=levelup_task)
+
+        if self.connect_db and (self._guild_roster_watch_task is None or self._guild_roster_watch_task.done()):
+            guild_watch_task = asyncio.create_task(
+                run_guild_roster_watch_loop(bot=self, connect_db=self.connect_db),
+                name="grouchibot-guild-roster-watch-scheduler",
+            )
+            self._guild_roster_watch_task = guild_watch_task
+            self._track_background_task(task=guild_watch_task)

@@ -23,6 +23,18 @@ class GuildRosterWatchPostStatus(StrEnum):
     FAILED_ERROR = "failed_error"
 
 
+class GuildRosterWatchPassStatus(StrEnum):
+    """Outcome of a single scheduled daily guild roster watch wake."""
+
+    COMPLETED = "completed"
+    SKIPPED_DISABLED = "skipped_disabled"
+    SKIPPED_OUTSIDE_GRACE_WINDOW = "skipped_outside_grace_window"
+    SKIPPED_DB_UNAVAILABLE = "skipped_db_unavailable"
+    SKIPPED_BOT_NOT_READY = "skipped_bot_not_ready"
+    RETRY_TRANSIENT_FAILURE = "retry_transient_failure"
+    FAILED_ERROR = "failed_error"
+
+
 @dataclass(frozen=True, slots=True)
 class WatchedGuildTarget:
     """Deduplicated Windia guild target queued for daily ClassicRank roster capture."""
@@ -147,6 +159,16 @@ class GuildRosterWatchPostResult:
         )
 
     @property
+    def is_partial_send(self) -> bool:
+        """Returns True when some Discord pages were sent without completing or recording the post."""
+        return (
+            self.messages_sent > 0
+            and not self.is_completed
+            and not self.recorded
+            and not self.needs_record_reconciliation
+        )
+
+    @property
     def is_retryable(self) -> bool:
         """Returns True when delivery failed transiently before any Discord page was sent."""
         # Never retry sending once any page has gone out (would duplicate page 1) or on config/permission skips.
@@ -162,3 +184,38 @@ class GuildRosterWatchPostResult:
                 return is_transient_discord_http_error(err=self.error)
             return True
         return False
+
+
+@dataclass(frozen=True, slots=True)
+class UnrecordedGuildRosterWatchPost:
+    """Full announcement already sent to Discord whose `guild_roster_watch_posts` row still needs recording."""
+
+    server_id: int
+    utc_day: date
+    departed_count: int
+    missing_guild_count: int
+    posted_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class GuildRosterWatchPassResult:
+    """Structured summary produced by one `run_guild_roster_watch_pass` execution."""
+
+    utc_day: date
+    started_at: datetime
+    status: GuildRosterWatchPassStatus
+    capture_result: GuildRosterCaptureResult | None = None
+    post_results: tuple[GuildRosterWatchPostResult, ...] = ()
+    missing_guild_ids: tuple[int, ...] = ()
+    unavailable_guild_ids: tuple[int, ...] = ()
+    deferred_guild_ids: tuple[int, ...] = ()
+    missing_roster_guild_keys: tuple[str, ...] = ()
+    missing_roster_observed_at: tuple[tuple[str, datetime], ...] = ()
+    error: Exception | None = None
+    finished_at: datetime | None = None
+    unrecorded_sent_posts: tuple[UnrecordedGuildRosterWatchPost, ...] = ()
+
+    @property
+    def skipped_guild_ids(self) -> tuple[int, ...]:
+        """Returns all guild IDs skipped because the guild was missing or temporarily unavailable."""
+        return (*self.missing_guild_ids, *self.unavailable_guild_ids)

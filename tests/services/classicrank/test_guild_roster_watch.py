@@ -951,3 +951,45 @@ class TestComputeGuildRosterDepartures:
         skip_prior.assert_not_awaited()
         skip_base.assert_not_awaited()
         skip_chars.assert_not_awaited()
+
+    async def test_legacy_non_path_safe_guild_is_skipped_without_blocking(self) -> None:
+        guild = _make_guild(guild_id=111)
+        config = make_guild_roster_watch_config(
+            server_id=111,
+            channel_id=777,
+            guilds=[
+                make_watched_guild(server_id=111, guild_name="Legacy/Guild", baseline_snapshot_id=1),
+                make_watched_guild(server_id=111, guild_name="ValidGuild", baseline_snapshot_id=2),
+            ],
+        )
+        baseline = _make_snapshot(
+            snapshot_id=2,
+            guild_name="ValidGuild",
+            snapshot_kind=ClassicRankGuildSnapshotKind.REGISTRATION,
+            utc_day=_DAY_1,
+            captured_at=datetime(2026, 12, 22, 0, 0, tzinfo=UTC),
+            member_names=("Hero",),
+        )
+        today = _make_snapshot(
+            snapshot_id=10,
+            guild_name="ValidGuild",
+            snapshot_kind=ClassicRankGuildSnapshotKind.DAILY,
+            utc_day=_DAY_2,
+            captured_at=_T0,
+            member_names=("Hero",),
+        )
+
+        diff = await compute_guild_roster_departures(
+            guild=guild,
+            config=config,
+            utc_day=_DAY_2,
+            curr_time=_T0,
+            today_snapshots={"validguild": today},
+            prior_daily_snapshots={},
+            baseline_snapshots={2: baseline},
+            registered_rows=(),
+        )
+        assert diff.departures == ()
+        assert diff.missing_guild_names == ()
+        assert diff.skipped_guild_names == ()
+        assert diff.evaluated_guild_names == ("ValidGuild",)

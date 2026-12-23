@@ -524,8 +524,19 @@ async def compute_guild_roster_departures(
                 if guild_key not in seen_missing_keys:
                     seen_missing_keys.add(guild_key)
                     missing_guild_names.append(watched_guild.guild_name)
-            else:
-                skipped_guild_names.append(watched_guild.guild_name)
+                continue
+            # Treat legacy non-path-safe guild rows as non-blocking so quiet days do not retry endlessly.
+            try:
+                normalize_classicrank_guild_path_name(raw_name=watched_guild.guild_name)
+            except ClassicRankGuildPathNameError as err:
+                logger.warning(
+                    "Skipping legacy non-path-safe guild %r in server %s during departure diff: %s",
+                    watched_guild.guild_name,
+                    watched_guild.server_id,
+                    err.reason,
+                )
+                continue
+            skipped_guild_names.append(watched_guild.guild_name)
             continue
 
         # Select and validate the prior snapshot before counting this guild as evaluated or using its timestamp.
