@@ -2,12 +2,26 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import Self
 from uuid import UUID
 
+from data.rotation_v2.constants import RotationCheckinStatus, RotationFillStatus
 from services.errors import ServiceError
 from services.rotation_v2.eligibility import RotationEligibilityFailure
+
+
+class RotationDurationErrorReason(StrEnum):
+    """Reason codes describing why a shift, cover, or claim duration string was rejected."""
+
+    MISSING = "missing"
+    MISSING_UNIT = "missing_unit"
+    UNPARSEABLE = "unparseable"
+    NON_POSITIVE = "non_positive"
+    TOO_SHORT = "too_short"
+    TOO_LONG = "too_long"
+    INVALID_UNTIL = "invalid_until"
 
 
 class RotationLastSlotTargetKind(StrEnum):
@@ -59,6 +73,24 @@ class RotationV2ErrorCode(StrEnum):
     SEED_REQUIRES_STOPPED = "rotation_seed_requires_stopped"
     ALREADY_IN_ROSTER = "rotation_already_in_roster"
     PRIVATE_ROTATION_JOIN = "rotation_private_join"
+    ROTATION_NOT_RUNNING = "rotation_not_running"
+    INVALID_DURATION = "rotation_invalid_duration"
+    CHECKIN_NOT_FOUND = "rotation_checkin_not_found"
+    CHECKIN_ALREADY_RESOLVED = "rotation_checkin_already_resolved"
+    CHECKIN_NOT_ASSIGNED_USER = "rotation_checkin_not_assigned_user"
+    NO_SCHEDULED_BLOCKS = "rotation_no_scheduled_blocks"
+    NOT_IN_ACTIVE_SHIFT = "rotation_not_in_active_shift"
+    COVER_BLOCKS_NOT_ASSIGNED = "rotation_cover_blocks_not_assigned"
+    COVER_ALREADY_ACTIVE = "rotation_cover_already_active"
+    FILL_REQUEST_NOT_FOUND = "rotation_fill_request_not_found"
+    FILL_REQUEST_ALREADY_CLOSED = "rotation_fill_request_already_closed"
+    FILL_REQUEST_NOT_HOLDER_BACKED = "rotation_fill_request_not_holder_backed"
+    FILL_NOT_HOLDER = "rotation_fill_not_holder"
+    CLAIM_GAP_UNAVAILABLE = "rotation_claim_gap_unavailable"
+    CLAIM_WINDOW_NOT_IMMINENT = "rotation_claim_window_not_imminent"
+    CLAIM_ALREADY_HOLDER = "rotation_claim_already_holder"
+    CLAIM_EXCEEDS_GAP = "rotation_claim_exceeds_gap"
+    CLAIM_USER_CONFLICT = "rotation_claim_user_conflict"
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +121,15 @@ class RotationV2ErrorContext:
     available_team_names: tuple[str, ...] = ()
     matching_team_names: tuple[str, ...] = ()
     eligibility_failures: tuple[RotationEligibilityFailure, ...] = ()
+    checkin_id: UUID | None = None
+    checkin_status: RotationCheckinStatus | None = None
+    fill_request_id: UUID | None = None
+    fill_status: RotationFillStatus | None = None
+    start_utc: datetime | None = None
+    end_utc: datetime | None = None
+    conflict_rotation_id: UUID | None = None
+    duration_reason: RotationDurationErrorReason | None = None
+    raw_value: str | None = None
 
 
 class RotationV2ServiceError(ServiceError[RotationV2ErrorCode, RotationV2ErrorContext]):
@@ -545,4 +586,285 @@ class RotationV2ServiceError(ServiceError[RotationV2ErrorCode, RotationV2ErrorCo
         return cls(
             code=RotationV2ErrorCode.PRIVATE_ROTATION_JOIN,
             context=RotationV2ErrorContext(alias=alias),
+        )
+
+    @classmethod
+    def rotation_not_running(
+        cls,
+        *,
+        alias: str | None = None,
+        action: str | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.ROTATION_NOT_RUNNING,
+            context=RotationV2ErrorContext(alias=alias, action=action),
+        )
+
+    @classmethod
+    def invalid_duration(
+        cls,
+        *,
+        reason: RotationDurationErrorReason,
+        raw_value: str | None = None,
+        max_hours: int | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.INVALID_DURATION,
+            context=RotationV2ErrorContext(
+                duration_reason=reason,
+                raw_value=raw_value,
+                max_hours=max_hours,
+            ),
+        )
+
+    @classmethod
+    def checkin_not_found(cls, *, checkin_id: UUID) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.CHECKIN_NOT_FOUND,
+            context=RotationV2ErrorContext(checkin_id=checkin_id),
+        )
+
+    @classmethod
+    def checkin_already_resolved(
+        cls,
+        *,
+        checkin_id: UUID,
+        checkin_status: RotationCheckinStatus,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.CHECKIN_ALREADY_RESOLVED,
+            context=RotationV2ErrorContext(
+                checkin_id=checkin_id,
+                checkin_status=checkin_status,
+            ),
+        )
+
+    @classmethod
+    def checkin_not_assigned_user(
+        cls,
+        *,
+        checkin_id: UUID,
+        user_id: int,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.CHECKIN_NOT_ASSIGNED_USER,
+            context=RotationV2ErrorContext(checkin_id=checkin_id, user_id=user_id),
+        )
+
+    @classmethod
+    def no_scheduled_blocks(
+        cls,
+        *,
+        alias: str | None = None,
+        user_id: int | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.NO_SCHEDULED_BLOCKS,
+            context=RotationV2ErrorContext(alias=alias, user_id=user_id),
+        )
+
+    @classmethod
+    def not_in_active_shift(
+        cls,
+        *,
+        alias: str | None = None,
+        user_id: int | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.NOT_IN_ACTIVE_SHIFT,
+            context=RotationV2ErrorContext(alias=alias, user_id=user_id),
+        )
+
+    @classmethod
+    def cover_blocks_not_assigned(
+        cls,
+        *,
+        alias: str | None = None,
+        user_id: int | None = None,
+        start_utc: datetime | None = None,
+        end_utc: datetime | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.COVER_BLOCKS_NOT_ASSIGNED,
+            context=RotationV2ErrorContext(
+                alias=alias,
+                user_id=user_id,
+                start_utc=start_utc,
+                end_utc=end_utc,
+            ),
+        )
+
+    @classmethod
+    def cover_already_active(
+        cls,
+        *,
+        alias: str | None = None,
+        slot_id: UUID | None = None,
+        slot_name: str | None = None,
+        team_name: str | None = None,
+        fill_request_id: UUID | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.COVER_ALREADY_ACTIVE,
+            context=RotationV2ErrorContext(
+                alias=alias,
+                slot_id=slot_id,
+                slot_name=slot_name,
+                team_name=team_name,
+                fill_request_id=fill_request_id,
+            ),
+        )
+
+    @classmethod
+    def fill_request_not_found(cls, *, fill_request_id: UUID) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.FILL_REQUEST_NOT_FOUND,
+            context=RotationV2ErrorContext(fill_request_id=fill_request_id),
+        )
+
+    @classmethod
+    def fill_request_already_closed(
+        cls,
+        *,
+        fill_request_id: UUID,
+        fill_status: RotationFillStatus,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.FILL_REQUEST_ALREADY_CLOSED,
+            context=RotationV2ErrorContext(
+                fill_request_id=fill_request_id,
+                fill_status=fill_status,
+            ),
+        )
+
+    @classmethod
+    def fill_request_not_holder_backed(cls, *, fill_request_id: UUID) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.FILL_REQUEST_NOT_HOLDER_BACKED,
+            context=RotationV2ErrorContext(fill_request_id=fill_request_id),
+        )
+
+    @classmethod
+    def fill_not_holder(
+        cls,
+        *,
+        fill_request_id: UUID,
+        user_id: int,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.FILL_NOT_HOLDER,
+            context=RotationV2ErrorContext(fill_request_id=fill_request_id, user_id=user_id),
+        )
+
+    @classmethod
+    def claim_gap_unavailable(
+        cls,
+        *,
+        alias: str | None = None,
+        slot_id: UUID | None = None,
+        slot_name: str | None = None,
+        team_name: str | None = None,
+        fill_request_id: UUID | None = None,
+        start_utc: datetime | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.CLAIM_GAP_UNAVAILABLE,
+            context=RotationV2ErrorContext(
+                alias=alias,
+                slot_id=slot_id,
+                slot_name=slot_name,
+                team_name=team_name,
+                fill_request_id=fill_request_id,
+                start_utc=start_utc,
+            ),
+        )
+
+    @classmethod
+    def claim_window_not_imminent(
+        cls,
+        *,
+        alias: str | None = None,
+        slot_id: UUID | None = None,
+        slot_name: str | None = None,
+        team_name: str | None = None,
+        start_utc: datetime | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.CLAIM_WINDOW_NOT_IMMINENT,
+            context=RotationV2ErrorContext(
+                alias=alias,
+                slot_id=slot_id,
+                slot_name=slot_name,
+                team_name=team_name,
+                start_utc=start_utc,
+            ),
+        )
+
+    @classmethod
+    def claim_already_holder(
+        cls,
+        *,
+        alias: str | None = None,
+        slot_id: UUID | None = None,
+        slot_name: str | None = None,
+        team_name: str | None = None,
+        user_id: int | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.CLAIM_ALREADY_HOLDER,
+            context=RotationV2ErrorContext(
+                alias=alias,
+                slot_id=slot_id,
+                slot_name=slot_name,
+                team_name=team_name,
+                user_id=user_id,
+            ),
+        )
+
+    @classmethod
+    def claim_exceeds_gap(
+        cls,
+        *,
+        alias: str | None = None,
+        slot_id: UUID | None = None,
+        slot_name: str | None = None,
+        team_name: str | None = None,
+        block_count: int | None = None,
+        max_blocks: int | None = None,
+        start_utc: datetime | None = None,
+        end_utc: datetime | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.CLAIM_EXCEEDS_GAP,
+            context=RotationV2ErrorContext(
+                alias=alias,
+                slot_id=slot_id,
+                slot_name=slot_name,
+                team_name=team_name,
+                block_count=block_count,
+                max_blocks=max_blocks,
+                start_utc=start_utc,
+                end_utc=end_utc,
+            ),
+        )
+
+    @classmethod
+    def claim_user_conflict(
+        cls,
+        *,
+        user_id: int,
+        start_utc: datetime | None = None,
+        conflict_rotation_id: UUID | None = None,
+        conflict_alias: str | None = None,
+        alias: str | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.CLAIM_USER_CONFLICT,
+            context=RotationV2ErrorContext(
+                user_id=user_id,
+                start_utc=start_utc,
+                conflict_rotation_id=conflict_rotation_id,
+                conflict_alias=conflict_alias,
+                alias=alias,
+            ),
         )

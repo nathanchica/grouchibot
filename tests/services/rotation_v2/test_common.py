@@ -25,6 +25,7 @@ from services.rotation_v2.common import (
     TeamRef,
     ensure_leader_or_admin_in_uow,
     ensure_server_admin,
+    ensure_user_in_roster_in_uow,
     resolve_rotation_in_uow,
     resolve_slot_from_lists,
     resolve_team_from_list,
@@ -387,3 +388,36 @@ async def test_resolve_rotation_in_uow_and_leader_check():
         action="edit",
     )
     assert returned_leaders == (leader_row,)
+
+
+async def test_ensure_user_in_roster_in_uow():
+    rot = _rotation(alias="main", channel_id=200)
+    member_ref = SimpleNamespace(rotation_id=rot.id, is_roster_member=True)
+    non_member_ref = SimpleNamespace(rotation_id=rot.id, is_roster_member=False)
+    uow: Any = SimpleNamespace(
+        roster=SimpleNamespace(list_user_memberships=AsyncMock(return_value=(member_ref,))),
+    )
+
+    await ensure_user_in_roster_in_uow(
+        uow=uow,
+        server_id=100,
+        rotation=rot,
+        user_id=42,
+        curr_time=NOW,
+        action="claim",
+    )
+
+    uow.roster.list_user_memberships.return_value = (non_member_ref,)
+    with pytest.raises(RotationV2ServiceError) as exc:
+        await ensure_user_in_roster_in_uow(
+            uow=uow,
+            server_id=100,
+            rotation=rot,
+            user_id=42,
+            curr_time=NOW,
+            action="claim",
+        )
+    assert exc.value.code is RotationV2ErrorCode.USER_NOT_IN_ROSTER
+    assert exc.value.context.user_id == 42
+    assert exc.value.context.alias == "main"
+    assert exc.value.context.action == "claim"

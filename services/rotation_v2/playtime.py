@@ -84,7 +84,7 @@ def _walk_contiguous_stint_end(
     return cursor
 
 
-def _trace_session_continuity(
+def trace_session_continuity(
     *,
     blocks_by_key: Mapping[tuple[UUID, datetime], RotationBlockRecord],
     session: RotationPlaytimeSessionRecord,
@@ -199,7 +199,7 @@ async def reconcile_playtime_boundaries_in_uow(
     # Precompute continuity once per active session so both continuation promotion (Phase 1)
     # and session retention (Phase 2) reject stale pre-gap or pre-reset sessions.
     continuity_by_session_id: dict[UUID, tuple[datetime, bool]] = {
-        session.id: _trace_session_continuity(
+        session.id: trace_session_continuity(
             blocks_by_key=blocks_by_key,
             session=session,
             current_block=current_block,

@@ -415,6 +415,7 @@ async def open_imminent_open_fills_in_uow(
     now_utc: datetime,
     requested_by_user_id: int | None = None,
     excluded_user_ids_by_slot: Mapping[UUID, Collection[int]] | None = None,
+    carry_pinged_fills: Sequence[RotationFillRequestRecord] = (),
     membership: ServerMembershipSnapshot | None = None,
     candidate_loader: SchedulingCandidateLoaderProtocol | None = None,
     preloaded_candidates: LoadedSchedulingCandidates | None = None,
@@ -490,6 +491,10 @@ async def open_imminent_open_fills_in_uow(
             active_open_fills_by_slot.setdefault(fill.slot_id, []).append(fill)
         else:
             active_holder_fills_by_slot.setdefault(fill.slot_id, []).append(fill)
+    carried_open_fills_by_slot: dict[UUID, list[RotationFillRequestRecord]] = {}
+    for fill in carry_pinged_fills:
+        if fill.holder_user_id is None and fill.rotation_id == locked_rotation.id:
+            carried_open_fills_by_slot.setdefault(fill.slot_id, []).append(fill)
 
     has_imminent_open_gaps = False
     cancelled_fill_ids: list[UUID] = []
@@ -562,11 +567,15 @@ async def open_imminent_open_fills_in_uow(
             if blocked_by_live_holder:
                 continue
 
-            # Carry over already-pinged users from overlapping OPEN fills that share the same target block
-            # so expanding a gap (e.g. [6:30, 7:00) -> [6:00, 7:00)) does not immediately re-ping them.
+            # Carry over already-pinged users from overlapping OPEN fills (including any just closed
+            # by a partial claim) that share the same target block so players are not re-pinged immediately.
             carried_pinged: list[int] = []
-            for stale_fill in overlapping_open:
-                if ensure_utc_datetime(stale_fill.current_target_block_utc) == target_block:
+            for stale_fill in (*overlapping_open, *carried_open_fills_by_slot.get(slot.id, ())):
+                if (
+                    ensure_utc_datetime(stale_fill.gap_start_utc) < gap.end_utc
+                    and ensure_utc_datetime(stale_fill.gap_end_utc) > gap.start_utc
+                    and ensure_utc_datetime(stale_fill.current_target_block_utc) == target_block
+                ):
                     carried_pinged.extend(stale_fill.pinged_user_ids)
             carry_pinged_ordered = tuple(dict.fromkeys(carried_pinged))
             carry_pinged_set = frozenset(carry_pinged_ordered)
