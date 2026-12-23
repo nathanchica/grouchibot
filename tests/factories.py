@@ -6,7 +6,10 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from data.classicrank.validators import normalize_classicrank_guild_name_key
 from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevelupRole
+from data.guild_roster_watch.models import ServerGuildRosterWatchConfig, ServerGuildRosterWatchGuild
 from data.party.constants import PartyAccess, PartyCategory, PartyKind, PartyMembershipType
 from data.party.models import Party, PartyLeader, PartyMember
 from data.rotation.constants import ROTATION_DEFAULT_TEAM_NAME, RotationStatus
@@ -86,6 +89,64 @@ def make_daily_levelup_config(
         channel_id=channel_id,
         message=message,
         roles=roles,
+        created_at=created_at,
+        updated_at=updated_at,
+    )
+
+
+def make_watched_guild(
+    *,
+    server_id: int = 111,
+    guild_name: str = "ChaneI",
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+    normalized_guild_name: str | None = None,
+    sort_order: int = 0,
+    baseline_snapshot_id: int = 1,
+    created_at: datetime = _DEFAULT_CREATED_AT,
+) -> ServerGuildRosterWatchGuild:
+    """Builds an in-memory `ServerGuildRosterWatchGuild` ORM model with explicit defaults."""
+    resolved_key = (
+        normalized_guild_name
+        if normalized_guild_name is not None
+        else normalize_classicrank_guild_name_key(name=guild_name)
+    )
+    return ServerGuildRosterWatchGuild(
+        server_id=server_id,
+        world=world,
+        normalized_guild_name=resolved_key,
+        guild_name=guild_name,
+        sort_order=sort_order,
+        baseline_snapshot_id=baseline_snapshot_id,
+        created_at=created_at,
+    )
+
+
+def make_guild_roster_watch_config(
+    *,
+    server_id: int = 111,
+    channel_id: int | None = None,
+    guilds: tuple[ServerGuildRosterWatchGuild, ...] | list[ServerGuildRosterWatchGuild] = (),
+    guild_names: tuple[str, ...] | list[str] = (),
+    created_at: datetime = _DEFAULT_CREATED_AT,
+    updated_at: datetime = _DEFAULT_CREATED_AT,
+) -> ServerGuildRosterWatchConfig:
+    """Builds an in-memory `ServerGuildRosterWatchConfig` ORM model with optional watched guilds."""
+    resolved_guilds = list(guilds)
+    if guild_names:
+        resolved_guilds.extend(
+            make_watched_guild(
+                server_id=server_id,
+                guild_name=name,
+                sort_order=idx,
+                baseline_snapshot_id=idx + 1,
+                created_at=created_at,
+            )
+            for idx, name in enumerate(guild_names, start=len(resolved_guilds))
+        )
+    return ServerGuildRosterWatchConfig(
+        server_id=server_id,
+        channel_id=channel_id,
+        guilds=resolved_guilds,
         created_at=created_at,
         updated_at=updated_at,
     )

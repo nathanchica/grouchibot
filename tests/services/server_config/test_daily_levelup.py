@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from data.daily_levelup.constants import DAILY_LEVELUP_MAX_ALLOWED_ROLES, DAILY_LEVELUP_MESSAGE_MAX_LENGTH
 from services.context import GuildContext
+from services.server_config import common as common_service
 from services.server_config import daily_levelup as service
 from services.server_config.daily_levelup import (
     DailyLevelupConfigStatus,
@@ -155,7 +156,7 @@ async def test_resolve_daily_levelup_missing_channel_permissions_uses_cache_then
         perms=discord.Permissions(send_messages=True, embed_links=False, attach_files=True),
     )
     guild.get_channel_or_thread.return_value = cached_channel
-    with patch.object(service, "resolve_guild_channel", new=AsyncMock()) as mock_rest:
+    with patch.object(common_service, "resolve_guild_channel", new=AsyncMock()) as mock_rest:
         assert await resolve_daily_levelup_missing_channel_permissions(guild=guild, channel_id=777) == ("embed_links",)
     mock_rest.assert_not_awaited()
 
@@ -167,7 +168,7 @@ async def test_resolve_daily_levelup_missing_channel_permissions_uses_cache_then
         perms=discord.Permissions(send_messages_in_threads=False, embed_links=True, attach_files=True),
     )
     with patch.object(
-        service,
+        common_service,
         "resolve_guild_channel",
         new=AsyncMock(
             return_value=GuildChannelResolution(
@@ -181,6 +182,13 @@ async def test_resolve_daily_levelup_missing_channel_permissions_uses_cache_then
             "send_messages_in_threads",
         )
     mock_rest.assert_awaited_once_with(guild=guild, channel_id=888, require_messageable=False)
+
+    with patch.object(
+        common_service,
+        "resolve_guild_channel",
+        new=AsyncMock(return_value=GuildChannelResolution(channel_id=888, status=GuildChannelStatus.FORBIDDEN)),
+    ):
+        assert await resolve_daily_levelup_missing_channel_permissions(guild=guild, channel_id=888) == ("view_channel",)
 
 
 async def test_update_daily_levelup_channel_checks_cached_and_uncached_thread_permissions() -> None:
@@ -207,7 +215,7 @@ async def test_update_daily_levelup_channel_checks_cached_and_uncached_thread_pe
     with (
         patch.object(service, "update_daily_levelup_config", new=AsyncMock(return_value=saved_config)) as mock_update,
         patch.object(
-            service,
+            common_service,
             "resolve_guild_channel",
             new=AsyncMock(
                 return_value=GuildChannelResolution(

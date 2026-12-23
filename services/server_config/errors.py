@@ -24,6 +24,13 @@ class ServerConfigErrorCode(StrEnum):
     DAILY_LEVELUP_CHANNEL_INVALID = "server_config_daily_levelup_channel_invalid"
     DAILY_LEVELUP_MESSAGE_TOO_LONG = "server_config_daily_levelup_message_too_long"
     DAILY_LEVELUP_TOO_MANY_ROLES = "server_config_daily_levelup_too_many_roles"
+    GUILD_ROSTER_WATCH_DISABLED = "server_config_guild_roster_watch_disabled"
+    GUILD_ROSTER_WATCH_CHANNEL_INVALID = "server_config_guild_roster_watch_channel_invalid"
+    GUILD_ROSTER_WATCH_GUILD_NAME_MISSING = "server_config_guild_roster_watch_guild_name_missing"
+    GUILD_ROSTER_WATCH_GUILD_NAME_TOO_LONG = "server_config_guild_roster_watch_guild_name_too_long"
+    GUILD_ROSTER_WATCH_GUILD_NAME_INVALID = "server_config_guild_roster_watch_guild_name_invalid"
+    GUILD_ROSTER_WATCH_GUILD_ALREADY_REGISTERED = "server_config_guild_roster_watch_guild_already_registered"
+    GUILD_ROSTER_WATCH_TOO_MANY_GUILDS = "server_config_guild_roster_watch_too_many_guilds"
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +47,8 @@ class ServerConfigErrorContext:
     channel_id: str | None = None
     max_length: int | None = None
     max_roles: int | None = None
+    guild_name: str | None = None
+    max_guilds: int | None = None
 
 
 class ServerConfigError(ServiceError[ServerConfigErrorCode, ServerConfigErrorContext]):
@@ -159,4 +168,55 @@ class ServerConfigError(ServiceError[ServerConfigErrorCode, ServerConfigErrorCon
         return cls(
             code=ServerConfigErrorCode.DAILY_LEVELUP_TOO_MANY_ROLES,
             context=ServerConfigErrorContext(max_roles=max_roles),
+        )
+
+    @classmethod
+    def guild_roster_watch_disabled(cls) -> Self:
+        return cls(
+            code=ServerConfigErrorCode.GUILD_ROSTER_WATCH_DISABLED,
+            context=ServerConfigErrorContext(),
+        )
+
+    @classmethod
+    def guild_roster_watch_channel_invalid(cls, *, channel_id: int | str | None = None) -> Self:
+        return cls(
+            code=ServerConfigErrorCode.GUILD_ROSTER_WATCH_CHANNEL_INVALID,
+            context=ServerConfigErrorContext(
+                channel_id=str(channel_id) if channel_id is not None else None,
+            ),
+        )
+
+    @classmethod
+    def guild_roster_watch_guild_name_missing(cls) -> Self:
+        return cls(
+            code=ServerConfigErrorCode.GUILD_ROSTER_WATCH_GUILD_NAME_MISSING,
+            context=ServerConfigErrorContext(),
+        )
+
+    @classmethod
+    def guild_roster_watch_guild_name_too_long(cls, *, max_length: int) -> Self:
+        return cls(
+            code=ServerConfigErrorCode.GUILD_ROSTER_WATCH_GUILD_NAME_TOO_LONG,
+            context=ServerConfigErrorContext(max_length=max_length),
+        )
+
+    @classmethod
+    def guild_roster_watch_guild_name_invalid(cls, *, raw_value: str | None = None) -> Self:
+        return cls(
+            code=ServerConfigErrorCode.GUILD_ROSTER_WATCH_GUILD_NAME_INVALID,
+            context=ServerConfigErrorContext(raw_value=raw_value),
+        )
+
+    @classmethod
+    def guild_roster_watch_guild_already_registered(cls, *, guild_name: str) -> Self:
+        return cls(
+            code=ServerConfigErrorCode.GUILD_ROSTER_WATCH_GUILD_ALREADY_REGISTERED,
+            context=ServerConfigErrorContext(guild_name=guild_name),
+        )
+
+    @classmethod
+    def guild_roster_watch_too_many_guilds(cls, *, max_guilds: int) -> Self:
+        return cls(
+            code=ServerConfigErrorCode.GUILD_ROSTER_WATCH_TOO_MANY_GUILDS,
+            context=ServerConfigErrorContext(max_guilds=max_guilds),
         )

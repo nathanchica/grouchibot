@@ -3,10 +3,13 @@ from typing import Final, assert_never
 
 import discord
 
+from data.classicrank.constants import CLASSICRANK_GUILD_NAME_MAX_LENGTH
 from data.daily_levelup.constants import DAILY_LEVELUP_MAX_ALLOWED_ROLES, DAILY_LEVELUP_MESSAGE_MAX_LENGTH
+from data.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS
 from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.server_config.models import ServerConfig
 from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
+from utils.text import escape_discord_text
 
 SERVER_CONFIG_EDIT_TIMEOUT_SECONDS: Final[int] = 300
 SERVER_CONFIG_RESET_TIMEOUT_SECONDS: Final[int] = 60
@@ -169,6 +172,26 @@ def format_server_config_error_message(*, error: ServerConfigError) -> str:
         case ServerConfigErrorCode.DAILY_LEVELUP_TOO_MANY_ROLES:
             max_roles = ctx.max_roles or DAILY_LEVELUP_MAX_ALLOWED_ROLES
             return f"You can select at most {max_roles} allowed roles."
+        case ServerConfigErrorCode.GUILD_ROSTER_WATCH_DISABLED:
+            return "This feature is currently disabled."
+        case ServerConfigErrorCode.GUILD_ROSTER_WATCH_CHANNEL_INVALID:
+            return "Please select a text channel, announcement channel, or thread from this server."
+        case ServerConfigErrorCode.GUILD_ROSTER_WATCH_GUILD_NAME_MISSING:
+            return "Please enter a Windia guild name."
+        case ServerConfigErrorCode.GUILD_ROSTER_WATCH_GUILD_NAME_TOO_LONG:
+            max_length = ctx.max_length or CLASSICRANK_GUILD_NAME_MAX_LENGTH
+            return f"Guild name must be at most {max_length} characters."
+        case ServerConfigErrorCode.GUILD_ROSTER_WATCH_GUILD_NAME_INVALID:
+            return (
+                "Invalid guild name. Avoid control characters, line breaks, and URL characters "
+                "such as `/`, `\\`, `?`, `#`, or `%`."
+            )
+        case ServerConfigErrorCode.GUILD_ROSTER_WATCH_GUILD_ALREADY_REGISTERED:
+            guild_label = escape_discord_text(text=ctx.guild_name or "That guild")
+            return f"**{guild_label}** is already registered for Guild Roster Watch in this server."
+        case ServerConfigErrorCode.GUILD_ROSTER_WATCH_TOO_MANY_GUILDS:
+            max_guilds = ctx.max_guilds or GUILD_ROSTER_WATCH_MAX_GUILDS
+            return f"You can watch at most {max_guilds} guilds per server. Remove a guild first to add another."
         case _:
             assert_never(error.code)
 

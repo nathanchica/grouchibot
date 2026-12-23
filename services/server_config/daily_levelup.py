@@ -26,19 +26,17 @@ from services.common import (
     validate_field_with_adapter,
 )
 from services.context import GuildContext
-from services.server_config.common import normalize_role_ids
+from services.server_config.common import (
+    ALLOWED_ANNOUNCEMENT_CHANNEL_TYPES,
+    get_cached_missing_channel_permissions,
+    normalize_role_ids,
+    resolve_cached_permission_channel,
+    resolve_missing_channel_permissions,
+)
 from services.server_config.errors import ServerConfigError
-from utils.discord import resolve_guild_channel, validate_guild_channel_selection
-from utils.perms import get_missing_channel_permissions
+from utils.discord import validate_guild_channel_selection
 from utils.types import UNSET, UnsetType
 
-ALLOWED_DAILY_LEVELUP_CHANNEL_TYPES: Final[tuple[discord.ChannelType, ...]] = (
-    discord.ChannelType.text,
-    discord.ChannelType.news,
-    discord.ChannelType.public_thread,
-    discord.ChannelType.private_thread,
-    discord.ChannelType.news_thread,
-)
 _DAILY_LEVELUP_MESSAGE_ADAPTER: Final[TypeAdapter[str | None]] = TypeAdapter(ClearableDailyLevelupMessage)
 
 
@@ -59,34 +57,6 @@ class DailyLevelupChannelUpdateResult:
     missing_permissions: tuple[str, ...] = ()
 
 
-def _resolve_cached_permission_channel(
-    *,
-    guild: discord.Guild | None,
-    channel: object | None,
-    channel_id: int | None,
-) -> object | None:
-    """Resolves a live channel/thread carrying `permissions_for` from `channel` or `guild` cache."""
-    if channel is not None:
-        if callable(getattr(channel, "permissions_for", None)):
-            return channel
-        # ChannelSelect returns AppCommandChannel/AppCommandThread stubs; try resolving cached channel first.
-        resolve_fn = getattr(channel, "resolve", None)
-        if callable(resolve_fn):
-            resolved = resolve_fn()
-            if resolved is not None and callable(getattr(resolved, "permissions_for", None)):
-                return resolved
-
-    if guild is None or channel_id is None:
-        return None
-    get_channel_or_thread = getattr(guild, "get_channel_or_thread", None)
-    if callable(get_channel_or_thread):
-        cached = get_channel_or_thread(channel_id)
-        if cached is not None:
-            return cached
-    get_channel = getattr(guild, "get_channel", None)
-    return get_channel(channel_id) if callable(get_channel) else None
-
-
 def resolve_daily_levelup_status(*, config: ServerDailyLevelupConfig | None) -> DailyLevelupConfigStatus:
     """Returns whether daily level-up posting is active, incomplete, or disabled."""
     if config is None:
@@ -104,7 +74,7 @@ def resolve_daily_levelup_status(*, config: ServerDailyLevelupConfig | None) -> 
 
 def is_daily_levelup_channel_cached(*, guild: discord.Guild | None, channel_id: int | None) -> bool:
     """Returns True when `channel_id` is currently available in `guild`'s channel/thread cache."""
-    return _resolve_cached_permission_channel(guild=guild, channel=None, channel_id=channel_id) is not None
+    return resolve_cached_permission_channel(guild=guild, channel=None, channel_id=channel_id) is not None
 
 
 def get_daily_levelup_missing_channel_permissions(
@@ -114,15 +84,11 @@ def get_daily_levelup_missing_channel_permissions(
     channel: object | None = None,
 ) -> tuple[str, ...]:
     """Returns any required posting permissions the bot lacks in the configured daily level-up channel."""
-    if channel_id is None and channel is None:
-        return ()
-    target = _resolve_cached_permission_channel(guild=guild, channel=channel, channel_id=channel_id)
-    if target is None:
-        return ()
-    return get_missing_channel_permissions(
+    return get_cached_missing_channel_permissions(
         guild=guild,
-        channel=target,
+        channel_id=channel_id,
         required_permissions=DAILY_LEVELUP_REQUIRED_PERMISSIONS,
+        channel=channel,
     )
 
 
@@ -133,32 +99,11 @@ async def resolve_daily_levelup_missing_channel_permissions(
     channel: object | None = None,
 ) -> tuple[str, ...]:
     """Resolves missing bot permissions for a daily level-up channel using cache first, then REST."""
-    if channel_id is None and channel is None:
-        return ()
-
-    # Step 1: Check cached channel/thread objects first so normal channels avoid REST calls.
-    resolved_channel = _resolve_cached_permission_channel(
+    return await resolve_missing_channel_permissions(
         guild=guild,
-        channel=channel,
         channel_id=channel_id,
-    )
-    # Step 2: Fall back to REST resolution for uncached private or archived threads.
-    if resolved_channel is None and guild is not None and channel_id is not None:
-        resolution = await resolve_guild_channel(
-            guild=guild,
-            channel_id=channel_id,
-            require_messageable=False,
-        )
-        if resolution.is_ok:
-            resolved_channel = resolution.channel
-
-    # Step 3: Evaluate required posting permissions on the resolved channel, if reachable.
-    if resolved_channel is None:
-        return ()
-    return get_missing_channel_permissions(
-        guild=guild,
-        channel=resolved_channel,
         required_permissions=DAILY_LEVELUP_REQUIRED_PERMISSIONS,
+        channel=channel,
     )
 
 
@@ -167,7 +112,7 @@ def validate_daily_levelup_channel(*, channel: object | None, guild_id: int) -> 
     result = validate_guild_channel_selection(
         channel=channel,
         guild_id=guild_id,
-        allowed_types=ALLOWED_DAILY_LEVELUP_CHANNEL_TYPES,
+        allowed_types=ALLOWED_ANNOUNCEMENT_CHANNEL_TYPES,
     )
     if not result.is_valid:
         raise ServerConfigError.daily_levelup_channel_invalid(channel_id=result.channel_id)

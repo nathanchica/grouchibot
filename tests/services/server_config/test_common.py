@@ -1,20 +1,25 @@
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
 
+from services.server_config import common as common_service
 from services.server_config.common import (
     build_updated_fame_emojis,
     ensure_not_blocking_self,
     ensure_not_self_lockout,
     extract_blocked_role_ids,
     extract_custom_admin_role_ids,
+    get_cached_missing_channel_permissions,
+    resolve_cached_permission_channel,
+    resolve_missing_channel_permissions,
     validate_emoji_input,
     validate_party_divider_role,
     would_lock_out_admin,
 )
 from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
 from tests.factories import make_server_config
+from utils.discord import GuildChannelResolution, GuildChannelStatus
 
 
 def _make_role(role_id: int, name: str, *, is_default: bool = False, position: int = 1) -> MagicMock:
@@ -199,3 +204,97 @@ def test_validate_party_divider_role_checks_default_bot_presence_and_hierarchy()
     with pytest.raises(ServerConfigError) as missing_me_exc:
         validate_party_divider_role(role=lower_role, guild=guild)
     assert missing_me_exc.value.code is ServerConfigErrorCode.DIVIDER_BOT_MEMBER_MISSING
+
+
+def test_resolve_cached_permission_channel_covers_stubs_and_guild_fallbacks():
+    live_channel = MagicMock(spec=discord.TextChannel)
+    live_channel.permissions_for = MagicMock()
+    fallback_channel = MagicMock(spec=discord.TextChannel)
+    fallback_channel.permissions_for = MagicMock()
+
+    # Live channel returns immediately without touching guild cache.
+    guild = MagicMock(spec=discord.Guild)
+    guild.get_channel_or_thread = MagicMock(return_value=None)
+    guild.get_channel = MagicMock(return_value=fallback_channel)
+    assert resolve_cached_permission_channel(guild=guild, channel=live_channel, channel_id=777) is live_channel
+    guild.get_channel_or_thread.assert_not_called()
+
+    # Stub returning a live object via resolve() wins before guild cache lookup.
+    stub_ok = MagicMock(spec=discord.app_commands.AppCommandChannel)
+    stub_ok.resolve = MagicMock(return_value=live_channel)
+    assert resolve_cached_permission_channel(guild=guild, channel=stub_ok, channel_id=777) is live_channel
+    guild.get_channel_or_thread.assert_not_called()
+
+    # Stub whose resolve() returns None falls back to get_channel_or_thread, then get_channel.
+    stub_none = MagicMock(spec=discord.app_commands.AppCommandChannel)
+    stub_none.resolve = MagicMock(return_value=None)
+    assert resolve_cached_permission_channel(guild=guild, channel=stub_none, channel_id=777) is fallback_channel
+    guild.get_channel_or_thread.assert_called_once_with(777)
+    guild.get_channel.assert_called_once_with(777)
+
+    # Stub whose resolve() returns an object without permissions_for also falls back to guild cache.
+    stub_no_perms = MagicMock(spec=discord.app_commands.AppCommandChannel)
+    stub_no_perms.resolve = MagicMock(return_value=object())
+    guild.get_channel_or_thread.return_value = live_channel
+    assert resolve_cached_permission_channel(guild=guild, channel=stub_no_perms, channel_id=777) is live_channel
+
+    # Missing guild or channel_id returns None when channel cannot be resolved directly.
+    assert resolve_cached_permission_channel(guild=None, channel=stub_none, channel_id=777) is None
+    assert resolve_cached_permission_channel(guild=guild, channel=None, channel_id=None) is None
+
+
+async def test_shared_missing_channel_permissions_handles_cache_forbidden_and_transient_errors():
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 111
+    guild.me = MagicMock(spec=discord.Member)
+    guild.get_channel_or_thread = MagicMock(return_value=None)
+    guild.get_channel = MagicMock(return_value=None)
+
+    assert (
+        get_cached_missing_channel_permissions(
+            guild=guild,
+            channel_id=None,
+            required_permissions=("view_channel", "send_messages"),
+        )
+        == ()
+    )
+    assert (
+        await resolve_missing_channel_permissions(
+            guild=guild,
+            channel_id=None,
+            required_permissions=("view_channel", "send_messages"),
+        )
+        == ()
+    )
+
+    with patch.object(
+        common_service,
+        "resolve_guild_channel",
+        new=AsyncMock(
+            return_value=GuildChannelResolution(
+                channel_id=888,
+                status=GuildChannelStatus.FORBIDDEN,
+            )
+        ),
+    ) as mock_forbidden:
+        assert await resolve_missing_channel_permissions(
+            guild=guild,
+            channel_id=888,
+            required_permissions=("view_channel", "send_messages", "embed_links"),
+        ) == ("view_channel",)
+    mock_forbidden.assert_awaited_once_with(guild=guild, channel_id=888, require_messageable=False)
+
+    for status in (GuildChannelStatus.TRANSIENT_ERROR, GuildChannelStatus.HTTP_ERROR, GuildChannelStatus.NOT_FOUND):
+        with patch.object(
+            common_service,
+            "resolve_guild_channel",
+            new=AsyncMock(return_value=GuildChannelResolution(channel_id=888, status=status)),
+        ):
+            assert (
+                await resolve_missing_channel_permissions(
+                    guild=guild,
+                    channel_id=888,
+                    required_permissions=("view_channel", "send_messages", "embed_links"),
+                )
+                == ()
+            )
