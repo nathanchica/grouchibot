@@ -25,8 +25,9 @@ repos:
     hooks:
       - id: pyright
         name: pyright
-        entry: bash -c 'if [ -x .venv/bin/pyright ]; then exec .venv/bin/pyright; else exec pyright; fi'
+        entry: bash -c 'if [ -x .venv/bin/pyright ]; then pyright_cmd=.venv/bin/pyright; else pyright_cmd=pyright; fi; py_files=(); for f in "$@"; do case "$f" in pyproject.toml) exec "$pyright_cmd" ;; *.py) py_files+=("$f") ;; esac; done; if [ "${#py_files[@]}" -gt 0 ]; then exec "$pyright_cmd" "${py_files[@]}"; fi' --
         language: system
         types_or: [python, toml]
-        pass_filenames: false
+        files: (\.py$|^pyproject\.toml$)
+        require_serial: true
         stages: [pre-push]
