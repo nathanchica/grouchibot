@@ -534,3 +534,35 @@ async def test_rotation_role_prefix_and_non_mentionable_create_and_rename():
         mentionable=False,
         reason="Rotation alias updated to 'zak'",
     )
+
+
+async def test_role_sync_skips_rest_when_chunked_and_propagates_fetch_errors_when_unchunked():
+    role = _make_role(role_id=700, name="Party-zak", position=3)
+    present_member = _make_member(user_id=101, role_ids=[])
+
+    # Chunked guild: cache miss is treated as departed without calling fetch_member.
+    chunked_guild = _make_guild(bot_top_position=10, roles=[role], members=[present_member])
+    chunked_guild.chunked = True
+    chunked_guild.fetch_member = AsyncMock()
+    assert await assign_party_role_to_members(guild=chunked_guild, role_id=700, user_ids=[101, 999]) == ()
+    present_member.add_roles.assert_awaited_once_with(role, reason="Joined or added to party")
+    chunked_guild.fetch_member.assert_not_awaited()
+
+    # Unchunked guild: Forbidden / HTTPException from fetch_member surface as warnings instead of silent skips.
+    unchunked_guild = _make_guild(bot_top_position=10, roles=[role], members=[])
+    unchunked_guild.chunked = False
+    unchunked_guild.fetch_member = AsyncMock(side_effect=_forbidden())
+    assert await assign_party_role_to_members(guild=unchunked_guild, role_id=700, user_ids=[101]) == (
+        "role_assign_missing_permissions",
+    )
+    assert await unassign_party_role_from_members(guild=unchunked_guild, role_id=700, user_ids=[101]) == (
+        "role_unassign_missing_permissions",
+    )
+
+    unchunked_guild.fetch_member = AsyncMock(side_effect=_http_exception(status=503))
+    assert await assign_party_role_to_members(guild=unchunked_guild, role_id=700, user_ids=[101]) == (
+        "role_assign_failed",
+    )
+    assert await unassign_party_role_from_members(guild=unchunked_guild, role_id=700, user_ids=[101]) == (
+        "role_unassign_failed",
+    )

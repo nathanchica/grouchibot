@@ -40,7 +40,7 @@ from services.party.types import (
 from services.party.validation import map_party_validation_error
 from utils.constants import GENERIC_ERROR
 from utils.interactions import DeferredNoticeMode, send_deferred_ephemeral_notice
-from utils.user import is_bot_or_system_user
+from utils.user import is_bot_or_system_user, lookup_guild_member
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
     authorize_caller_interaction,
@@ -174,25 +174,6 @@ def _build_membership_type_options() -> list[discord.RadioGroupOption]:
     ]
 
 
-async def _lookup_guild_member(
-    *,
-    guild: discord.Guild | None,
-    user_id: int,
-) -> discord.Member | None:
-    if guild is None:
-        return None
-    if callable(getattr(guild, "get_member", None)):
-        cached = guild.get_member(user_id)
-        if cached is not None:
-            return cached
-    if callable(getattr(guild, "fetch_member", None)):
-        try:
-            return await guild.fetch_member(user_id)
-        except (discord.NotFound, discord.HTTPException):
-            return None
-    return None
-
-
 async def _resolve_modal_selected_members(
     *,
     values: Sequence[object],
@@ -206,14 +187,14 @@ async def _resolve_modal_selected_members(
         if isinstance(item, discord.User):
             if is_bot_or_system_user(item):
                 raise PartyError.bot_target(user=item, action="add")
-            member = await _lookup_guild_member(guild=guild, user_id=item.id)
+            member = await lookup_guild_member(guild=guild, user_id=item.id)
             if member is None:
                 raise PartyError.member_not_found(user_id=item.id)
             resolved.append(member)
             continue
         if isinstance(item, str) and item.isdigit():
             uid = int(item)
-            member = await _lookup_guild_member(guild=guild, user_id=uid)
+            member = await lookup_guild_member(guild=guild, user_id=uid)
             if member is None:
                 raise PartyError.member_not_found(user_id=uid)
             resolved.append(member)

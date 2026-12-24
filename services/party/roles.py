@@ -10,6 +10,7 @@ from data.party.constants import PartyKind
 from data.party.types import ExpiredPartyMembers
 from services.common import is_role_at_or_above
 from services.party.types import PartyRoleWarningCode
+from utils.user import lookup_guild_member
 
 logger = logging.getLogger(__name__)
 
@@ -101,19 +102,10 @@ async def _resolve_member(
     user_id: int,
     members_by_id: Mapping[int, discord.Member] | None = None,
 ) -> discord.Member | None:
-    """Resolves a current guild member from `members_by_id`, cache, or REST (returning None if departed)."""
+    """Resolves a current guild member from `members_by_id`, cache, or REST (when unchunked)."""
     if members_by_id is not None and user_id in members_by_id:
         return members_by_id[user_id]
-    if callable(getattr(guild, "get_member", None)):
-        cached = guild.get_member(user_id)
-        if cached is not None:
-            return cached
-    if not callable(getattr(guild, "fetch_member", None)):
-        return None
-    try:
-        return await guild.fetch_member(user_id)
-    except discord.NotFound:
-        return None
+    return await lookup_guild_member(guild=guild, user_id=user_id, raise_on_http_error=True)
 
 
 def _member_has_role(*, member: discord.Member, role_id: int) -> bool | None:

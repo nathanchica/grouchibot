@@ -195,7 +195,8 @@ async def test_emoji_picker_handles_timeout_and_resolves_member_fallbacks() -> N
     guild.id = 1
     guild.get_role.return_value = None
     guild.get_emoji.return_value = None
-    fetched_member = SimpleNamespace(id=10)
+    fetched_member = MagicMock(spec=discord.Member)
+    fetched_member.id = 10
     guild.get_member.return_value = None
     guild.fetch_member = AsyncMock(return_value=fetched_member)
 

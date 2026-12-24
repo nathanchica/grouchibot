@@ -48,6 +48,7 @@ from services.rotation.grid import (
 from services.rotation.rotations import to_rotation_ctx
 from services.rotation.types import RecomputeRotationScheduleResult, RotationActionContext
 from utils.perms import is_role_blocked
+from utils.user import is_guild_chunked
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +135,7 @@ async def load_server_eligibility_state(
     )
     return ServerEligibilityState(
         guild=guild,
-        is_guild_chunked=(guild is not None and guild.chunked is True),
+        is_guild_chunked=is_guild_chunked(guild=guild),
         active_timeouts=active_timeouts,
         blocked_role_ids=frozenset(server_config.blocked_role_ids),
     )

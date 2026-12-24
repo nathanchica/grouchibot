@@ -66,7 +66,7 @@ from services.user_characters.types import (
     UserCharactersSnapshot,
 )
 from utils.perms import has_any_role
-from utils.user import is_bot_or_system_user, resolve_member_display_name
+from utils.user import is_bot_or_system_user, is_guild_chunked, resolve_member_display_name
 from utils.validation import is_strict_int
 
 logger = logging.getLogger(__name__)
@@ -108,9 +108,14 @@ async def _fetch_current_guild_member(
     user_id: int,
     action: str,
 ) -> discord.Member:
-    """Fetches a member over REST (never the cache) so confirm-time membership checks are current."""
+    """Resolves a guild member from cache when chunked, otherwise fetches over REST."""
     if guild is None:
         raise UserCharactersError.member_not_found(user_id=user_id, action=action)
+    if is_guild_chunked(guild=guild):
+        cached = guild.get_member(user_id)
+        if cached is None:
+            raise UserCharactersError.member_not_found(user_id=user_id, action=action)
+        return cached
     try:
         return await guild.fetch_member(user_id)
     except discord.NotFound as err:
@@ -123,7 +128,7 @@ async def _resolve_character_action_target(
     actor: discord.User | discord.Member | None,
     ctx: GuildContext | None,
     action: str,
-    verify_member_via_rest: bool = False,
+    verify_current_member: bool = False,
 ) -> _ResolvedCharacterActionTarget:
     """Authorizes admin delegation when `actor != user` and validates target membership and bot status."""
     user_id = resolve_user_target_id(target=user)
@@ -143,7 +148,7 @@ async def _resolve_character_action_target(
     admin_action = f"admin_{action}"
     await authorize_server_admin(guild_id=ctx.guild_id, user=actor)
 
-    if verify_member_via_rest:
+    if verify_current_member:
         resolved_owner = await _fetch_current_guild_member(
             guild=ctx.guild,
             user_id=user_id,
@@ -598,7 +603,7 @@ async def add_user_character(
         actor=actor,
         ctx=ctx,
         action="add",
-        verify_member_via_rest=verify_target_member,
+        verify_current_member=verify_target_member,
     )
     user_id = resolved.owner_user_id
     curr_time = resolve_action_now(curr_time=curr_time, ctx=ctx)

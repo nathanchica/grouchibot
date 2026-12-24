@@ -19,6 +19,8 @@ from utils.user import (
     extract_user_mentions,
     is_bot_or_system_user,
     is_bot_or_unresolvable,
+    is_guild_chunked,
+    lookup_guild_member,
     resolve_cached_display_names,
     resolve_cached_user_profiles,
     resolve_display_names,
@@ -182,26 +184,104 @@ async def test_resolve_guild_member_uses_cache_fetch_and_member_converter(monkey
     convert_mock.assert_awaited_once_with(context, "alice")
 
 
-async def test_resolve_guild_member_skips_converter_without_members_intent_and_handles_errors(
+async def test_resolve_guild_member_skips_converter_when_chunked_and_handles_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     guild = MagicMock()
+    guild.chunked = True
     guild.get_member.return_value = None
+    guild.get_member_named.return_value = None
     convert_mock = AsyncMock(side_effect=commands.BadArgument("missing"))
     monkeypatch.setattr(commands.MemberConverter, "convert", convert_mock)
 
-    no_intent_ctx = SimpleNamespace(guild=guild, bot=SimpleNamespace(intents=SimpleNamespace(members=False)))
-    assert await resolve_guild_member(context=no_intent_ctx, token="alice") is None  # type: ignore[arg-type]
+    chunked_ctx = SimpleNamespace(guild=guild, bot=SimpleNamespace())
+    assert await resolve_guild_member(context=chunked_ctx, token="alice") is None  # type: ignore[arg-type]
     convert_mock.assert_not_awaited()
 
-    with_intent_ctx = SimpleNamespace(guild=guild, bot=SimpleNamespace(intents=SimpleNamespace(members=True)))
-    assert await resolve_guild_member(context=with_intent_ctx, token="alice") is None  # type: ignore[arg-type]
+    guild.chunked = False
+    unchunked_ctx = SimpleNamespace(guild=guild, bot=SimpleNamespace())
+    assert await resolve_guild_member(context=unchunked_ctx, token="alice") is None  # type: ignore[arg-type]
+    convert_mock.assert_awaited_once_with(unchunked_ctx, "alice")
 
     monkeypatch.setattr(commands.MemberConverter, "convert", AsyncMock(side_effect=TimeoutError()))
-    assert await resolve_guild_member(context=with_intent_ctx, token="alice") is None  # type: ignore[arg-type]
+    assert await resolve_guild_member(context=unchunked_ctx, token="alice") is None  # type: ignore[arg-type]
 
-    no_guild_ctx = SimpleNamespace(guild=None, bot=SimpleNamespace(intents=SimpleNamespace(members=True)))
+    no_guild_ctx = SimpleNamespace(guild=None, bot=SimpleNamespace())
     assert await resolve_guild_member(context=no_guild_ctx, token="alice") is None  # type: ignore[arg-type]
+
+
+async def test_is_guild_chunked_and_lookup_guild_member_skip_rest_when_chunked() -> None:
+    assert is_guild_chunked(guild=None) is False
+    assert is_guild_chunked(guild=SimpleNamespace()) is False  # type: ignore[arg-type]
+    assert is_guild_chunked(guild=SimpleNamespace(chunked=False)) is False  # type: ignore[arg-type]
+    assert is_guild_chunked(guild=SimpleNamespace(chunked=True)) is True  # type: ignore[arg-type]
+
+    cached_member = MagicMock(spec=discord.Member)
+    cached_member.id = 123
+    chunked_guild = MagicMock(spec=discord.Guild)
+    chunked_guild.chunked = True
+    chunked_guild.get_member.side_effect = lambda uid: cached_member if uid == 123 else None
+    chunked_guild.fetch_member = AsyncMock()
+
+    assert await lookup_guild_member(guild=chunked_guild, user_id=123) is cached_member
+    assert await lookup_guild_member(guild=chunked_guild, user_id=999) is None
+    chunked_guild.fetch_member.assert_not_awaited()
+
+    assert await lookup_guild_member(guild=None, user_id=123) is None
+
+
+async def test_lookup_guild_member_unchunked_cache_errors_and_raise_flag() -> None:
+    fetched_member = MagicMock(spec=discord.Member)
+    fetched_member.id = 456
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 10
+    guild.chunked = False
+    guild.get_member.return_value = None
+    guild.fetch_member = AsyncMock(return_value=fetched_member)
+
+    # Unchunked success and check_cache=False skip get_member.
+    assert await lookup_guild_member(guild=guild, user_id=456, check_cache=False) is fetched_member
+    guild.get_member.assert_not_called()
+    guild.fetch_member.assert_awaited_once_with(456)
+
+    # Non-Member return from fetch_member is guarded and yields None.
+    guild.fetch_member = AsyncMock(return_value=SimpleNamespace(id=456))
+    assert await lookup_guild_member(guild=guild, user_id=456) is None
+
+    # NotFound always returns None.
+    guild.fetch_member = AsyncMock(side_effect=_make_not_found())
+    assert await lookup_guild_member(guild=guild, user_id=456, raise_on_http_error=True) is None
+
+    # HTTPException returns None by default.
+    guild.fetch_member = AsyncMock(side_effect=_make_http_exception(status=503))
+    assert await lookup_guild_member(guild=guild, user_id=456) is None
+
+    # raise_on_http_error=True re-raises Forbidden and HTTPException.
+    forbidden = discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "missing perms")  # type: ignore[arg-type]
+    guild.fetch_member = AsyncMock(side_effect=forbidden)
+    with pytest.raises(discord.Forbidden):
+        await lookup_guild_member(guild=guild, user_id=456, raise_on_http_error=True)
+
+    guild.fetch_member = AsyncMock(side_effect=_make_http_exception(status=500))
+    with pytest.raises(discord.HTTPException):
+        await lookup_guild_member(guild=guild, user_id=456, raise_on_http_error=True)
+
+
+async def test_resolve_display_names_skips_fetch_member_when_chunked() -> None:
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 20
+    guild.chunked = True
+    guild.get_member.return_value = None
+    guild.fetch_member = AsyncMock()
+
+    bot = MagicMock()
+    bot.get_user.return_value = None
+    bot.fetch_user = AsyncMock(return_value=SimpleNamespace(display_name="DepartedUser"))
+
+    result = await resolve_display_names(guild=guild, bot=bot, user_ids=["777"])
+    assert result == {"777": "DepartedUser"}
+    guild.fetch_member.assert_not_awaited()
+    bot.fetch_user.assert_awaited_once_with(777)
 
 
 async def test_resolve_guild_member_by_id_checks_author_cache_mentions_and_fetch() -> None:
@@ -238,9 +318,19 @@ async def test_resolve_guild_member_by_id_checks_author_cache_mentions_and_fetch
     assert await resolve_guild_member_by_id(context=context, user_id=mentioned_member.id) is mentioned_member  # type: ignore[arg-type]
     guild.fetch_member.assert_not_awaited()
 
+    guild.get_member.reset_mock()
     assert await resolve_guild_member_by_id(context=context, user_id=fetched_member.id) is fetched_member  # type: ignore[arg-type]
+    assert guild.get_member.call_count == 1
     assert await resolve_guild_member_by_id(context=context, user_id=66666666666666666) is None  # type: ignore[arg-type]
     assert await resolve_guild_member_by_id(context=context, user_id=55555555555555555) is None  # type: ignore[arg-type]
+
+    # Chunked guild skips fetch_member on cache+mention miss and checks get_member only once.
+    guild.chunked = True
+    guild.get_member.reset_mock()
+    guild.fetch_member.reset_mock()
+    assert await resolve_guild_member_by_id(context=context, user_id=66666666666666666) is None  # type: ignore[arg-type]
+    assert guild.get_member.call_count == 1
+    guild.fetch_member.assert_not_awaited()
 
     no_guild_ctx = SimpleNamespace(guild=None, author=actor, message=None)
     assert await resolve_guild_member_by_id(context=no_guild_ctx, user_id=actor.id) is None  # type: ignore[arg-type]

@@ -10,6 +10,7 @@ from services.context import GuildContext
 from services.server_config.actions import process_emoji_picker_reaction
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, SERVER_CONFIG_LOAD_ERROR
 from utils.emoji import extract_reaction_emoji
+from utils.user import lookup_guild_member
 from views.common import ViewContext, ViewContextMixin, format_user_restriction_notice, safe_edit_layout_view
 from views.server_config.controls import (
     AdminRolesSelect,
@@ -243,13 +244,7 @@ class ServerConfigEditView(ViewContextMixin, discord.ui.LayoutView):
     ) -> discord.Member | None:
         if payload.member is not None:
             return payload.member
-        member = guild.get_member(payload.user_id)
-        if member is not None:
-            return member
-        try:
-            return await guild.fetch_member(payload.user_id)
-        except (discord.NotFound, discord.HTTPException):
-            return None
+        return await lookup_guild_member(guild=guild, user_id=payload.user_id)
 
     @staticmethod
     async def _remove_reaction_best_effort(

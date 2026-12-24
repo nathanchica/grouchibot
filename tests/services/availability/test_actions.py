@@ -771,6 +771,32 @@ async def test_pause_and_unpause_verify_target_member_via_rest(
     assert bot_exc.value.code is AvailabilityErrorCode.BOT_TARGET
     set_paused_mock.assert_not_awaited()
 
+    # Chunked guild trusts get_member without calling fetch_member (both hit and miss).
+    guild.chunked = True
+    guild.get_member = MagicMock(return_value=fresh_target)
+    guild.fetch_member.reset_mock()
+    guild.fetch_member.side_effect = None
+    res_chunked = await actions.pause_user_availability(
+        user=stale_target,
+        actor=admin_member,
+        ctx=ctx,
+        verify_target_member=True,
+    )
+    assert res_chunked.outcome is AvailabilityPauseOutcome.PAUSED
+    guild.fetch_member.assert_not_awaited()
+
+    guild.get_member = MagicMock(return_value=None)
+    with pytest.raises(AvailabilityError) as chunked_left_exc:
+        await actions.unpause_user_availability(
+            user=stale_target,
+            actor=admin_member,
+            ctx=ctx,
+            verify_target_member=True,
+        )
+    assert chunked_left_exc.value.code is AvailabilityErrorCode.MEMBER_NOT_FOUND
+    guild.fetch_member.assert_not_awaited()
+    guild.chunked = False
+
     # Self-toggle skips REST fetch even if verify_target_member=True.
     guild.fetch_member.reset_mock()
     monkeypatch.setattr(actions, "get_user_settings", AsyncMock(return_value=UserSettings(user_id=999, timezone="UTC")))
