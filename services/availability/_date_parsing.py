@@ -11,8 +11,10 @@ from services.availability.errors import (
     AvailabilityParseIssueCode,
 )
 from services.availability.types import (
+    DAYS_PER_WEEK,
     MONTH_ABBREVS,
     WEEKDAY_ABBREVS,
+    Weekday,
 )
 
 MONTH_ALIAS_MAP: Final[dict[str, int]] = {
@@ -181,6 +183,15 @@ class RelativeDayEndpoint:
 
 
 @dataclass(frozen=True, slots=True)
+class RelativeWeekdayEndpoint:
+    """Parsed relative weekday (`this Friday`, `next Monday`)."""
+
+    raw: str
+    weekday: Weekday
+    force_next_week: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class RejectedDateEndpoint:
     """Date endpoint rejected syntactically (ambiguous numeric date or bare weekday/group)."""
 
@@ -198,11 +209,14 @@ class ShorthandDayNode:
     year: int | None = None
 
 
-DateEndpoint = MonthDateEndpoint | IsoDateEndpoint | RelativeDayEndpoint | RejectedDateEndpoint
+DateEndpoint = (
+    MonthDateEndpoint | IsoDateEndpoint | RelativeDayEndpoint | RelativeWeekdayEndpoint | RejectedDateEndpoint
+)
 DATE_ENDPOINT_TYPES: Final[tuple[type[DateEndpoint], ...]] = (
     MonthDateEndpoint,
     IsoDateEndpoint,
     RelativeDayEndpoint,
+    RelativeWeekdayEndpoint,
     RejectedDateEndpoint,
 )
 
@@ -223,7 +237,20 @@ class DateRangeNode:
     sep_raw: str
 
 
-DateItemNode = DateSingleNode | DateRangeNode
+@dataclass(frozen=True, slots=True)
+class RelativeWeekendNode:
+    """Parsed relative weekend (`this weekend`, `next weekend`)."""
+
+    raw: str
+    force_next_week: bool = False
+
+
+DateItemNode = DateSingleNode | DateRangeNode | RelativeWeekendNode
+DATE_ITEM_TYPES: Final[tuple[type[DateItemNode], ...]] = (
+    DateSingleNode,
+    DateRangeNode,
+    RelativeWeekendNode,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -656,6 +683,21 @@ def _resolve_endpoint(
             issue=issue,
         )
 
+    if isinstance(endpoint, RelativeWeekdayEndpoint):
+        # Match find_parser semantics: "this <day>" uses the upcoming occurrence;
+        # "next <day>" advances a week when today already matches that weekday.
+        delta_days = (endpoint.weekday - ctx.local_today.weekday()) % DAYS_PER_WEEK
+        if endpoint.force_next_week and delta_days == 0:
+            delta_days = DAYS_PER_WEEK
+        resolved = ctx.local_today + timedelta(days=delta_days)
+        issue = _check_date_bounds(resolved=resolved, token=endpoint.raw, ctx=ctx) if check_bounds else None
+        return _EndpointResolution(
+            resolved_date=resolved,
+            inherited_month=None,
+            explicit_year=None,
+            issue=issue,
+        )
+
     if isinstance(endpoint, IsoDateEndpoint):
         resolved = _safe_date(year=endpoint.year, month=endpoint.month, day=endpoint.day)
         if resolved is None:
@@ -934,6 +976,28 @@ def _resolve_date_range_node(
     )
 
 
+def _resolve_relative_weekend(
+    *,
+    node: RelativeWeekendNode,
+    ctx: DateResolutionContext,
+) -> tuple[tuple[date, ...], tuple[AvailabilityParseIssue, ...]]:
+    """Resolves `this weekend` or `next weekend` to concrete Sat/Sun dates within horizon bounds."""
+    if not node.force_next_week and ctx.local_today.weekday() == Weekday.SUN:
+        candidates: tuple[date, ...] = (ctx.local_today,)
+    else:
+        sat_delta = (Weekday.SAT - ctx.local_today.weekday()) % DAYS_PER_WEEK
+        if node.force_next_week and sat_delta == 0:
+            sat_delta = DAYS_PER_WEEK
+        sat = ctx.local_today + timedelta(days=sat_delta)
+        candidates = (sat, sat + timedelta(days=1))
+
+    for candidate in candidates:
+        bound_issue = _check_date_bounds(resolved=candidate, token=node.raw, ctx=ctx)
+        if bound_issue is not None:
+            return (), (bound_issue,)
+    return candidates, ()
+
+
 def resolve_date_items(
     *,
     date_items: tuple[DateItemNode, ...],
@@ -947,6 +1011,19 @@ def resolve_date_items(
     last_explicit_year: int | None = None
 
     for item in date_items:
+        if isinstance(item, RelativeWeekendNode):
+            weekend_dates, weekend_issues = _resolve_relative_weekend(node=item, ctx=ctx)
+            last_month = None
+            last_explicit_year = None
+            if weekend_issues:
+                issues.extend(weekend_issues)
+            else:
+                for d in weekend_dates:
+                    if d not in seen_dates:
+                        seen_dates.add(d)
+                        ordered_dates.append(d)
+            continue
+
         if isinstance(item, DateRangeNode):
             range_res = _resolve_date_range_node(
                 node=item,

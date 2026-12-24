@@ -10,6 +10,7 @@ from lark import Lark, Token, Transformer, UnexpectedInput
 from services.availability._date_parsing import (
     DATE_ENDPOINT_GRAMMAR_RULES,
     DATE_ENDPOINT_TYPES,
+    DATE_ITEM_TYPES,
     DateEndpointTransformerMixin,
     DateItemNode,
     DateRangeNode,
@@ -17,6 +18,8 @@ from services.availability._date_parsing import (
     DateSingleNode,
     DayPart,
     RejectedDateEndpoint,
+    RelativeWeekdayEndpoint,
+    RelativeWeekendNode,
     ShorthandDayNode,
     YearPart,
     build_date_endpoint_terminals,
@@ -26,11 +29,17 @@ from services.availability._date_parsing import (
 from services.availability._time_parsing import (
     ALL_DAY_PATTERN,
     AND_PATTERN,
+    AT_PATTERN,
+    BETWEEN_PATTERN,
     DAY_ALIAS_MAP,
     DAY_GROUP_MAP,
     DAY_GROUP_PATTERN,
     DAY_PATTERN_ALTS,
+    FROM_PATTERN,
+    ON_PATTERN,
     RANGE_SEP_PATTERN,
+    SINGULAR_DAY_PATTERN_ALTS,
+    STARTING_PATTERN,
     TIME_12H_PATTERN,
     TIME_ATOM_TYPES,
     TIME_COLON_PATTERN,
@@ -45,6 +54,7 @@ from services.availability._time_parsing import (
     extract_syntax_error_token,
     finalize_minute_range,
     format_minute_12h,
+    normalize_weekday_token,
     prepare_schedule_segments,
     resolve_time_atom_to_minutes,
     resolve_time_range,
@@ -81,27 +91,48 @@ from services.availability.types import (
 from utils.duration import DurationErrorCode, InvalidDurationError, parse_duration
 from utils.validation import is_datetime
 
+# Stop duration payloads before "and", "on", or a trailing sentence period (keeping decimals like "1.5h").
 _DURATION_PAYLOAD_TAIL: Final[str] = (
-    r"[ \t]+[^ \t,&;\n][^,&;\n]*?(?=[ \t]*(?:[,&]|(?<![A-Za-z0-9])and(?![A-Za-z0-9])|$))"
+    r"[ \t]+[^ \t,&;\n][^,&;\n]*?(?=[ \t]*(?:[,&]|(?<![A-Za-z0-9])(?:and|on)(?![A-Za-z0-9])|\.[ \t]*$|$))"
+)
+# Exclude "next <weekday|weekend>" so relative date expressions aren't consumed as durations.
+_NEXT_DURATION_PATTERN: Final[str] = (
+    rf"/(?<![A-Za-z0-9])next(?![ \t]+(?:{SINGULAR_DAY_PATTERN_ALTS}|weekend)(?![A-Za-z0-9]))"
+    rf"{_DURATION_PAYLOAD_TAIL}/i"
 )
 
 SPECIAL_AVAILABILITY_GRAMMAR: Final[str] = rf"""
-    ?rule: rule_entry
+    // Allow an optional leading "and"/"&" and trailing sentence period.
+    ?rule: rule_entry _DOT?
+         | leading_conj rule_entry _DOT? -> leading_conj_rule
+
+    leading_conj: AND | AMP
 
     ?rule_entry: non_time_rule_entry
-               | time_range time_or_rule_tail? -> missing_dates_time_ranges
+               | time_range leading_time_tail? -> leading_time_entry
 
-    non_time_rule_entry: date_spec COLON? schedule_and_rest -> rule_with_schedule
-                       | date_spec COLON? -> missing_schedule_rule
+    // Support time-first rules like "8am to 9pm on Dec 18" without adding rule_tail? after date_spec.
+    leading_time_tail: _ON date_spec -> time_first_dates
+                     | list_sep leading_time_cont -> leading_time_more
+
+    leading_time_cont: time_range leading_time_tail? -> leading_time_chain
+                     | non_time_rule_entry -> leading_time_next_rule
+
+    non_time_rule_entry: _ON? date_spec COLON? schedule_and_rest -> rule_with_schedule
+                       | _ON? date_spec COLON? -> missing_schedule_rule
                        | mode_prefix? spontaneous_rule rule_tail? -> spontaneous_entry
+                       | mode_prefix? all_day_kw _ON date_spec -> all_day_first_rule
                        | mode_prefix? all_day_kw rule_tail? -> missing_dates_all_day
+                       | mode_prefix? UNAVAILABLE _ON date_spec -> unavailable_first_rule
                        | mode_prefix? UNAVAILABLE rule_tail? -> missing_dates_unavailable
-                       | mode_prefix time_range time_or_rule_tail? -> missing_dates_time_ranges
+                       | mode_prefix time_range leading_time_tail? -> leading_time_entry
 
     date_spec: date_item (list_sep date_follow_item)*
 
-    ?date_item: date_endpoint RANGE_SEP date_range_end -> date_range
+    ?date_item: _FROM? date_endpoint RANGE_SEP date_range_end -> date_range
+              | _BETWEEN date_endpoint between_sep date_range_end -> date_range
               | date_endpoint -> date_single
+              | REL_WEEKEND -> rel_weekend
 
     ?date_follow_item: date_item
                      | day_num RANGE_SEP shorthand_range_end -> shorthand_date_range
@@ -113,22 +144,23 @@ SPECIAL_AVAILABILITY_GRAMMAR: Final[str] = rf"""
     shorthand_range_end: day_num year_opt -> shorthand_end
 
     ?date_endpoint: date_endpoint_core
+                  | REL_WEEKDAY -> rel_weekday
                   | DAY_GROUP -> bare_weekday
                   | WEEKDAY -> bare_weekday
 
 {DATE_ENDPOINT_GRAMMAR_RULES}
 
-    ?spontaneous_rule: NOW FOR_DURATION -> now_for_duration
-                     | NOW FOR_BARE -> now_for_empty
-                     | NOW now_range_sep time_atom -> now_until_time
-                     | NOW now_range_sep -> now_incomplete_range
-                     | NOW -> now_missing_schedule
+    // Keep prefixes inlined here (not a helper non-terminal) to avoid LALR conflicts on INT.
+    ?spontaneous_rule: (_FROM | _STARTING)? NOW FOR_DURATION -> now_for_duration
+                     | (_FROM | _STARTING)? NOW FOR_BARE -> now_for_empty
+                     | (_FROM | _STARTING)? NOW RANGE_SEP time_atom -> now_until_time
+                     | (_FROM | _STARTING)? NOW RANGE_SEP -> now_incomplete_range
+                     | _BETWEEN NOW between_sep time_atom -> now_until_time
+                     | (_FROM | _STARTING)? NOW -> now_missing_schedule
                      | FOR_DURATION -> for_duration
                      | FOR_BARE -> empty_duration
                      | NEXT_DURATION -> next_duration
                      | NEXT_BARE -> empty_duration
-
-    ?now_range_sep: RANGE_SEP | UNTIL
 
     ?all_day_kw: ALL_DAY | TWENTY_FOUR_SEVEN
 
@@ -145,31 +177,44 @@ SPECIAL_AVAILABILITY_GRAMMAR: Final[str] = rf"""
     time_or_rule_cont: time_range time_or_rule_tail? -> more_time_ranges
                      | non_time_rule_entry -> next_rule
 
-    ?list_sep: COMMA | AMP | AND
+    // Non-inlined so Oxford commas like ", and" and ", &" keep items[1] aligned with the next item.
+    list_sep: COMMA (AND | AMP)? | AMP | AND
+    ?between_sep: AND | AMP | RANGE_SEP
 
-    time_range: time_atom RANGE_SEP time_atom -> time_range
-              | time_atom RANGE_SEP -> incomplete_time_range
-              | time_atom FOR_DURATION -> time_for_duration
-              | time_atom FOR_BARE -> time_for_empty
-              | time_atom -> incomplete_time_range
+    // Keep prefixes inlined here (not a helper non-terminal) to avoid LALR conflicts on INT.
+    time_range: (_FROM | _STARTING | _AT)? time_atom RANGE_SEP time_atom -> time_range
+              | _BETWEEN time_atom between_sep time_atom -> time_range
+              | (_FROM | _STARTING | _AT)? time_atom RANGE_SEP -> incomplete_time_range
+              | (_FROM | _STARTING | _AT)? time_atom FOR_DURATION -> time_for_duration
+              | (_FROM | _STARTING | _AT)? time_atom FOR_BARE -> time_for_empty
+              | (_FROM | _STARTING | _AT)? time_atom -> incomplete_time_range
 
+    // Match "12 noon" / "12:00 midnight" in the grammar so day numbers like "Dec 12 noon" aren't stolen.
     time_atom: TIME_12H -> time_12h
              | TIME_COLON -> time_colon
              | INT -> time_bare
              | TIME_WORD -> time_word
+             | INT TIME_WORD -> prefixed_time_word
+             | TIME_COLON TIME_WORD -> prefixed_time_word
 
     TWENTY_FOUR_SEVEN.7: {TWENTY_FOUR_SEVEN_PATTERN}
+    REL_WEEKEND.6: /(?<![A-Za-z0-9])(?:this|next)[ \t]+weekend(?![A-Za-z0-9])/i
+    REL_WEEKDAY.6: /(?<![A-Za-z0-9])(?:this|next)[ \t]+(?:{SINGULAR_DAY_PATTERN_ALTS})(?![A-Za-z0-9])/i
     FOR_DURATION.5: /(?<![A-Za-z0-9])for{_DURATION_PAYLOAD_TAIL}/i
-    NEXT_DURATION.5: /(?<![A-Za-z0-9])next{_DURATION_PAYLOAD_TAIL}/i
+    NEXT_DURATION.5: {_NEXT_DURATION_PATTERN}
     ALL_DAY.5: {ALL_DAY_PATTERN}
     UNAVAILABLE.5: {UNAVAILABLE_PATTERN}
     NOW.5: /(?<![A-Za-z0-9])now(?![A-Za-z0-9])/i
-    UNTIL.5: /(?<![A-Za-z0-9])(?:until|till|til)(?![A-Za-z0-9])/i
     FOR_BARE.4: /(?<![A-Za-z0-9])for(?![A-Za-z0-9])/i
     NEXT_BARE.4: /(?<![A-Za-z0-9])next(?![A-Za-z0-9])/i
     MODE_ADD.4: /\+|(?<![A-Za-z0-9])(?:add|extra)(?![A-Za-z0-9])/i
     MODE_REPLACE.4: /(?<![A-Za-z0-9])(?:replace|only)(?![A-Za-z0-9])/i
     DAY_GROUP.4: {DAY_GROUP_PATTERN}
+    _FROM.4: {FROM_PATTERN}
+    _BETWEEN.4: {BETWEEN_PATTERN}
+    _STARTING.4: {STARTING_PATTERN}
+    _ON.4: {ON_PATTERN}
+    _AT.4: {AT_PATTERN}
 {build_date_endpoint_terminals(weekday_alts=DAY_PATTERN_ALTS)}
     TIME_WORD.3: {TIME_WORD_PATTERN}
     TIME_12H.3: {TIME_12H_PATTERN}
@@ -179,6 +224,7 @@ SPECIAL_AVAILABILITY_GRAMMAR: Final[str] = rf"""
     COMMA: ","
     AMP: "&"
     COLON: ":"
+    _DOT: "."
 
     %ignore /[ \t]+/
 """
@@ -273,6 +319,13 @@ class _SpecialScheduleChain:
     trailing_rules: tuple[_ParsedSpecialRule, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _SpecialLeadingTimeTail:
+    ranges: tuple[_SpecialTimeRangeItem, ...]
+    date_items: tuple[DateItemNode, ...] | None
+    trailing_rules: tuple[_ParsedSpecialRule, ...]
+
+
 @dataclass(slots=True)
 class _AccumulatedDateEntry:
     kind: _DateOverrideKind
@@ -288,6 +341,25 @@ class _SpecialAvailabilityRuleTransformer(
     Transformer[Token, tuple[_ParsedSpecialRule, ...]],
 ):
     """Reduces LALR special-schedule tokens inline into typed internal rule nodes."""
+
+    def leading_conj_rule(self, items: list[object]) -> tuple[_ParsedSpecialRule, ...]:
+        # Drop the optional leading conjunction ("and"/"&") and return the parsed rules.
+        rules = items[1]
+        assert isinstance(rules, tuple)
+        return rules
+
+    def rel_weekday(self, items: list[Token]) -> RelativeWeekdayEndpoint:
+        raw = items[0].value.strip()
+        parts = raw.split(maxsplit=1)
+        return RelativeWeekdayEndpoint(
+            raw=raw,
+            weekday=normalize_weekday_token(text=parts[1]),
+            force_next_week=parts[0].lower() == "next",
+        )
+
+    def rel_weekend(self, items: list[Token]) -> RelativeWeekendNode:
+        raw = items[0].value.strip()
+        return RelativeWeekendNode(raw=raw, force_next_week=raw.lower().startswith("next"))
 
     def bare_weekday(self, items: list[Token]) -> RejectedDateEndpoint:
         return RejectedDateEndpoint(
@@ -337,7 +409,7 @@ class _SpecialAvailabilityRuleTransformer(
         return DateRangeNode(start=start, end=end, sep_raw=sep_tok.value.strip())
 
     def date_spec(self, items: list[object]) -> tuple[DateItemNode, ...]:
-        return tuple(item for item in items if isinstance(item, (DateSingleNode, DateRangeNode)))
+        return tuple(item for item in items if isinstance(item, DATE_ITEM_TYPES))
 
     def mode_add(self, items: list[Token]) -> AvailabilityOverrideMode:
         del items
@@ -513,12 +585,71 @@ class _SpecialAvailabilityRuleTransformer(
         assert isinstance(trailing, tuple)
         return (_MissingDatesRule(token=tok.value.strip()), *trailing)
 
-    def missing_dates_time_ranges(self, items: list[object]) -> tuple[_ParsedSpecialRule, ...]:
-        _, rest = self._split_optional_mode(items)
+    def all_day_first_rule(self, items: list[object]) -> tuple[_ParsedSpecialRule, ...]:
+        inline_mode, rest = self._split_optional_mode(items)
+        date_items = rest[1]
+        assert isinstance(date_items, tuple)
+        return (_SpecialScheduleRule(date_items=date_items, inline_mode=inline_mode, schedule="all_day"),)
+
+    def unavailable_first_rule(self, items: list[object]) -> tuple[_ParsedSpecialRule, ...]:
+        inline_mode, rest = self._split_optional_mode(items)
+        unavail_tok = rest[0]
+        date_items = rest[1]
+        assert isinstance(unavail_tok, Token)
+        assert isinstance(date_items, tuple)
+        return (
+            _SpecialScheduleRule(
+                date_items=date_items,
+                inline_mode=inline_mode,
+                schedule=_UnavailableSchedule(token=unavail_tok.value.strip()),
+            ),
+        )
+
+    def time_first_dates(self, items: list[object]) -> _SpecialLeadingTimeTail:
+        date_items = items[0]
+        assert isinstance(date_items, tuple)
+        return _SpecialLeadingTimeTail(ranges=(), date_items=date_items, trailing_rules=())
+
+    def leading_time_more(self, items: list[object]) -> _SpecialLeadingTimeTail:
+        tail = items[1]
+        assert isinstance(tail, _SpecialLeadingTimeTail)
+        return tail
+
+    def leading_time_chain(self, items: list[object]) -> _SpecialLeadingTimeTail:
+        first_range = items[0]
+        assert isinstance(first_range, _SPECIAL_RANGE_TYPES)
+        if len(items) == 1:
+            return _SpecialLeadingTimeTail(ranges=(first_range,), date_items=None, trailing_rules=())
+        tail = items[1]
+        assert isinstance(tail, _SpecialLeadingTimeTail)
+        return _SpecialLeadingTimeTail(
+            ranges=(first_range, *tail.ranges),
+            date_items=tail.date_items,
+            trailing_rules=tail.trailing_rules,
+        )
+
+    def leading_time_next_rule(self, items: list[object]) -> _SpecialLeadingTimeTail:
+        trailing = items[0]
+        assert isinstance(trailing, tuple)
+        return _SpecialLeadingTimeTail(ranges=(), date_items=None, trailing_rules=trailing)
+
+    def leading_time_entry(self, items: list[object]) -> tuple[_ParsedSpecialRule, ...]:
+        inline_mode, rest = self._split_optional_mode(items)
+        first_range = rest[0]
+        assert isinstance(first_range, _SPECIAL_RANGE_TYPES)
         if len(rest) == 1:
             return (_MISSING_DATES_RULE,)
         tail = rest[1]
-        assert isinstance(tail, _SpecialRangeChain)
+        assert isinstance(tail, _SpecialLeadingTimeTail)
+        if tail.date_items is not None:
+            return (
+                _SpecialScheduleRule(
+                    date_items=tail.date_items,
+                    inline_mode=inline_mode,
+                    schedule=(first_range, *tail.ranges),
+                ),
+                *tail.trailing_rules,
+            )
         return (_MISSING_DATES_RULE, *tail.trailing_rules)
 
 

@@ -7,10 +7,16 @@ from lark import Lark, Token, Transformer, UnexpectedInput
 from services.availability._time_parsing import (
     ALL_DAY_PATTERN,
     AND_PATTERN,
+    AT_PATTERN,
+    BETWEEN_PATTERN,
     DAY_GROUP_MAP,
     DAY_GROUP_PATTERN,
     DAY_PATTERN_ALTS,
+    EVERY_PATTERN,
+    FROM_PATTERN,
+    ON_PATTERN,
     RANGE_SEP_PATTERN,
+    STARTING_PATTERN,
     TIME_12H_PATTERN,
     TIME_COLON_PATTERN,
     TIME_WORD_PATTERN,
@@ -54,22 +60,44 @@ from services.availability.types import (
 
 AVAILABILITY_GRAMMAR: Final[str] = (
     r"""
-    ?rule: rule_entry
+    // Allow an optional leading "and"/"&" and trailing sentence period.
+    ?rule: rule_entry _DOT?
+         | leading_conj rule_entry _DOT? -> leading_conj_rule
+
+    leading_conj: AND | AMP
 
     ?rule_entry: non_time_rule_entry
-               | time_range time_or_rule_tail? -> missing_days_time_ranges
+               | time_range leading_time_tail? -> leading_time_entry
 
-    non_time_rule_entry: day_spec COLON? schedule_and_rest -> rule_with_schedule
-                       | day_spec COLON? -> missing_schedule_rule
+    // Support time-first rules like "8am to 9pm on Tuesday" without adding rule_tail? after day_spec.
+    leading_time_tail: (_ON | _EVERY) day_spec -> time_first_days
+                     | EVERY_DAY -> time_first_every_day
+                     | range_list_sep leading_time_cont -> leading_time_more
+
+    leading_time_cont: time_range leading_time_tail? -> leading_time_chain
+                     | non_time_rule_entry -> leading_time_next_rule
+
+    non_time_rule_entry: (_ON | _EVERY)? day_spec COLON? schedule_and_rest -> rule_with_schedule
+                       | (_ON | _EVERY)? day_spec COLON? -> missing_schedule_rule
+                       | TWENTY_FOUR_SEVEN (_ON | _EVERY) day_spec -> all_day_first_rule
+                       | TWENTY_FOUR_SEVEN EVERY_DAY -> all_day_first_every_day
                        | TWENTY_FOUR_SEVEN rule_tail? -> rule_24_7
+                       | ALL_DAY (_ON | _EVERY) day_spec -> all_day_first_rule
+                       | ALL_DAY EVERY_DAY -> all_day_first_every_day
                        | ALL_DAY rule_tail? -> missing_days_all_day
+                       | UNAVAILABLE (_ON | _EVERY) day_spec -> unavailable_first_rule
+                       | UNAVAILABLE EVERY_DAY -> unavailable_first_rule
                        | UNAVAILABLE rule_tail? -> unavailable_rule
 
     day_spec: day_item (day_sep day_item)*
-    day_item: DAY RANGE_SEP DAY -> day_range
+    day_item: _FROM? DAY RANGE_SEP DAY -> day_range
+            | _BETWEEN DAY between_sep DAY -> day_range
             | DAY -> day_single
             | DAY_GROUP -> day_group
-    ?day_sep: COMMA | AMP | AND | SLASH
+            | EVERY_DAY -> day_group
+    // Non-inlined so Oxford commas like ", and" always reduce to a single child element.
+    day_sep: COMMA (AND | AMP)? | AMP | AND | SLASH
+    ?between_sep: AND | AMP | RANGE_SEP
 
     schedule_and_rest: ALL_DAY rule_tail? -> all_day_and_rest
                      | TWENTY_FOUR_SEVEN rule_tail? -> all_day_and_rest
@@ -82,19 +110,31 @@ AVAILABILITY_GRAMMAR: Final[str] = (
     time_or_rule_cont: time_range time_or_rule_tail? -> more_time_ranges
                      | non_time_rule_entry -> next_rule
 
-    ?range_list_sep: COMMA | AMP | AND
+    // Non-inlined so ", and" and ", &" keep items[1] aligned with the following rule or range.
+    range_list_sep: COMMA (AND | AMP)? | AMP | AND
 
-    time_range: time_atom RANGE_SEP time_atom -> time_range
-              | time_atom RANGE_SEP -> incomplete_time_range
-              | time_atom -> incomplete_time_range
+    // Leading "_" on prefixes hides them from transformer items so positional indices stay unchanged.
+    time_range: (_FROM | _STARTING | _AT)? time_atom RANGE_SEP time_atom -> time_range
+              | _BETWEEN time_atom between_sep time_atom -> time_range
+              | (_FROM | _STARTING | _AT)? time_atom RANGE_SEP -> incomplete_time_range
+              | (_FROM | _STARTING | _AT)? time_atom -> incomplete_time_range
 
+    // Match "12 noon" / "12:00 midnight" in the grammar so day numbers aren't greedily consumed by lexing.
     time_atom: TIME_12H -> time_12h
              | TIME_COLON -> time_colon
              | TIME_BARE -> time_bare
              | TIME_WORD -> time_word
+             | TIME_BARE TIME_WORD -> prefixed_time_word
+             | TIME_COLON TIME_WORD -> prefixed_time_word
 
     TWENTY_FOUR_SEVEN.5: """
     + TWENTY_FOUR_SEVEN_PATTERN
+    + r"""
+    // Priority 6 keeps "every day", "everyday", and "daily" intact in time-first rules before _EVERY matches.
+    EVERY_DAY.6: /(?<![A-Za-z0-9])(?:every[ \t]+day|everyday|daily)(?![A-Za-z0-9])/i
+    // Priority 5 keeps remaining day groups matched as DAY_GROUP rather than splitting on _EVERY.
+    DAY_GROUP.5: """
+    + DAY_GROUP_PATTERN
     + r"""
     ALL_DAY.4: """
     + ALL_DAY_PATTERN
@@ -102,8 +142,23 @@ AVAILABILITY_GRAMMAR: Final[str] = (
     UNAVAILABLE.4: """
     + UNAVAILABLE_PATTERN
     + r"""
-    DAY_GROUP.4: """
-    + DAY_GROUP_PATTERN
+    _FROM.4: """
+    + FROM_PATTERN
+    + r"""
+    _BETWEEN.4: """
+    + BETWEEN_PATTERN
+    + r"""
+    _STARTING.4: """
+    + STARTING_PATTERN
+    + r"""
+    _ON.4: """
+    + ON_PATTERN
+    + r"""
+    _EVERY.4: """
+    + EVERY_PATTERN
+    + r"""
+    _AT.4: """
+    + AT_PATTERN
     + r"""
     DAY.3: /(?<![A-Za-z0-9])(?:"""
     + DAY_PATTERN_ALTS
@@ -128,6 +183,7 @@ AVAILABILITY_GRAMMAR: Final[str] = (
     AMP: "&"
     SLASH: "/"
     COLON: ":"
+    _DOT: "."
 
     %ignore /[ \t]+/
 """
@@ -173,6 +229,13 @@ class _ScheduleChain:
     trailing_rules: tuple[_ParsedRule, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _LeadingTimeTail:
+    ranges: tuple[TimeRangeItem, ...]
+    days: tuple[int, ...] | None
+    trailing_rules: tuple[_ParsedRule, ...]
+
+
 def _normalize_day_group(*, text: str) -> tuple[Weekday, ...]:
     key = " ".join(text.strip().lower().split())
     return DAY_GROUP_MAP[key]
@@ -180,6 +243,12 @@ def _normalize_day_group(*, text: str) -> tuple[Weekday, ...]:
 
 class _AvailabilityRuleTransformer(TimeAtomTransformerMixin, Transformer[Token, tuple[_ParsedRule, ...]]):
     """Reduces LALR schedule tokens inline into strongly typed internal rule nodes."""
+
+    def leading_conj_rule(self, items: list[object]) -> tuple[_ParsedRule, ...]:
+        # Drop the optional leading conjunction ("and"/"&") and return the parsed rules.
+        rules = items[1]
+        assert isinstance(rules, tuple)
+        return rules
 
     def day_single(self, items: list[Token]) -> tuple[int, ...]:
         return (normalize_weekday_token(text=items[0].value),)
@@ -276,11 +345,63 @@ class _AvailabilityRuleTransformer(TimeAtomTransformerMixin, Transformer[Token, 
         assert isinstance(trailing, tuple)
         return (_MISSING_DAYS_RULE, *trailing)
 
-    def missing_days_time_ranges(self, items: list[object]) -> tuple[_ParsedRule, ...]:
+    def all_day_first_rule(self, items: list[object]) -> tuple[_ParsedRule, ...]:
+        days = items[1]
+        assert isinstance(days, tuple)
+        return (_ScheduleRule(days=days, ranges="all_day"),)
+
+    def all_day_first_every_day(self, items: list[Token]) -> tuple[_ParsedRule, ...]:
+        token = items[1]
+        assert isinstance(token, Token)
+        return (_ScheduleRule(days=_normalize_day_group(text=token.value), ranges="all_day"),)
+
+    def unavailable_first_rule(self, items: list[object]) -> tuple[_ParsedRule, ...]:
+        token = items[0]
+        assert isinstance(token, Token)
+        return (_UnavailableRule(token=token.value.strip()),)
+
+    def time_first_days(self, items: list[object]) -> _LeadingTimeTail:
+        days = items[0]
+        assert isinstance(days, tuple)
+        return _LeadingTimeTail(ranges=(), days=days, trailing_rules=())
+
+    def time_first_every_day(self, items: list[Token]) -> _LeadingTimeTail:
+        token = items[0]
+        assert isinstance(token, Token)
+        return _LeadingTimeTail(ranges=(), days=_normalize_day_group(text=token.value), trailing_rules=())
+
+    def leading_time_more(self, items: list[object]) -> _LeadingTimeTail:
+        tail = items[1]
+        assert isinstance(tail, _LeadingTimeTail)
+        return tail
+
+    def leading_time_chain(self, items: list[object]) -> _LeadingTimeTail:
+        first_range = items[0]
+        assert isinstance(first_range, (TimeRange, IncompleteTimeRange))
+        if len(items) == 1:
+            return _LeadingTimeTail(ranges=(first_range,), days=None, trailing_rules=())
+        tail = items[1]
+        assert isinstance(tail, _LeadingTimeTail)
+        return _LeadingTimeTail(
+            ranges=(first_range, *tail.ranges),
+            days=tail.days,
+            trailing_rules=tail.trailing_rules,
+        )
+
+    def leading_time_next_rule(self, items: list[object]) -> _LeadingTimeTail:
+        trailing = items[0]
+        assert isinstance(trailing, tuple)
+        return _LeadingTimeTail(ranges=(), days=None, trailing_rules=trailing)
+
+    def leading_time_entry(self, items: list[object]) -> tuple[_ParsedRule, ...]:
+        first_range = items[0]
+        assert isinstance(first_range, (TimeRange, IncompleteTimeRange))
         if len(items) == 1:
             return (_MISSING_DAYS_RULE,)
         tail = items[1]
-        assert isinstance(tail, _RangeChain)
+        assert isinstance(tail, _LeadingTimeTail)
+        if tail.days is not None:
+            return (_ScheduleRule(days=tail.days, ranges=(first_range, *tail.ranges)), *tail.trailing_rules)
         return (_MISSING_DAYS_RULE, *tail.trailing_rules)
 
     def unavailable_rule(self, items: list[object]) -> tuple[_ParsedRule, ...]:

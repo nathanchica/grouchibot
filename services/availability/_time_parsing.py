@@ -87,21 +87,36 @@ SINGULAR_DAY_PATTERN_ALTS: Final[str] = _build_day_pattern_alts(include_plurals=
 
 TWENTY_FOUR_SEVEN_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])24[ \t]*\/[ \t]*7(?![A-Za-z0-9])/i"
 ALL_DAY_PATTERN: Final[str] = (
-    r"/(?<![A-Za-z0-9])(?:all[ \t]+day|allday|any[ \t]*time|24[ \t]*(?:hrs?|hours?|h))(?![A-Za-z0-9])/i"
+    r"/(?<![A-Za-z0-9])(?:all(?:[ \t]+|-)?day|any[ \t]*time|24[ \t]*(?:hrs?|hours?|h))(?![A-Za-z0-9])/i"
 )
 UNAVAILABLE_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])(?:unavailable|off|none|busy|closed)(?![A-Za-z0-9])/i"
+# Negative lookahead avoids matching "all" out of "all-day" or "all day".
 DAY_GROUP_PATTERN: Final[str] = (
     r"/(?<![A-Za-z0-9])(?:weekdays?|weekends?|every[ \t]+day|everyday|daily"
-    r"|all[ \t]+week|all[ \t]+days|all(?![ \t]+day(?![A-Za-z0-9])))(?![A-Za-z0-9])/i"
+    r"|all[ \t]+week|all[ \t]+days|all(?!(?:[ \t]+|-)day(?![A-Za-z0-9])))(?![A-Za-z0-9])/i"
 )
 TIME_WORD_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])(?:noon|midnight)(?![A-Za-z0-9])/i"
-TIME_12H_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])\d+(?::\d{2})?[ \t]*(?:a\.m\.|p\.m\.|am|pm|a|p)(?![A-Za-z0-9.])/i"
+# Allow a trailing sentence period (e.g. "5pm.") while still rejecting incomplete forms like "6 a.m".
+TIME_12H_PATTERN: Final[str] = (
+    r"/(?<![A-Za-z0-9])\d+(?::\d{2})?[ \t]*(?:a\.m\.|p\.m\.|(?:am|pm|a|p)(?!\.[A-Za-z]))(?![A-Za-z0-9])/i"
+)
 TIME_COLON_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])\d+:\d{2}(?![A-Za-z0-9])/i"
 RANGE_SEP_PATTERN: Final[str] = (
     r"/[-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uff0d~]"
-    r"|(?<![A-Za-z0-9])(?:through|thru|to)(?![A-Za-z0-9])/i"
+    r"|(?<![A-Za-z0-9])(?:through|thru|to|until|till|til)(?![A-Za-z0-9])/i"
 )
+FROM_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])from(?![A-Za-z0-9])/i"
+BETWEEN_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])between(?![A-Za-z0-9])/i"
+ON_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])on(?![A-Za-z0-9])/i"
+EVERY_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])every(?![A-Za-z0-9])/i"
+STARTING_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])starting(?:[ \t]+at)?(?![A-Za-z0-9])/i"
+AT_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])at(?![A-Za-z0-9])/i"
 AND_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])and(?![A-Za-z0-9])/i"
+
+# Strip bullet markers ("- ", "*", "•") before non-separator text while keeping "+" for special-hours add mode.
+_BULLET_PREFIX_RE: Final[re.Pattern[str]] = re.compile(
+    r"^(?:[-\u2010-\u2015\u2212\uff0d][ \t]+|[*•][ \t]*)(?=[^ \t,;])"
+)
 
 _TIME_12H_RE: Final[re.Pattern[str]] = re.compile(
     r"^(\d+)(?::(\d{2}))?[ \t]*(a\.m\.|p\.m\.|am|pm|a|p)$",
@@ -153,10 +168,11 @@ class TimeBare:
 
 @dataclass(frozen=True, slots=True)
 class TimeWord:
-    """Parsed named clock word (`noon` or `midnight`)."""
+    """Parsed named clock word (`noon`, `midnight`, `12 noon`, `12:00 midnight`)."""
 
     raw: str
     minute_of_day: int
+    is_valid: bool = True
 
 
 TimeAtom = Time12h | TimeColon | TimeBare | TimeWord
@@ -210,7 +226,9 @@ def extract_rule_segments(
             continue
         if first_nonempty_line is None:
             first_nonempty_line = (line_number, stripped_line)
-        for piece in physical_line.split(";"):
+        # Remove a single pasted list bullet while preserving raw_line for diagnostics.
+        line_body = _BULLET_PREFIX_RE.sub("", stripped_line)
+        for piece in line_body.split(";"):
             rule_text = piece.rstrip(" \t,").strip()
             if rule_text:
                 segments.append(RuleSegment(line_number=line_number, raw_line=stripped_line, text=rule_text))
@@ -336,6 +354,18 @@ def parse_time_word_token(*, raw: str) -> TimeWord:
     return TimeWord(raw=stripped, minute_of_day=minute)
 
 
+def parse_prefixed_time_word_tokens(*, prefix_raw: str, word_raw: str) -> TimeWord:
+    """Converts `<hour> noon|midnight` into a `TimeWord`, flagging prefixes other than `12` or `12:00`."""
+    prefix = prefix_raw.strip()
+    word = word_raw.strip()
+    minute = NOON_MINUTE if word.lower() == "noon" else 0
+    return TimeWord(
+        raw=f"{prefix} {word}",
+        minute_of_day=minute,
+        is_valid=prefix in {"12", "12:00"},
+    )
+
+
 def time_12h_to_minutes(*, hour: int, minute: int, meridiem: Meridiem) -> int:
     """Converts 12-hour clock components to minutes since midnight (`0..1410`)."""
     hour_mod = 0 if hour == 12 else hour
@@ -359,6 +389,13 @@ def validate_time_atom_syntax(
 ) -> AvailabilityParseIssue | None:
     """Validates clock value ranges, `24:00` start prohibition, and optional 30-minute granularity."""
     if isinstance(atom, TimeWord):
+        if not atom.is_valid:
+            return AvailabilityParseIssue(
+                line_number=line_number,
+                raw_line=raw_line,
+                code=AvailabilityParseIssueCode.INVALID_TIME_VALUE,
+                token=atom.raw,
+            )
         return None
 
     if isinstance(atom, Time12h):
@@ -592,6 +629,9 @@ class TimeAtomTransformerMixin:
 
     def time_word(self, items: list[Token]) -> TimeWord:
         return parse_time_word_token(raw=items[0].value)
+
+    def prefixed_time_word(self, items: list[Token]) -> TimeWord:
+        return parse_prefixed_time_word_tokens(prefix_raw=items[0].value, word_raw=items[1].value)
 
     def time_range(self, items: list[object]) -> TimeRange:
         start = items[0]
