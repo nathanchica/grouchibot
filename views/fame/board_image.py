@@ -4,8 +4,6 @@ import logging
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from functools import lru_cache
-from pathlib import Path
 from typing import Final
 
 import discord
@@ -16,10 +14,6 @@ from utils.avatars import extract_asset_url, fetch_circular_avatars
 from utils.text import normalize_single_line
 from utils.user import ResolvedUserProfile
 from views.card_image import (
-    BOLD_FONT_CANDIDATES as _BOLD_FONT_CANDIDATES,
-)
-from views.card_image import (
-    BUNDLED_FONT_PATH,
     CARD_AVATAR_RING_PADDING,
     COLOR_CARD_AVATAR_RING_DEFAULT,
     COLOR_CARD_HEADER_BG,
@@ -34,14 +28,14 @@ from views.card_image import (
     accent_rgba,
     apply_rounded_card_frame,
     build_fallback_initials_avatar,
+    draw_text_with_fallback,
     encode_png_bytes,
     extract_fallback_initial,
     get_circle_ring,
-    load_font,
+    load_card_font,
+    load_card_font_stack,
     normalize_circle_sprite,
-)
-from views.card_image import (
-    REGULAR_FONT_CANDIDATES as _REGULAR_FONT_CANDIDATES,
+    sanitize_text_for_font_stack,
 )
 from views.card_image import (
     truncate_text_to_width as _truncate_text_to_width,
@@ -98,8 +92,6 @@ _MEDAL_COLORS: Final[dict[int, tuple[int, int, int]]] = {
     3: (224, 148, 96),
 }
 
-_BUNDLED_FONT_PATH: Final[Path] = BUNDLED_FONT_PATH
-
 
 @dataclass(slots=True)
 class FameBoardPayload:
@@ -107,18 +99,6 @@ class FameBoardPayload:
 
     embed: discord.Embed | None = None
     file: discord.File | None = None
-
-
-@lru_cache(maxsize=32)
-def _load_font(*, size: int, bold: bool = False) -> FontType:
-    """Loads the bundled Rubik variable font at `size`, falling back to system/Pillow fonts."""
-    return load_font(
-        size=size,
-        bold=bold,
-        bundled_font_path=_BUNDLED_FONT_PATH,
-        bold_candidates=_BOLD_FONT_CANDIDATES,
-        regular_candidates=_REGULAR_FONT_CANDIDATES,
-    )
 
 
 def _get_avatar_ring(*, color: tuple[int, int, int, int]) -> Image.Image:
@@ -136,10 +116,10 @@ def _fit_text_font(
 ) -> FontType:
     """Selects the largest font between `min_size` and `start_size` whose rendered width fits `max_width`."""
     for size in range(start_size, min_size - 1, -1):
-        font = _load_font(size=size, bold=bold)
+        font = load_card_font(size=size, bold=bold)
         if font.getlength(text) <= max_width:
             return font
-    return _load_font(size=min_size, bold=bold)
+    return load_card_font(size=min_size, bold=bold)
 
 
 def _extract_fallback_initial(*, display_name: str) -> str:
@@ -153,7 +133,7 @@ def _build_fallback_avatar(*, user_id: int, display_name: str) -> Image.Image:
         user_id=user_id,
         display_name=display_name,
         size=FAME_BOARD_AVATAR_SIZE,
-        font=_load_font(size=19, bold=True),
+        font=load_card_font(size=19, bold=True),
     )
 
 
@@ -201,18 +181,29 @@ def _draw_board_title(
         title_x = _TITLE_TEXT_NO_ICON_X
 
     normalized_guild = normalize_single_line(text=guild_name) if guild_name is not None else None
-    title_text = f"Fame Board for {normalized_guild}" if normalized_guild is not None else "Fame Board"
+    title_font = load_card_font_stack(size=23, bold=True)
+    if normalized_guild is not None:
+        safe_guild = sanitize_text_for_font_stack(text=normalized_guild, font_stack=title_font)
+        title_text = f"Fame Board for {safe_guild}" if safe_guild else "Fame Board"
+    else:
+        title_text = "Fame Board"
 
     title_max_width = _DELTA_RIGHT_X - title_x
     if total_pages > 1:
         page_text = f"Page {page + 1} of {total_pages}"
-        page_font = _load_font(size=15, bold=True)
+        page_font = load_card_font(size=15, bold=True)
         draw.text((_DELTA_RIGHT_X, center_y), page_text, font=page_font, fill=_COLOR_HEADER_TEXT, anchor="rm")
         title_max_width = max(0, _DELTA_RIGHT_X - math.ceil(page_font.getlength(page_text)) - 16 - title_x)
 
-    title_font = _load_font(size=23, bold=True)
     fitted_title = _truncate_text_to_width(text=title_text, font=title_font, max_width=title_max_width)
-    draw.text((title_x, center_y), fitted_title, font=title_font, fill=_COLOR_NAME_TEXT, anchor="lm")
+    draw_text_with_fallback(
+        draw=draw,
+        xy=(title_x, center_y),
+        text=fitted_title,
+        font_stack=title_font,
+        fill=_COLOR_NAME_TEXT,
+        anchor="lm",
+    )
 
 
 def _draw_board_header(*, draw: ImageDraw.ImageDraw) -> None:
@@ -222,7 +213,7 @@ def _draw_board_header(*, draw: ImageDraw.ImageDraw) -> None:
     draw.rectangle((0, top, FAME_BOARD_IMAGE_WIDTH - 1, bottom - 1), fill=_COLOR_HEADER_BG)
     draw.line((0, bottom - 1, FAME_BOARD_IMAGE_WIDTH - 1, bottom - 1), fill=_COLOR_HEADER_BORDER, width=1)
 
-    header_font = _load_font(size=16, bold=True)
+    header_font = load_card_font(size=16, bold=True)
     center_y = top + FAME_BOARD_HEADER_HEIGHT // 2
     draw.text((_RANK_CENTER_X, center_y), "#", font=header_font, fill=_COLOR_HEADER_TEXT, anchor="mm")
     draw.text((_AVATAR_LEFT_X, center_y), "Name", font=header_font, fill=_COLOR_HEADER_TEXT, anchor="lm")
@@ -239,6 +230,7 @@ def _draw_board_row(
     avatar: Image.Image | None,
     row_index: int,
     rank: int,
+    fallback_name: str | None = None,
 ) -> None:
     """Draws a single ranked member row onto `canvas` and `draw`."""
     rows_top = FAME_BOARD_TOP_ACCENT_HEIGHT + FAME_BOARD_TITLE_HEIGHT + FAME_BOARD_HEADER_HEIGHT
@@ -254,8 +246,19 @@ def _draw_board_row(
 
     # Rank (#)
     rank_color = (*_MEDAL_COLORS[rank], 255) if rank in _MEDAL_COLORS else _COLOR_MUTED_RANK
-    rank_font = _load_font(size=16 if rank >= 1000 else 20, bold=True)
+    rank_font = load_card_font(size=16 if rank >= 1000 else 20, bold=True)
     draw.text((_RANK_CENTER_X, row_center_y), f"#{rank}", font=rank_font, fill=rank_color, anchor="mm")
+
+    # Resolve display name with per-character font fallback and username/ID fallback before building avatar initials.
+    name_font = load_card_font_stack(size=22, bold=True)
+    safe_name = (
+        sanitize_text_for_font_stack(
+            text=display_name,
+            font_stack=name_font,
+            fallback_text=fallback_name,
+        )
+        or f"User {entry.user_id}"
+    )
 
     # Circular avatar with border ring
     ring_color = (*_MEDAL_COLORS[rank], 255) if rank in _MEDAL_COLORS else _COLOR_AVATAR_RING_DEFAULT
@@ -263,13 +266,19 @@ def _draw_board_row(
     avatar_y = row_y + (FAME_BOARD_ROW_HEIGHT - FAME_BOARD_AVATAR_SIZE) // 2
     canvas.alpha_composite(ring_img, dest=(_AVATAR_LEFT_X - _AVATAR_RING_PADDING, avatar_y - _AVATAR_RING_PADDING))
 
-    sprite = _prepare_avatar_sprite(user_id=entry.user_id, display_name=display_name, avatar=avatar)
+    sprite = _prepare_avatar_sprite(user_id=entry.user_id, display_name=safe_name, avatar=avatar)
     canvas.alpha_composite(sprite, dest=(_AVATAR_LEFT_X, avatar_y))
 
-    # Display name
-    name_font = _load_font(size=22, bold=True)
-    fitted_name = _truncate_text_to_width(text=display_name, font=name_font, max_width=_NAME_MAX_WIDTH)
-    draw.text((_NAME_LEFT_X, row_center_y), fitted_name, font=name_font, fill=_COLOR_NAME_TEXT, anchor="lm")
+    # Draw resolved display name.
+    fitted_name = _truncate_text_to_width(text=safe_name, font=name_font, max_width=_NAME_MAX_WIDTH)
+    draw_text_with_fallback(
+        draw=draw,
+        xy=(_NAME_LEFT_X, row_center_y),
+        text=fitted_name,
+        font_stack=name_font,
+        fill=_COLOR_NAME_TEXT,
+        anchor="lm",
+    )
 
     # Fame total
     fame_text = f"{entry.total_fame:,}"
@@ -309,6 +318,7 @@ def render_fame_board_png(
     guild_icon: Image.Image | None = None,
     page: int = 0,
     total_pages: int = 1,
+    fallback_names: Mapping[str, str] | None = None,
 ) -> bytes:
     """Renders a fame leaderboard page as a crisp rounded PNG card with title, icon, avatars, and delta pills."""
     if not entries:
@@ -349,12 +359,12 @@ def render_fame_board_png(
 
     # Ranked rows
     name_lookup = display_names or {}
+    fallback_name_lookup = fallback_names or {}
     avatar_lookup = avatars or {}
     for row_index, entry in enumerate(entries):
         uid_key = str(entry.user_id)
         raw_name = name_lookup.get(uid_key)
-        normalized = normalize_single_line(text=raw_name) if raw_name is not None else None
-        display_name = normalized if normalized is not None else f"User {entry.user_id}"
+        display_name = (normalize_single_line(text=raw_name) or "") if raw_name is not None else ""
         _draw_board_row(
             canvas=canvas,
             draw=draw,
@@ -363,6 +373,7 @@ def render_fame_board_png(
             avatar=avatar_lookup.get(uid_key),
             row_index=row_index,
             rank=start_rank + row_index,
+            fallback_name=fallback_name_lookup.get(uid_key),
         )
 
     # Bottom padding strip
@@ -409,6 +420,7 @@ async def build_fame_board_image_file(
 
     profile_lookup = profiles or {}
     display_names = {uid: profile.display_name for uid, profile in profile_lookup.items()}
+    fallback_names = {uid: profile.username for uid, profile in profile_lookup.items() if profile.username}
     avatar_urls_by_key: dict[str, tuple[str, ...]] = {
         str(entry.user_id): profile.avatar_urls
         for entry in entries
@@ -446,6 +458,7 @@ async def build_fame_board_image_file(
             guild_icon=guild_icon,
             page=page,
             total_pages=total_pages,
+            fallback_names=fallback_names,
         )
     except Exception:
         logger.warning("Failed to render fame board PNG graphic", exc_info=True)

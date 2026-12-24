@@ -1,12 +1,15 @@
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
+from typing import Final
 
 import discord
 
 from services.classicrank.errors import ClassicRankError
 from utils.discord import is_transient_discord_http_error
 from views.classicrank.levelup_image import DailyLevelUpRow
+
+DAILY_LEVELUP_MAX_EMBEDS_PER_MESSAGE: Final[int] = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +96,7 @@ class DailyLevelupPostResult:
     recorded: bool = False
     missing_permissions: tuple[str, ...] = ()
     error: Exception | None = None
+    message_count: int | None = None
 
     @property
     def is_completed(self) -> bool:
@@ -104,12 +108,21 @@ class DailyLevelupPostResult:
         )
 
     @property
+    def expected_messages(self) -> int:
+        """Returns total Discord messages expected to deliver all rendered announcement pages."""
+        if self.message_count is not None:
+            return self.message_count
+        if self.page_count <= 0:
+            return 0
+        return (self.page_count + DAILY_LEVELUP_MAX_EMBEDS_PER_MESSAGE - 1) // DAILY_LEVELUP_MAX_EMBEDS_PER_MESSAGE
+
+    @property
     def needs_record_reconciliation(self) -> bool:
-        """Returns True when all Discord pages were sent but the completion DB row was not persisted."""
+        """Returns True when all Discord messages were sent but the completion DB row was not persisted."""
         return (
             self.status is DailyLevelupPostStatus.FAILED_ERROR
             and self.messages_sent > 0
-            and self.messages_sent == self.page_count
+            and self.messages_sent == self.expected_messages
             and not self.recorded
         )
 

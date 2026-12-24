@@ -36,7 +36,7 @@ Each daily post uses your server's **Embed Color** (set in `@grouchibot config e
   - `Discord Name (Character Name)` (very long Discord display names shorten with `...` so the character name stays readable)
   - `Old Level -> New Level`
 
-If **more than 15 characters** level up in one day, **grouchibot** splits the list cleanly into multiple cards of up to 15 rows each (`Page 1/2`, `Page 2/2`, and so on). If 15 or fewer characters level up, it posts a single card without a page counter.
+If **1 to 15 characters** level up in one day, **grouchibot** sends a single 1-column card without a page counter. For **16 to 30 characters**, it switches to a single compact **2-column card**. For **more than 30 characters**, it splits the list evenly into **balanced 2-column cards** (up to 30 entries per card) and stacks them together in a single Discord message (`Page 1/2`, `Page 2/2`, and so on, up to 10 cards / 300 entries per message) with the greeting and source footer shown once on the first card.
 
 ---
 
@@ -76,4 +76,4 @@ For a server to receive daily posts, both an **Announcement Channel** and at lea
 
 ## Known Issues
 
-- **Partial multi-page announcements:** When more than 15 characters in one server level up on the same day, the announcement is split across multiple messages. If Page 1 sends and a later page fails with an unretried Discord error (such as a `503` service error), **grouchibot** skips automatic retries for that server for the rest of the day to avoid duplicating Page 1, leaving the remaining pages unsent. Because the day is not recorded as completed in that case, a bot restart or a retry triggered by another server during the `00:00` to `01:00 UTC` catch-up window can still re-send starting from Page 1.
+- **Partial multi-message announcements (over 300 level-ups):** Up to 10 stacked cards (300 characters) are delivered atomically in a single Discord message. When more than 300 characters in one server level up on the same day, the announcement spans multiple Discord messages. If the first message sends and a later batch fails with an unretried Discord error (such as a `503` service error), **grouchibot** skips automatic retries for that server for the rest of the day to avoid duplicating the first message, leaving the remaining batches unsent. Because the day is not recorded as completed in that case, a bot restart or a retry triggered by another server during the `00:00` to `01:00 UTC` catch-up window can still re-send starting from the first message.

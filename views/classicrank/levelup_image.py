@@ -1,9 +1,10 @@
 import asyncio
 import io
 import logging
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Literal
 
 import discord
 from PIL import Image, ImageDraw
@@ -15,33 +16,44 @@ from views.card_image import (
     CARD_AVATAR_RING_PADDING,
     COLOR_CARD_AVATAR_RING_DEFAULT,
     COLOR_CARD_HEADER_BG,
+    COLOR_CARD_HEADER_BORDER,
     COLOR_CARD_ROW_DIVIDER,
     COLOR_CARD_ROW_EVEN,
     COLOR_CARD_ROW_ODD,
     COLOR_CARD_TEXT_MUTED,
     COLOR_CARD_TEXT_PRIMARY,
     COLOR_CARD_TEXT_SECONDARY,
+    CardFontStack,
     FontType,
+    TextMeasurer,
     accent_rgba,
     apply_rounded_card_frame,
     build_fallback_silhouette_avatar,
     compute_centered_baseline_y,
+    draw_text_with_fallback,
     encode_png_bytes,
     get_circle_ring,
     load_card_font,
+    load_card_font_stack,
     normalize_circle_sprite,
+    sanitize_text_for_font_stack,
     truncate_text_to_width,
 )
 
 logger = logging.getLogger(__name__)
 
-DAILY_LEVELUP_PAGE_SIZE: Final[int] = 15
+DAILY_LEVELUP_SINGLE_COL_MAX_ROWS: Final[int] = 15
+DAILY_LEVELUP_TWO_COL_MAX_ROWS: Final[int] = 30
+DAILY_LEVELUP_PAGE_SIZE: Final[int] = DAILY_LEVELUP_TWO_COL_MAX_ROWS
 DAILY_LEVELUP_IMAGE_WIDTH: Final[int] = 720
+DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH: Final[int] = 1280
 DAILY_LEVELUP_AVATAR_SIZE: Final[int] = 36
+DAILY_LEVELUP_TWO_COL_AVATAR_SIZE: Final[int] = 32
 DAILY_LEVELUP_CARD_RADIUS: Final[int] = 16
 DAILY_LEVELUP_TOP_ACCENT_HEIGHT: Final[int] = 5
 DAILY_LEVELUP_TOP_PADDING: Final[int] = 8
 DAILY_LEVELUP_ROW_HEIGHT: Final[int] = 52
+DAILY_LEVELUP_TWO_COL_ROW_HEIGHT: Final[int] = 46
 DAILY_LEVELUP_BOTTOM_PADDING: Final[int] = 8
 DAILY_LEVELUP_IMAGE_FILENAME_PREFIX: Final[str] = "daily_levelups"
 DAILY_LEVELUP_EMBED_TITLE: Final[str] = "Happy Daily Reset!"
@@ -66,6 +78,14 @@ _LEVEL_FONT_SIZE_STEPS: Final[tuple[tuple[int, int], ...]] = (
     (12, 14),
     (10, 12),
 )
+_TWO_COL_LEVEL_FONT_SIZE_STEPS: Final[tuple[tuple[int, int], ...]] = (
+    (16, 20),
+    (15, 18),
+    (14, 17),
+    (13, 15),
+    (12, 14),
+    (10, 12),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +98,213 @@ class DailyLevelUpRow:
     old_level: int
     new_level: int
     avatar_urls: tuple[str, ...] = ()
+    fallback_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _LevelUpLayoutSpec:
+    """Column geometry and font sizes for either the 1-column or 2-column card variant."""
+
+    columns: Literal[1, 2]
+    image_width: int
+    column_width: int
+    row_height: int
+    avatar_size: int
+    avatar_left_x: int
+    name_left_x: int
+    name_max_width: int
+    name_level_gap: int
+    level_right_x: int
+    level_max_width: int
+    display_font_size: int
+    char_font_size: int
+    level_font_size_steps: tuple[tuple[int, int], ...]
+
+
+_SINGLE_COL_LAYOUT: Final[_LevelUpLayoutSpec] = _LevelUpLayoutSpec(
+    columns=1,
+    image_width=DAILY_LEVELUP_IMAGE_WIDTH,
+    column_width=DAILY_LEVELUP_IMAGE_WIDTH,
+    row_height=DAILY_LEVELUP_ROW_HEIGHT,
+    avatar_size=DAILY_LEVELUP_AVATAR_SIZE,
+    avatar_left_x=_AVATAR_LEFT_X,
+    name_left_x=_NAME_LEFT_X,
+    name_max_width=_NAME_MAX_WIDTH,
+    name_level_gap=16,
+    level_right_x=_LEVEL_RIGHT_X,
+    level_max_width=_LEVEL_MAX_WIDTH,
+    display_font_size=_DISPLAY_NAME_FONT_SIZE,
+    char_font_size=_CHAR_NAME_FONT_SIZE,
+    level_font_size_steps=_LEVEL_FONT_SIZE_STEPS,
+)
+
+_TWO_COL_LAYOUT: Final[_LevelUpLayoutSpec] = _LevelUpLayoutSpec(
+    columns=2,
+    image_width=DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH,
+    column_width=DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH // 2,
+    row_height=DAILY_LEVELUP_TWO_COL_ROW_HEIGHT,
+    avatar_size=DAILY_LEVELUP_TWO_COL_AVATAR_SIZE,
+    avatar_left_x=20,
+    name_left_x=64,
+    name_max_width=426,
+    name_level_gap=14,
+    level_right_x=620,
+    level_max_width=116,
+    display_font_size=18,
+    char_font_size=17,
+    level_font_size_steps=_TWO_COL_LEVEL_FONT_SIZE_STEPS,
+)
+
+
+def _get_layout_spec(*, columns: Literal[1, 2]) -> _LevelUpLayoutSpec:
+    """Returns the geometry spec matching a resolved 1-column or 2-column layout."""
+    return _SINGLE_COL_LAYOUT if columns == 1 else _TWO_COL_LAYOUT
+
+
+def _fit_level_fonts(
+    *,
+    old_prefix: str,
+    new_text: str,
+    max_width: float,
+    font_size_steps: Sequence[tuple[int, int]] = _LEVEL_FONT_SIZE_STEPS,
+) -> tuple[FontType, FontType]:
+    """Selects paired regular/bold fonts for `<old_level> ->` and `<new_level>` within `max_width`."""
+    for old_size, new_size in font_size_steps:
+        old_font = load_card_font(size=old_size, bold=False)
+        new_font = load_card_font(size=new_size, bold=True)
+        total_width = old_font.getlength(old_prefix) + _LEVEL_ARROW_GAP + new_font.getlength(new_text)
+        if total_width <= max_width:
+            return old_font, new_font
+    smallest_old, smallest_new = font_size_steps[-1]
+    return load_card_font(size=smallest_old, bold=False), load_card_font(size=smallest_new, bold=True)
+
+
+def _prepare_avatar_sprite(*, avatar: Image.Image | None, size: int) -> Image.Image:
+    """Normalizes a pre-fetched avatar to circular RGBA at `size` or falls back to a silhouette badge."""
+    if avatar is None:
+        return build_fallback_silhouette_avatar(size=size)
+    return normalize_circle_sprite(image=avatar, size=size)
+
+
+def _draw_levelup_row(
+    *,
+    canvas: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    row: DailyLevelUpRow,
+    avatar: Image.Image | None,
+    layout: _LevelUpLayoutSpec,
+    row_index: int,
+    col_index: int,
+    display_font: CardFontStack,
+    char_font: CardFontStack,
+    baseline_offset: int,
+) -> None:
+    """Draws one character level-up entry inside the given `(col_index, row_index)` slot."""
+    rows_top = DAILY_LEVELUP_TOP_ACCENT_HEIGHT + DAILY_LEVELUP_TOP_PADDING
+    row_y = rows_top + row_index * layout.row_height
+    row_center_y = row_y + layout.row_height // 2
+    baseline_y = row_center_y + baseline_offset
+
+    col_x = col_index * layout.column_width
+    avatar_left_x = col_x + layout.avatar_left_x
+    name_left_x = col_x + layout.name_left_x
+    level_right_x = col_x + layout.level_right_x
+
+    # Left column of slot: circular Discord server avatar inside a subtle ring border.
+    ring_img = get_circle_ring(size=layout.avatar_size, color=COLOR_CARD_AVATAR_RING_DEFAULT)
+    avatar_y = row_y + (layout.row_height - layout.avatar_size) // 2
+    canvas.alpha_composite(
+        ring_img,
+        dest=(avatar_left_x - CARD_AVATAR_RING_PADDING, avatar_y - CARD_AVATAR_RING_PADDING),
+    )
+    canvas.alpha_composite(
+        _prepare_avatar_sprite(avatar=avatar, size=layout.avatar_size),
+        dest=(avatar_left_x, avatar_y),
+    )
+
+    # Right side of slot: measure first so even oversized synthetic level numbers never collide with names.
+    old_prefix = f"{row.old_level} ->"
+    new_text = str(row.new_level)
+    old_font, new_font = _fit_level_fonts(
+        old_prefix=old_prefix,
+        new_text=new_text,
+        max_width=layout.level_max_width,
+        font_size_steps=layout.level_font_size_steps,
+    )
+    new_width = new_font.getlength(new_text)
+    level_total_width = old_font.getlength(old_prefix) + _LEVEL_ARROW_GAP + new_width
+    effective_name_max_width = min(
+        layout.name_max_width,
+        max(0.0, level_right_x - level_total_width - layout.name_level_gap - name_left_x),
+    )
+
+    # Middle of slot: `<display_name> (<char_name>)` sharing one baseline with per-character font fallback.
+    fitted_display, char_suffix = fit_levelup_name_parts(
+        user_id=row.user_id,
+        display_name=row.display_name,
+        char_name=row.char_name,
+        display_font=display_font,
+        char_font=char_font,
+        max_width=effective_name_max_width,
+        fallback_name=row.fallback_name,
+    )
+    draw_text_with_fallback(
+        draw=draw,
+        xy=(name_left_x, baseline_y),
+        text=fitted_display,
+        font_stack=display_font,
+        fill=COLOR_CARD_TEXT_PRIMARY,
+        anchor="ls",
+    )
+    if char_suffix:
+        char_x = name_left_x + display_font.getlength(fitted_display)
+        draw_text_with_fallback(
+            draw=draw,
+            xy=(char_x, baseline_y),
+            text=char_suffix,
+            font_stack=char_font,
+            fill=COLOR_CARD_TEXT_SECONDARY,
+            anchor="ls",
+        )
+
+    # Draw right-aligned `<old_level> -> <new_level>` with bold emphasis on `new_level`.
+    draw.text(
+        (level_right_x, baseline_y),
+        new_text,
+        font=new_font,
+        fill=COLOR_CARD_TEXT_PRIMARY,
+        anchor="rs",
+    )
+    draw.text(
+        (level_right_x - new_width - _LEVEL_ARROW_GAP, baseline_y),
+        old_prefix,
+        font=old_font,
+        fill=COLOR_CARD_TEXT_MUTED,
+        anchor="rs",
+    )
+
+
+def resolve_levelup_column_count(
+    *,
+    row_count: int,
+    columns: Literal[1, 2] | None = None,
+) -> Literal[1, 2]:
+    """Validates `row_count` and chooses 1-column or 2-column card layout."""
+    if row_count <= 0:
+        raise ValueError("rows must not be empty")
+    if columns is None:
+        if row_count > DAILY_LEVELUP_PAGE_SIZE:
+            raise ValueError(f"rows must contain at most {DAILY_LEVELUP_PAGE_SIZE} entries")
+        return 2 if row_count > DAILY_LEVELUP_SINGLE_COL_MAX_ROWS else 1
+    if columns == 1:
+        if row_count > DAILY_LEVELUP_SINGLE_COL_MAX_ROWS:
+            raise ValueError(f"single-column layout supports at most {DAILY_LEVELUP_SINGLE_COL_MAX_ROWS} entries")
+        return 1
+    if columns == 2:
+        if row_count > DAILY_LEVELUP_TWO_COL_MAX_ROWS:
+            raise ValueError(f"rows must contain at most {DAILY_LEVELUP_TWO_COL_MAX_ROWS} entries")
+        return 2
+    raise ValueError("columns must be 1 or 2")
 
 
 def fit_levelup_name_parts(
@@ -85,13 +312,31 @@ def fit_levelup_name_parts(
     user_id: int,
     display_name: str,
     char_name: str,
-    display_font: FontType,
-    char_font: FontType,
+    display_font: TextMeasurer,
+    char_font: TextMeasurer,
     max_width: float = _NAME_MAX_WIDTH,
+    fallback_name: str | None = None,
 ) -> tuple[str, str]:
     """Formats `<display_name>` and ` (<char_name>)`, truncating `display_name` first to preserve the character name."""
-    clean_display = normalize_single_line(text=display_name) or f"User {user_id}"
+    clean_display = normalize_single_line(text=display_name) or ""
     clean_char = normalize_single_line(text=char_name) or "Unknown"
+
+    # Strip or degrade glyphs unsupported by the loaded font stack so tofu boxes never appear on cards.
+    if isinstance(display_font, CardFontStack):
+        clean_display = (
+            sanitize_text_for_font_stack(
+                text=clean_display,
+                font_stack=display_font,
+                fallback_text=fallback_name,
+            )
+            or f"User {user_id}"
+        )
+    else:
+        normalized_fallback = normalize_single_line(text=fallback_name) if fallback_name is not None else None
+        clean_display = clean_display or normalized_fallback or f"User {user_id}"
+    if isinstance(char_font, CardFontStack):
+        clean_char = sanitize_text_for_font_stack(text=clean_char, font_stack=char_font) or "Unknown"
+
     char_suffix = f" ({clean_char})"
 
     if display_font.getlength(clean_display) + char_font.getlength(char_suffix) <= max_width:
@@ -134,128 +379,21 @@ def fit_levelup_name_parts(
     return fitted_display, f" ({fitted_char})" if fitted_char else ""
 
 
-def _fit_level_fonts(*, old_prefix: str, new_text: str, max_width: float) -> tuple[FontType, FontType]:
-    """Selects paired regular/bold fonts for `<old_level> ->` and `<new_level>` within `max_width`."""
-    for old_size, new_size in _LEVEL_FONT_SIZE_STEPS:
-        old_font = load_card_font(size=old_size, bold=False)
-        new_font = load_card_font(size=new_size, bold=True)
-        total_width = old_font.getlength(old_prefix) + _LEVEL_ARROW_GAP + new_font.getlength(new_text)
-        if total_width <= max_width:
-            return old_font, new_font
-    smallest_old, smallest_new = _LEVEL_FONT_SIZE_STEPS[-1]
-    return load_card_font(size=smallest_old, bold=False), load_card_font(size=smallest_new, bold=True)
-
-
-def _prepare_avatar_sprite(*, avatar: Image.Image | None) -> Image.Image:
-    """Normalizes a pre-fetched avatar to circular 36px RGBA or falls back to a silhouette badge."""
-    if avatar is None:
-        return build_fallback_silhouette_avatar(size=DAILY_LEVELUP_AVATAR_SIZE)
-    return normalize_circle_sprite(image=avatar, size=DAILY_LEVELUP_AVATAR_SIZE)
-
-
-def _draw_levelup_row(
-    *,
-    canvas: Image.Image,
-    draw: ImageDraw.ImageDraw,
-    row: DailyLevelUpRow,
-    avatar: Image.Image | None,
-    row_index: int,
-    display_font: FontType,
-    char_font: FontType,
-    baseline_offset: int,
-) -> None:
-    """Draws one character level-up row onto `canvas` and `draw`."""
-    rows_top = DAILY_LEVELUP_TOP_ACCENT_HEIGHT + DAILY_LEVELUP_TOP_PADDING
-    row_y = rows_top + row_index * DAILY_LEVELUP_ROW_HEIGHT
-    row_bottom = row_y + DAILY_LEVELUP_ROW_HEIGHT
-    row_center_y = row_y + DAILY_LEVELUP_ROW_HEIGHT // 2
-    baseline_y = row_center_y + baseline_offset
-
-    # Alternate row shading and draw a subtle 1px divider between consecutive rows.
-    row_bg = COLOR_CARD_ROW_EVEN if row_index % 2 == 0 else COLOR_CARD_ROW_ODD
-    draw.rectangle((0, row_y, DAILY_LEVELUP_IMAGE_WIDTH - 1, row_bottom - 1), fill=row_bg)
-    if row_index > 0:
-        draw.line((0, row_y, DAILY_LEVELUP_IMAGE_WIDTH - 1, row_y), fill=COLOR_CARD_ROW_DIVIDER, width=1)
-
-    # Left column: 36px circular Discord server avatar inside a subtle ring border.
-    ring_img = get_circle_ring(size=DAILY_LEVELUP_AVATAR_SIZE, color=COLOR_CARD_AVATAR_RING_DEFAULT)
-    avatar_y = row_y + (DAILY_LEVELUP_ROW_HEIGHT - DAILY_LEVELUP_AVATAR_SIZE) // 2
-    canvas.alpha_composite(
-        ring_img,
-        dest=(_AVATAR_LEFT_X - CARD_AVATAR_RING_PADDING, avatar_y - CARD_AVATAR_RING_PADDING),
-    )
-    canvas.alpha_composite(_prepare_avatar_sprite(avatar=avatar), dest=(_AVATAR_LEFT_X, avatar_y))
-
-    # Right column: measure first so even oversized synthetic level numbers never collide with names.
-    old_prefix = f"{row.old_level} ->"
-    new_text = str(row.new_level)
-    old_font, new_font = _fit_level_fonts(
-        old_prefix=old_prefix,
-        new_text=new_text,
-        max_width=_LEVEL_MAX_WIDTH,
-    )
-    new_width = new_font.getlength(new_text)
-    level_total_width = old_font.getlength(old_prefix) + _LEVEL_ARROW_GAP + new_width
-    effective_name_max_width = min(_NAME_MAX_WIDTH, max(0.0, _LEVEL_RIGHT_X - level_total_width - 16 - _NAME_LEFT_X))
-
-    # Middle column: `<display_name> (<char_name>)` sharing the same typographic baseline.
-    fitted_display, char_suffix = fit_levelup_name_parts(
-        user_id=row.user_id,
-        display_name=row.display_name,
-        char_name=row.char_name,
-        display_font=display_font,
-        char_font=char_font,
-        max_width=effective_name_max_width,
-    )
-    draw.text(
-        (_NAME_LEFT_X, baseline_y),
-        fitted_display,
-        font=display_font,
-        fill=COLOR_CARD_TEXT_PRIMARY,
-        anchor="ls",
-    )
-    if char_suffix:
-        char_x = _NAME_LEFT_X + display_font.getlength(fitted_display)
-        draw.text(
-            (char_x, baseline_y),
-            char_suffix,
-            font=char_font,
-            fill=COLOR_CARD_TEXT_SECONDARY,
-            anchor="ls",
-        )
-
-    # Draw right-aligned `<old_level> -> <new_level>` with bold emphasis on `new_level`.
-    draw.text(
-        (_LEVEL_RIGHT_X, baseline_y),
-        new_text,
-        font=new_font,
-        fill=COLOR_CARD_TEXT_PRIMARY,
-        anchor="rs",
-    )
-    draw.text(
-        (_LEVEL_RIGHT_X - new_width - _LEVEL_ARROW_GAP, baseline_y),
-        old_prefix,
-        font=old_font,
-        fill=COLOR_CARD_TEXT_MUTED,
-        anchor="rs",
-    )
-
-
 def render_daily_levelup_png(
     *,
     rows: Sequence[DailyLevelUpRow],
     avatars: Mapping[str, Image.Image] | None = None,
     embed_color: int = DAILY_LEVELUP_DEFAULT_EMBED_COLOR,
+    columns: Literal[1, 2] | None = None,
 ) -> bytes:
-    """Renders up to 15 daily character level-ups into a rounded dark-card PNG graphic."""
-    if not rows:
-        raise ValueError("rows must not be empty")
-    if len(rows) > DAILY_LEVELUP_PAGE_SIZE:
-        raise ValueError(f"rows must contain at most {DAILY_LEVELUP_PAGE_SIZE} entries")
+    """Renders up to 30 daily character level-ups into a 1-column or 2-column dark-card PNG graphic."""
+    resolved_columns = resolve_levelup_column_count(row_count=len(rows), columns=columns)
+    layout = _get_layout_spec(columns=resolved_columns)
 
-    width = DAILY_LEVELUP_IMAGE_WIDTH
+    width = layout.image_width
     rows_top = DAILY_LEVELUP_TOP_ACCENT_HEIGHT + DAILY_LEVELUP_TOP_PADDING
-    rows_height = len(rows) * DAILY_LEVELUP_ROW_HEIGHT
+    rows_per_col = len(rows) if resolved_columns == 1 else math.ceil(len(rows) / 2)
+    rows_height = rows_per_col * layout.row_height
     height = rows_top + rows_height + DAILY_LEVELUP_BOTTOM_PADDING
 
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
@@ -268,25 +406,47 @@ def render_daily_levelup_png(
     draw.rectangle((0, DAILY_LEVELUP_TOP_ACCENT_HEIGHT, width - 1, rows_top - 1), fill=COLOR_CARD_HEADER_BG)
     draw.line((0, rows_top - 1, width - 1, rows_top - 1), fill=COLOR_CARD_ROW_DIVIDER, width=1)
 
-    display_font = load_card_font(size=_DISPLAY_NAME_FONT_SIZE, bold=True)
-    char_font = load_card_font(size=_CHAR_NAME_FONT_SIZE, bold=False)
-    baseline_offset = compute_centered_baseline_y(draw=draw, font=display_font, center_y=0)
+    # Draw alternating full-width row stripes first so both columns share clean horizontal dividers.
+    for row_index in range(rows_per_col):
+        row_y = rows_top + row_index * layout.row_height
+        row_bottom = row_y + layout.row_height
+        row_bg = COLOR_CARD_ROW_EVEN if row_index % 2 == 0 else COLOR_CARD_ROW_ODD
+        draw.rectangle((0, row_y, width - 1, row_bottom - 1), fill=row_bg)
+        if row_index > 0:
+            draw.line((0, row_y, width - 1, row_y), fill=COLOR_CARD_ROW_DIVIDER, width=1)
+
+    # Draw entries column-major (fill left column top-to-bottom, then right column top-to-bottom).
+    display_font = load_card_font_stack(size=layout.display_font_size, bold=True)
+    char_font = load_card_font_stack(size=layout.char_font_size, bold=False)
+    baseline_offset = compute_centered_baseline_y(draw=draw, font=display_font.primary_font, center_y=0)
 
     avatar_lookup = avatars or {}
-    for row_index, row in enumerate(rows):
+    for idx, row in enumerate(rows):
+        col_index = 0 if idx < rows_per_col else 1
+        row_index = idx if col_index == 0 else idx - rows_per_col
         _draw_levelup_row(
             canvas=canvas,
             draw=draw,
             row=row,
             avatar=avatar_lookup.get(str(row.user_id)),
+            layout=layout,
             row_index=row_index,
+            col_index=col_index,
             display_font=display_font,
             char_font=char_font,
             baseline_offset=baseline_offset,
         )
 
-    # Bottom frame padding strip so rounded bottom corners never clip text or avatars.
+    # Subtle vertical divider separating the left and right columns in 2-column mode.
     bottom_top = rows_top + rows_height
+    if resolved_columns == 2:
+        draw.line(
+            (layout.column_width, rows_top, layout.column_width, bottom_top - 1),
+            fill=COLOR_CARD_HEADER_BORDER,
+            width=1,
+        )
+
+    # Bottom frame padding strip so rounded bottom corners never clip text or avatars.
     draw.rectangle((0, bottom_top, width - 1, height - 1), fill=COLOR_CARD_HEADER_BG)
     draw.line((0, bottom_top, width - 1, bottom_top), fill=COLOR_CARD_ROW_DIVIDER, width=1)
 
@@ -312,14 +472,15 @@ async def build_daily_levelup_image_file(
     embed_color: int = DAILY_LEVELUP_DEFAULT_EMBED_COLOR,
     page: int = 0,
     filename: str | None = None,
+    columns: Literal[1, 2] | None = None,
 ) -> discord.File | None:
     """Downloads row avatars concurrently and renders a daily level-up table `discord.File`."""
     if page < 0:
         raise ValueError("page must be non-negative")
-    if len(rows) > DAILY_LEVELUP_PAGE_SIZE:
-        raise ValueError(f"rows must contain at most {DAILY_LEVELUP_PAGE_SIZE} entries")
     if not rows:
         return None
+    resolved_columns = resolve_levelup_column_count(row_count=len(rows), columns=columns)
+    layout = _get_layout_spec(columns=resolved_columns)
 
     # Deduplicate candidate avatar URLs by user ID so multi-character users only download once.
     avatar_urls_by_key: dict[str, tuple[str, ...]] = {
@@ -331,7 +492,7 @@ async def build_daily_levelup_image_file(
         try:
             avatars = await fetch_circular_avatars(
                 avatar_urls_by_key=avatar_urls_by_key,
-                size=DAILY_LEVELUP_AVATAR_SIZE,
+                size=layout.avatar_size,
             )
         except Exception:
             logger.warning("Failed to fetch daily level-up avatars; falling back to silhouette badges", exc_info=True)
@@ -344,6 +505,7 @@ async def build_daily_levelup_image_file(
             rows=rows,
             avatars=avatars,
             embed_color=embed_color,
+            columns=resolved_columns,
         )
     except Exception:
         logger.warning("Failed to render daily level-up PNG graphic", exc_info=True)

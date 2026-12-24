@@ -1,9 +1,10 @@
 import asyncio
 import logging
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Final
+from typing import Final, Literal
 
 import discord
 
@@ -30,6 +31,9 @@ from data.user_characters.models import UserCharacter
 from data.user_characters.queries import get_all_user_characters
 from services.classicrank.actions import lookup_classicrank_characters
 from services.classicrank.client import ClassicRankClient
+from services.classicrank.daily_levelup_types import (
+    DAILY_LEVELUP_MAX_EMBEDS_PER_MESSAGE,
+)
 from services.classicrank.daily_levelup_types import (
     DailyHistoryCaptureResult as DailyHistoryCaptureResult,
 )
@@ -67,6 +71,7 @@ from views.classicrank.formatting import format_classicrank_source_footer
 from views.classicrank.levelup_image import (
     DAILY_LEVELUP_EMBED_TITLE,
     DAILY_LEVELUP_PAGE_SIZE,
+    DAILY_LEVELUP_SINGLE_COL_MAX_ROWS,
     DailyLevelUpRow,
     build_daily_levelup_filename,
     build_daily_levelup_image_file,
@@ -114,6 +119,7 @@ class _EligibleGuildCharacter:
     char_name: str
     char_key: str
     avatar_urls: tuple[str, ...]
+    fallback_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +150,7 @@ class _DeliveryProgress:
 
     levelup_count: int = 0
     page_count: int = 0
+    message_count: int = 0
     messages_sent: int = 0
 
 
@@ -382,6 +389,7 @@ def _collect_eligible_guild_characters(
                 char_name=entry.name,
                 char_key=entry.normalized_key,
                 avatar_urls=profile.avatar_urls,
+                fallback_name=profile.username,
             )
         )
 
@@ -393,12 +401,22 @@ def _paginate_levelup_rows(
     rows: Sequence[DailyLevelUpRow],
     page_size: int = DAILY_LEVELUP_PAGE_SIZE,
 ) -> tuple[tuple[DailyLevelUpRow, ...], ...]:
-    """Splits level-up rows into fixed-size pages (`page_size` rows per announcement image)."""
+    """Splits level-up rows into evenly balanced pages with at most `page_size` rows per card."""
     if page_size <= 0:
         raise ValueError("page_size must be positive")
     if not rows:
         return ()
-    return tuple(tuple(rows[start : start + page_size]) for start in range(0, len(rows), page_size))
+
+    # Distribute rows evenly across the fewest pages so the final card is never a tiny orphan.
+    page_count = math.ceil(len(rows) / page_size)
+    base_size, remainder = divmod(len(rows), page_count)
+    pages: list[tuple[DailyLevelUpRow, ...]] = []
+    offset = 0
+    for page_index in range(page_count):
+        size = base_size + (1 if page_index < remainder else 0)
+        pages.append(tuple(rows[offset : offset + size]))
+        offset += size
+    return tuple(pages)
 
 
 async def compute_guild_daily_levelups(
@@ -481,6 +499,7 @@ async def compute_guild_daily_levelups(
                 old_level=prior_record.level,
                 new_level=today_record.level,
                 avatar_urls=entry.avatar_urls,
+                fallback_name=entry.fallback_name,
             )
         )
 
@@ -512,6 +531,7 @@ def build_daily_levelup_embed(
     page: int = 0,
     total_pages: int = 1,
     source_recorded_at: datetime | None = None,
+    include_header: bool = True,
 ) -> discord.Embed:
     """Builds the Discord embed for one page of a guild daily level-up announcement."""
     if total_pages < 1:
@@ -519,16 +539,20 @@ def build_daily_levelup_embed(
     if page < 0 or page >= total_pages:
         raise ValueError("page must satisfy 0 <= page < total_pages")
 
-    description = _resolve_daily_levelup_description(message=message)
-    # Embed footers do not render clickable links, so append ClassicRank attribution to description.
-    if source_recorded_at is not None:
-        description = f"{description}\n\n{format_classicrank_source_footer(timestamp=source_recorded_at)}"
+    if include_header:
+        description = _resolve_daily_levelup_description(message=message)
+        # Embed footers do not render clickable links, so append ClassicRank attribution to description.
+        if source_recorded_at is not None:
+            description = f"{description}\n\n{format_classicrank_source_footer(timestamp=source_recorded_at)}"
+        embed = discord.Embed(
+            title=DAILY_LEVELUP_EMBED_TITLE,
+            description=description,
+            color=embed_color,
+        )
+    else:
+        # Stacked continuation embeds omit the repeated title/greeting so cards read as one announcement.
+        embed = discord.Embed(color=embed_color)
 
-    embed = discord.Embed(
-        title=DAILY_LEVELUP_EMBED_TITLE,
-        description=description,
-        color=embed_color,
-    )
     embed.set_image(url=f"attachment://{image_filename}")
     if total_pages > 1:
         embed.set_footer(text=f"Page {page + 1}/{total_pages}")
@@ -545,6 +569,9 @@ async def _render_daily_levelup_pages(
 ) -> list[RenderedLevelupPage] | None:
     """Renders PNG attachments and embeds for all announcement pages before sending any message."""
     total_pages = len(pages)
+    total_rows = sum(len(page_rows) for page_rows in pages)
+    # Choose one column mode for the whole announcement so balanced splits (e.g., 16 + 15) share card width.
+    columns: Literal[1, 2] = 2 if total_rows > DAILY_LEVELUP_SINGLE_COL_MAX_ROWS else 1
     rendered: list[RenderedLevelupPage] = []
 
     for page_index, page_rows in enumerate(pages):
@@ -554,6 +581,7 @@ async def _render_daily_levelup_pages(
             embed_color=embed_color,
             page=page_index,
             filename=filename,
+            columns=columns,
         )
         # Abort the entire post if Pillow fails to render a table PNG so we never send an empty card.
         if image_file is None:
@@ -572,6 +600,7 @@ async def _render_daily_levelup_pages(
             page=page_index,
             total_pages=total_pages,
             source_recorded_at=source_recorded_at,
+            include_header=(page_index == 0),
         )
         rendered.append(RenderedLevelupPage(embed=embed, file=image_file))
 
@@ -615,25 +644,33 @@ async def _deliver_rendered_pages(
     channel_id: int,
     channel: MessageableChannel,
     rendered_pages: Sequence[RenderedLevelupPage],
+    progress: _DeliveryProgress,
 ) -> _PageDeliveryResult:
-    """Sends rendered embeds sequentially to `channel`, stopping on first Discord delivery failure."""
-    messages_sent = 0
-    total_pages = len(rendered_pages)
-    for page_number, rendered_page in enumerate(rendered_pages, start=1):
+    """Sends rendered embeds stacked in batches of up to 10 per Discord message."""
+    total_batches = math.ceil(len(rendered_pages) / DAILY_LEVELUP_MAX_EMBEDS_PER_MESSAGE)
+    for batch_index in range(total_batches):
+        start = batch_index * DAILY_LEVELUP_MAX_EMBEDS_PER_MESSAGE
+        batch = rendered_pages[start : start + DAILY_LEVELUP_MAX_EMBEDS_PER_MESSAGE]
         try:
-            await channel.send(embed=rendered_page.embed, file=rendered_page.file)
+            await channel.send(
+                embeds=[page.embed for page in batch],
+                files=[page.file for page in batch],
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
         except (discord.Forbidden, discord.HTTPException) as err:
             logger.warning(
-                "Failed sending daily level-up page %d/%d for server %s in channel %s (%s)",
-                page_number,
-                total_pages,
+                "Failed sending daily level-up batch %d/%d for server %s in channel %s (%s)",
+                batch_index + 1,
+                total_batches,
                 guild_id,
                 channel_id,
                 err,
             )
-            return _PageDeliveryResult(messages_sent=messages_sent, error=err)
-        messages_sent += 1
-    return _PageDeliveryResult(messages_sent=messages_sent)
+            return _PageDeliveryResult(messages_sent=progress.messages_sent, error=err)
+        # Update shared progress immediately after each send so non-HTTPException failures on later batches
+        # never reset messages_sent to 0 and falsely mark a partial multi-batch post as retryable.
+        progress.messages_sent += 1
+    return _PageDeliveryResult(messages_sent=progress.messages_sent)
 
 
 def _log_channel_resolution_failure(*, guild_id: int, resolution: GuildChannelResolution) -> None:
@@ -697,6 +734,7 @@ async def _post_guild_daily_levelups_locked(
             recorded=recorded,
             missing_permissions=missing_permissions,
             error=error,
+            message_count=progress.message_count,
         )
 
     assert config.channel_id is not None
@@ -723,6 +761,9 @@ async def _post_guild_daily_levelups_locked(
     )
     progress.levelup_count = diff.total_count
     progress.page_count = diff.page_count
+    progress.message_count = (
+        math.ceil(diff.page_count / DAILY_LEVELUP_MAX_EMBEDS_PER_MESSAGE) if diff.page_count > 0 else 0
+    )
 
     # Record a zero-count completion row when nobody leveled up so restarts never re-evaluate today.
     if not diff.rows:
@@ -784,8 +825,8 @@ async def _post_guild_daily_levelups_locked(
         channel_id=config.channel_id,
         channel=channel,
         rendered_pages=rendered_pages,
+        progress=progress,
     )
-    progress.messages_sent = delivery.messages_sent
     if not delivery.succeeded:
         return _result(status=DailyLevelupPostStatus.FAILED_SEND, error=delivery.error)
 
@@ -856,6 +897,7 @@ async def post_guild_daily_levelups(
             page_count=progress.page_count,
             messages_sent=progress.messages_sent,
             error=err,
+            message_count=progress.message_count,
         )
 
 
@@ -878,6 +920,7 @@ def _build_sample_levelup_rows(*, member: object, member_id: int) -> tuple[Daily
             old_level=sample.old_level,
             new_level=sample.new_level,
             avatar_urls=profile.avatar_urls,
+            fallback_name=profile.username,
         )
         for sample in _PREVIEW_SAMPLE_CHARACTERS
     )
