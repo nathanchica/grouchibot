@@ -126,6 +126,8 @@ def test_parse_find_time_relative_offset_errors(
         ("10:00", datetime(2026, 12, 10, 10, 0)),
         # Later today stays today (supports arbitrary minutes like :15)
         ("noon", datetime(2026, 12, 10, 12, 0)),
+        ("12 noon", datetime(2026, 12, 10, 12, 0)),
+        ("12:00 noon", datetime(2026, 12, 10, 12, 0)),
         ("6pm", datetime(2026, 12, 10, 18, 0)),
         ("at 6:15pm", datetime(2026, 12, 10, 18, 15)),
         ("18:30", datetime(2026, 12, 10, 18, 30)),
@@ -157,6 +159,8 @@ def test_parse_find_time_bare_times(raw_when: str, expected_local: datetime) -> 
         ("13pm", AvailabilityFindTimeReason.INVALID_TIME_VALUE, "13pm"),
         ("6:60pm", AvailabilityFindTimeReason.INVALID_TIME_VALUE, "6:60pm"),
         ("0pm", AvailabilityFindTimeReason.INVALID_TIME_VALUE, "0pm"),
+        ("11 noon", AvailabilityFindTimeReason.INVALID_TIME_VALUE, "11 noon"),
+        ("12:30 midnight", AvailabilityFindTimeReason.INVALID_TIME_VALUE, "12:30 midnight"),
         ("2026", AvailabilityFindTimeReason.INVALID_TIME_VALUE, "2026"),
     ],
 )
@@ -188,6 +192,10 @@ def test_parse_find_time_invalid_time_atoms(
         ("tmr 18:00", datetime(2026, 12, 11, 18, 0)),
         ("tmrw noon", datetime(2026, 12, 11, 12, 0)),
         ("dec 12 3pm", datetime(2026, 12, 12, 15, 0)),
+        ("Dec 12 noon", datetime(2026, 12, 12, 12, 0)),
+        ("Dec 12 12 noon", datetime(2026, 12, 12, 12, 0)),
+        ("12 noon Dec 12", datetime(2026, 12, 12, 12, 0)),
+        ("tomorrow at 12 midnight", datetime(2026, 12, 11, 0, 0)),
         ("Dec 12, 2026 at 3:45 PM", datetime(2026, 12, 12, 15, 45)),
         ("Dec 12, 2026, 3pm", datetime(2026, 12, 12, 15, 0)),
         ("12 Dec 3pm", datetime(2026, 12, 12, 15, 0)),

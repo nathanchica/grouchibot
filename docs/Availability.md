@@ -49,33 +49,34 @@ Each Discord user can maintain a personal recurring weekly availability schedule
 
 ### Structure & Separators
 
-- **Line-by-line or single-line:** Writing one day-group per line is recommended for readability, and multiple rules on the same line separated by `;`, `,`, `&`, or `and` are also accepted.
+- **Line-by-line or single-line:** Writing one day-group per line is recommended for readability, and multiple rules on the same line separated by `;`, `,`, `&`, `and`, `, and`, or `, &` are also accepted. Lines or semicolon-separated rules may also begin with `and` or `&` (e.g. `and Sunday from 7 am to 9 pm`) or end with a trailing period (`.`), and each line may start with a pasted list bullet (`- `, `*`, `•`).
 - **Whitespace & blank input:** Blank lines, extra spaces/tabs, and trailing commas or semicolons are ignored. Submitting blank or whitespace-only text represents an empty schedule (clears saved availability).
 - **Additive rules:** Every rule adds available hours and merges with earlier rules. Negative/subtraction keywords (such as `off` or `none`) are not supported; simply omit days you are unavailable.
 - **Limits:** Up to **1,000 characters** and **50 rules** per submission.
 
 ### Day Expressions
 
-Day names are **case-insensitive** and accept an optional trailing colon (`Mon:` or `Mon-Fri:`):
+Day names are **case-insensitive** and accept optional leading `on` / `every` (`on Mondays`, `every weekday`) and an optional trailing colon (`Mon:` or `Mon-Fri:`):
 
 | Type | Accepted Formats |
 | :--- | :--- |
 | **Full names & plurals** | `Monday`–`Sunday`, `Mondays`–`Sundays` |
 | **Standard abbreviations** | `Mon`, `Tue` / `Tues`, `Wed` / `Weds`, `Thu` / `Thur` / `Thurs`, `Fri`, `Sat`, `Sun` *(optional trailing `.`, e.g. `Mon.`)* |
 | **Two-letter codes** | `Mo`, `Tu`, `We`, `Th`, `Fr`, `Sa`, `Su` *(optional trailing `.`)* |
-| **Day ranges** | Joined by `-`, `–`, `—`, `−`, `~`, `to`, `thru`, or `through` (`Mon-Fri`, `Mon to Fri`), including wrap-around (`Fri-Mon` → `Fri`, `Sat`, `Sun`, `Mon`) |
-| **Day lists** | Separated by `,`, `/`, `&`, or `and` (`Mon, Wed, Fri`, `Mon/Wed/Fri`, `Mon-Wed, Fri`, `Mon & Fri`) |
+| **Day ranges** | Joined by `-`, `–`, `—`, `−`, `~`, `to`, `thru`, `through`, `until`, `till`, or `til` (`Mon-Fri`, `Mon to Fri`), with optional leading `from` (`from Mon to Fri`) or `between X and Y` (`between Mon and Fri`), including wrap-around (`Fri-Mon` → `Fri`, `Sat`, `Sun`, `Mon`) |
+| **Day lists** | Separated by `,`, `/`, `&`, `and`, `, and`, or `, &` (`Mon, Wed, Fri`, `Mon, Wed, and Fri`, `Mon/Wed/Fri`, `Mon-Wed, Fri`, `Mon & Fri`) |
 | **Group keywords** | `weekday` / `weekdays` (`Mon`–`Fri`), `weekend` / `weekends` (`Sat`–`Sun`), `daily` / `everyday` / `every day` / `all` / `all week` / `all days` (`Mon`–`Sun`) |
 
 ### Time Ranges & All-Day Keywords
 
-- **All-day keywords:** `all day`, `allday`, `anytime`, `any time`, `24h`, `24hr`, `24hrs`, `24 hours`, or `24/7` after a day expression marks those days as available for the full 24 hours (`12:00 AM - 12:00 AM`). Standalone `24/7` marks all seven days (`Mon`–`Sun`) as all day.
-- **Multiple ranges per rule:** Separate multiple windows with `,`, `&`, or `and`. You can either omit the repeated day or repeat it explicitly; both parse identically:
+- **All-day keywords:** `all day`, `all-day`, `allday`, `anytime`, `any time`, `24h`, `24hr`, `24hrs`, `24 hours`, or `24/7` after a day expression marks those days as available for the full 24 hours (`12:00 AM - 12:00 AM`). Standalone `24/7` marks all seven days (`Mon`–`Sun`) as all day.
+- **Multiple ranges per rule:** Separate multiple windows with `,`, `&`, `and`, `, and`, or `, &`. You can either omit the repeated day or repeat it explicitly; both parse identically:
   - `mon 11am-2pm, 5pm-8pm, tues 8am-5pm`
   - `mon 11am-2pm, mon 5pm-8pm, tues 8am-5pm`
-- **Range separators:** `-`, `–`, `—`, `−`, `~`, `to`, `thru`, or `through` (e.g. `6pm-11pm`, `6pm to 11pm`).
+- **Time-first ordering:** You can write times or `all day` / `24/7` before days when joined by `on` / `every`, or followed by `every day` / `everyday` / `daily` (e.g. `8am to 9pm on Tuesday`, `6-11pm every weekday`, `6-11pm every day`, `all day on Sun`). Separate adjacent time-first rules with a newline or `;`.
+- **Range separators:** `-`, `–`, `—`, `−`, `~`, `to`, `thru`, `through`, `until`, `till`, or `til`, with optional leading `from`, `starting`, `starting at`, or `at` (e.g. `6pm-11pm`, `from 8 am to 9 pm`, `starting at 6pm until 11pm`), or `between X and Y` (e.g. `between 6pm and 9pm`).
 - **12-hour & 24-hour times:**
-  - **12-hour:** `6pm`, `6p`, `6:30pm`, `6:30 PM`, `6:30 p.m.`, `12am`, `12a`, `12pm`, `noon`, `midnight`.
+  - **12-hour:** `6pm`, `6p`, `6:30pm`, `6:30 PM`, `6:30 p.m.`, `12am`, `12a`, `12pm`, `noon`, `12 noon`, `12:00 noon`, `midnight`, `12 midnight`, `12:00 midnight`.
   - **24-hour:** `00:00`, `09:00`, `18:30`, `24:00` (as an end time). Must include `:MM` whenever `am`/`pm` is omitted.
   - **Mixed formats:** `18:30-11pm` and `09:00-5pm` are accepted cleanly.
 - **Shared-suffix `am`/`pm` inheritance:**
@@ -143,7 +144,7 @@ All rules in a submission are validated together in one pass so every line error
 | **`24:00` start time** | `Mon 24:00-02:00` | Use `00:00` or `12am` for a midnight start; `24:00` is only valid as an end time. |
 | **Zero-length range** | `Mon 6pm-6pm`, `Mon 12pm-12pm`, `Mon noon-noon`, `Mon 18:00-18:00` | Non-midnight start and end times cannot be identical. *(Use `12am-12am`, `00:00-24:00`, or `all day` for 24h.)* |
 | **Unavailable / negative keywords** | `off`, `Sun off`, `Wed none`, `Thu unavailable`, `Fri busy`, `Sat closed` | Subtraction/unavailable keywords aren't supported; omit unavailable days instead (submit blank input to clear saved availability). |
-| **Missing days** | `6-11pm`, `all day` | Every rule (except standalone `24/7`) must begin with one or more days or a day group. |
+| **Missing days** | `6-11pm`, `all day` | Every rule (except standalone `24/7`) must include one or more days or a day group. |
 | **Missing schedule** | `Mon-Fri`, `Mon-Fri:` | Days must be followed by `all day` / `24/7` or at least one time range. |
 | **Incomplete time range** | `Mon 6pm`, `Mon 6pm-11pm, 2am`, `Mon 6pm-` | A single time without a range separator and end time is incomplete. |
 | **Separator-only input** | `;;;`, `,,,` | Contains separators without any rules. |
@@ -164,22 +165,25 @@ Special hours let you override specific calendar dates (from **today** up to **9
 
 ### Date Expressions
 
-Date expressions are **case-insensitive** and accept an optional trailing colon (`Dec 18:`):
+Date expressions are **case-insensitive** and accept optional leading `on`, pasted list bullets (`- `, `*`, `•`), trailing periods (`.`), and an optional trailing colon (`Dec 18:`):
 
 | Type | Accepted Formats | Notes |
 | :--- | :--- | :--- |
 | **Relative days** | `today`, `tomorrow` (`tmr`, `tmrw`) | Resolved against your local calendar date. |
+| **Relative weekdays & weekends** | `this Friday`, `next Monday`, `this weekend`, `next weekend` | Resolved against your local calendar date within the 90-day horizon. `next <day>` skips ahead a week when today already matches. |
 | **Month + Day** | `Dec 18`, `December 18`, `Dec 18th`, `18 Dec`, `18th Dec 2026`, `Dec 18, 2026` | Full & 3-letter month names (`Jan`–`Dec`, `Sept`, optional `.`). Omitted year infers the next upcoming occurrence within the 90-day horizon. |
 | **Optional weekday prefix** | `Fri Dec 18`, `Fri, Dec 18`, `Fri, 18 Dec`, `Fri 18th Dec`, `Fri, 2026-12-18` | Verified against the resolved calendar date; mismatches are rejected with the actual weekday. |
 | **ISO Date** | `2026-12-18` | Universally unambiguous `YYYY-MM-DD`. |
-| **Date ranges** | `Dec 24-26`, `Dec 24 to 26`, `Dec 24-26, 2026`, `Dec 30 - Jan 2`, `today - tomorrow`, `2026-12-24 to 2026-12-26` | Up to **31 days** per single range; cross-year rollover (`Dec 30 - Jan 2`) is inferred automatically. |
-| **Date lists** | `Dec 14, Dec 16, Dec 18`, `Dec 14, 16, 18`, `Dec 14, 16-18, 20`, `today & tomorrow` | Separated by `,`, `&`, or `and`. Shorthand day numbers inherit the preceding month (and explicit year, if given). |
+| **Date ranges** | `Dec 24-26`, `Dec 24 to 26`, `from Dec 24 to 26`, `between Dec 24 and 26`, `Dec 24-26, 2026`, `Dec 30 - Jan 2`, `today - tomorrow`, `2026-12-24 to 2026-12-26` | Up to **31 days** per single range; cross-year rollover (`Dec 30 - Jan 2`) is inferred automatically. |
+| **Date lists** | `Dec 14, Dec 16, Dec 18`, `Dec 14, 16, and 18`, `Dec 14, 16-18, 20`, `today & tomorrow` | Separated by `,`, `&`, `and`, `, and`, or `, &`. Shorthand day numbers inherit the preceding month (and explicit year, if given). |
+
+Time-first ordering with `on` is also accepted for special hours (e.g. `8am to 9pm on Dec 18`, `all day on Dec 18`, `off on Dec 24-26`). Separate adjacent time-first rules with a newline or `;`.
 
 ### Spontaneous & Duration Shortcuts
 
-- **`now for <duration>` / `for <duration>` / `next <duration>`:** Starts at the current 30-minute slot boundary in your local timezone (e.g. `14:17` → `2:00 PM`) and extends by `<duration>` (`30m` to `24h` in 30-minute increments, such as `now for 2h`, `for 1h 30m`, `next 3 hours`). Defaults to `add` mode unless `only`/`replace` specifies otherwise.
-- **`now - <time>` / `now until <time>`:** Starts at the current 30-minute slot boundary and runs until `<time>` (e.g. `now - 11pm`, `now until midnight`, `now - 2am`).
-- **`<time> for <duration>`:** Starts at `<time>` and extends by `<duration>` (e.g. `Dec 19 8:00 AM for 24h`, `Dec 19 6pm for 3h`).
+- **`now for <duration>` / `for <duration>` / `next <duration>`:** Starts at the current 30-minute slot boundary in your local timezone (e.g. `14:17` → `2:00 PM`) and extends by `<duration>` (`30m` to `24h` in 30-minute increments, such as `now for 2h`, `from now for 2h`, `starting now for 2h`, `for 1h 30m`, `next 3 hours`). Defaults to `add` mode unless `only`/`replace` specifies otherwise.
+- **`now - <time>` / `now until <time>`:** Starts at the current 30-minute slot boundary and runs until `<time>` (e.g. `now - 11pm`, `from now until 11pm`, `between now and 11pm`, `now until midnight`, `now - 2am`).
+- **`<time> for <duration>`:** Starts at `<time>` and extends by `<duration>` (e.g. `Dec 19 8:00 AM for 24h`, `Dec 19 from 6pm for 3h`, `6pm for 3h on Dec 18`).
 
 ### Overnight Spillover & Canonical Formatting
 
@@ -194,7 +198,7 @@ Date expressions are **case-insensitive** and accept an optional trailing colon 
 | Rejected Case | Example | Why It Is Rejected / How to Fix |
 | :--- | :--- | :--- |
 | **Ambiguous numeric dates** | `04/05 6-11pm`, `12/18/2026 off`, `12-18-2026 6-11pm` | Numeric slash/D-M-Y dates are rejected to avoid `MM/DD` vs `DD/MM` confusion; use `Apr 5` or ISO `2026-04-05`. |
-| **Weekday-only rules** | `Mon 6-11pm`, `Mon-Fri 6-11pm`, `weekdays 6-11pm`, `next Friday 6-11pm` | Recurring weekdays belong in **Edit Weekly** (via `/availability`); provide specific calendar dates (e.g. `Fri, Dec 18 6-11pm`). |
+| **Weekday-only rules** | `Mon 6-11pm`, `Mon-Fri 6-11pm`, `weekdays 6-11pm`, `next Fridays 6-11pm` | Recurring weekdays belong in **Edit Weekly** (via `/availability`); provide specific calendar dates (e.g. `Fri, Dec 18 6-11pm`) or relative dates (e.g. `this Friday 6-11pm`). |
 | **Invalid calendar date** | `Feb 30 6-11pm`, `Apr 31 off`, `2027-02-29 off` | Non-existent calendar date or leap-day in a non-leap year. |
 | **Past or out-of-horizon date** | `yesterday 6-11pm`, `Dec 5 6-11pm`, `2028-01-01 off` | Dates must fall between today and `today + 90 days` in your local timezone. |
 | **Invalid or oversized range** | `Dec 26-24 off`, `Dec 1 - Jan 15 off` | End date cannot precede start date, and a single range cannot exceed 31 days. |

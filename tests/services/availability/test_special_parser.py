@@ -304,7 +304,7 @@ def test_parse_special_overnight_spillover_and_multi_rule_merging():
         ("Mon 6-11pm", AvailabilityParseIssueCode.WEEKDAY_NOT_ALLOWED_IN_SPECIAL, "Mon"),
         ("Mon-Fri 6-11pm", AvailabilityParseIssueCode.WEEKDAY_NOT_ALLOWED_IN_SPECIAL, "Mon-Fri"),
         ("weekdays 6-11pm", AvailabilityParseIssueCode.WEEKDAY_NOT_ALLOWED_IN_SPECIAL, "weekdays"),
-        ("next Friday 6-11pm", AvailabilityParseIssueCode.WEEKDAY_NOT_ALLOWED_IN_SPECIAL, "Friday"),
+        ("next Fridays 6-11pm", AvailabilityParseIssueCode.WEEKDAY_NOT_ALLOWED_IN_SPECIAL, "Fridays"),
         ("Mon", AvailabilityParseIssueCode.WEEKDAY_NOT_ALLOWED_IN_SPECIAL, "Mon"),
         ("04/05 6-11pm", AvailabilityParseIssueCode.AMBIGUOUS_NUMERIC_DATE, "04/05"),
         ("12/18/2026 off", AvailabilityParseIssueCode.AMBIGUOUS_NUMERIC_DATE, "12/18/2026"),
@@ -800,3 +800,360 @@ def test_parse_special_multiword_day_group_comma_year_and_bool_limits():
     for kwarg in ("max_length", "max_rules", "max_dates", "max_horizon_days", "max_date_range_days"):
         with pytest.raises(ValueError, match="integer"):
             parse_special_availability_schedule(raw_text="today 6-7pm", local_now=BASE_NOW, **{kwarg: True})
+
+
+def test_parse_special_natural_language_from_and_and():
+    assert parse_special_availability_schedule(
+        raw_text="Dec 18 from 8 am to 9 pm\nand Dec 19 from 7 am to 9 pm",
+        local_now=BASE_NOW,
+    ) == (
+        AvailabilityOverride(
+            date(2026, 12, 18), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(480, 1260),)
+        ),
+        AvailabilityOverride(
+            date(2026, 12, 19), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(420, 1260),)
+        ),
+    )
+    assert parse_special_availability_schedule(
+        raw_text="today from 8 am to 9 pm",
+        local_now=BASE_NOW,
+    ) == (
+        AvailabilityOverride(
+            date(2026, 12, 10), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(480, 1260),)
+        ),
+    )
+    assert parse_special_availability_schedule(
+        raw_text="Dec 18 + from 1 pm to 3 pm",
+        local_now=BASE_NOW,
+    ) == (
+        AvailabilityOverride(date(2026, 12, 18), AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(780, 900),)),
+    )
+    assert parse_special_availability_schedule(
+        raw_text="Dec 18 only from 8 am to 10 pm",
+        local_now=BASE_NOW,
+    ) == (
+        AvailabilityOverride(
+            date(2026, 12, 18), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(480, 1320),)
+        ),
+    )
+    assert parse_special_availability_schedule(
+        raw_text="Dec 18 from 8am for 3h",
+        local_now=BASE_NOW,
+    ) == (
+        AvailabilityOverride(
+            date(2026, 12, 18), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(480, 660),)
+        ),
+    )
+    assert parse_special_availability_schedule(
+        raw_text="Dec 18 from 8am to 12pm and from 2pm to 6pm",
+        local_now=BASE_NOW,
+    ) == (
+        AvailabilityOverride(
+            date(2026, 12, 18),
+            AvailabilityOverrideMode.REPLACE,
+            (OverrideAvailabilityWindow(480, 720), OverrideAvailabilityWindow(840, 1080)),
+        ),
+    )
+    assert parse_special_availability_schedule(
+        raw_text="from Dec 24 to 26 off",
+        local_now=BASE_NOW,
+    ) == (
+        AvailabilityOverride(date(2026, 12, 24), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 25), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 26), AvailabilityOverrideMode.REPLACE, ()),
+    )
+    assert parse_special_availability_schedule(
+        raw_text="from Dec 30 to Jan 2 from 8am to 5pm",
+        local_now=BASE_NOW,
+    ) == tuple(
+        AvailabilityOverride(d, AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(480, 1020),))
+        for d in (date(2026, 12, 30), date(2026, 12, 31), date(2027, 1, 1), date(2027, 1, 2))
+    )
+    assert parse_special_availability_schedule(
+        raw_text="from today to tomorrow 6-11pm",
+        local_now=BASE_NOW,
+    ) == (
+        AvailabilityOverride(
+            date(2026, 12, 10), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1380),)
+        ),
+        AvailabilityOverride(
+            date(2026, 12, 11), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1380),)
+        ),
+    )
+    for spontaneous in ("from now until 11pm", "from now to 11pm"):
+        assert parse_special_availability_schedule(raw_text=spontaneous, local_now=BASE_NOW) == (
+            AvailabilityOverride(
+                date(2026, 12, 10), AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(840, 1380),)
+            ),
+        )
+    assert parse_special_availability_schedule(raw_text="from now for 2h", local_now=BASE_NOW) == (
+        AvailabilityOverride(date(2026, 12, 10), AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(840, 960),)),
+    )
+    assert parse_special_availability_schedule(raw_text="Dec 18 6-8pm; and now for 2h", local_now=BASE_NOW) == (
+        AvailabilityOverride(date(2026, 12, 10), AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(840, 960),)),
+        AvailabilityOverride(
+            date(2026, 12, 18), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1200),)
+        ),
+    )
+    assert parse_special_availability_schedule(raw_text="Dec 18 6-8pm; & now for 2h", local_now=BASE_NOW) == (
+        AvailabilityOverride(date(2026, 12, 10), AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(840, 960),)),
+        AvailabilityOverride(
+            date(2026, 12, 18), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1200),)
+        ),
+    )
+    for date_list in ("Dec 14, 16, and 18 6-11pm", "Dec 14, Dec 16, and Dec 18 6-11pm"):
+        assert parse_special_availability_schedule(raw_text=date_list, local_now=BASE_NOW) == (
+            AvailabilityOverride(
+                date(2026, 12, 14), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1380),)
+            ),
+            AvailabilityOverride(
+                date(2026, 12, 16), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1380),)
+            ),
+            AvailabilityOverride(
+                date(2026, 12, 18), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1380),)
+            ),
+        )
+    assert parse_special_availability_schedule(raw_text="Dec 14, 16, & 18 6-11pm", local_now=BASE_NOW) == (
+        AvailabilityOverride(
+            date(2026, 12, 14), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1380),)
+        ),
+        AvailabilityOverride(
+            date(2026, 12, 16), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1380),)
+        ),
+        AvailabilityOverride(
+            date(2026, 12, 18), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1380),)
+        ),
+    )
+    assert parse_special_availability_schedule(raw_text="Dec 18, 2026, and Dec 19 6-11pm", local_now=BASE_NOW) == (
+        AvailabilityOverride(
+            date(2026, 12, 18), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1380),)
+        ),
+        AvailabilityOverride(
+            date(2026, 12, 19), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1380),)
+        ),
+    )
+    assert parse_special_availability_schedule(
+        raw_text="Dec 18 8am-5pm, Dec 19 8am-5pm, and Dec 20 8am-5pm",
+        local_now=BASE_NOW,
+    ) == tuple(
+        AvailabilityOverride(d, AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(480, 1020),))
+        for d in (date(2026, 12, 18), date(2026, 12, 19), date(2026, 12, 20))
+    )
+    assert parse_special_availability_schedule(raw_text="now for 2h, and Dec 18 6-11pm", local_now=BASE_NOW) == (
+        AvailabilityOverride(date(2026, 12, 10), AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(840, 960),)),
+        AvailabilityOverride(
+            date(2026, 12, 18), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1380),)
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw_text", "expected_code", "expected_token"),
+    [
+        ("from 8am to 5pm", AvailabilityParseIssueCode.MISSING_DATES, None),
+        ("+ from 1pm to 3pm", AvailabilityParseIssueCode.MISSING_DATES, None),
+        ("and 8am to 5pm", AvailabilityParseIssueCode.MISSING_DATES, None),
+        ("from Mon to Fri 6-11pm", AvailabilityParseIssueCode.WEEKDAY_NOT_ALLOWED_IN_SPECIAL, "Mon to Fri"),
+        ("Dec 18 from 8am", AvailabilityParseIssueCode.INCOMPLETE_TIME_RANGE, "8am"),
+        ("Dec 18 from", AvailabilityParseIssueCode.SYNTAX_ERROR, "from"),
+        ("from now", AvailabilityParseIssueCode.MISSING_SCHEDULE, "now"),
+        ("and", AvailabilityParseIssueCode.SYNTAX_ERROR, "and"),
+        ("Dec 18 6-11pm, and", AvailabilityParseIssueCode.SYNTAX_ERROR, "and"),
+    ],
+)
+def test_parse_special_rejects_invalid_from_and_and_patterns(
+    raw_text: str,
+    expected_code: AvailabilityParseIssueCode,
+    expected_token: str | None,
+):
+    with pytest.raises(AvailabilityError) as exc_info:
+        parse_special_availability_schedule(raw_text=raw_text, local_now=BASE_NOW)
+
+    err = exc_info.value
+    assert err.code is AvailabilityErrorCode.INVALID_SCHEDULE
+    assert len(err.context.issues) == 1
+    issue = err.context.issues[0]
+    assert issue.code is expected_code
+    assert issue.token == expected_token
+
+
+def test_parse_special_extended_natural_language_inputs():
+    expected_dec18 = (
+        AvailabilityOverride(
+            date(2026, 12, 18), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(480, 1020),)
+        ),
+    )
+    for sample in (
+        "Dec 18 8am until 5pm",
+        "Dec 18 8am till 5pm",
+        "Dec 18 8am til 5pm",
+        "Dec 18 between 8am and 5pm",
+        "Dec 18 starting 8am until 5pm",
+        "Dec 18 starting at 8am to 5pm",
+        "Dec 18 at 8am until 5pm",
+        "on Dec 18 from 8am to 5pm",
+        "- Dec 18 8am-5pm",
+        "* Dec 18 8am-5pm",
+        "• Dec 18 8am-5pm",
+        "Dec 18 8am-5pm.",
+        "8am to 5pm on Dec 18",
+        "8am to 5pm on Dec 18.",
+    ):
+        assert parse_special_availability_schedule(raw_text=sample, local_now=BASE_NOW) == expected_dec18
+
+    # "+" add mode must not be stripped as a bullet prefix
+    assert parse_special_availability_schedule(raw_text="+ 1-3pm on Dec 18", local_now=BASE_NOW) == (
+        AvailabilityOverride(date(2026, 12, 18), AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(780, 900),)),
+    )
+    assert parse_special_availability_schedule(raw_text="6pm for 3h on Dec 18", local_now=BASE_NOW) == (
+        AvailabilityOverride(
+            date(2026, 12, 18), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1260),)
+        ),
+    )
+    assert parse_special_availability_schedule(raw_text="all-day on Dec 18", local_now=BASE_NOW) == (
+        AvailabilityOverride(
+            date(2026, 12, 18), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(0, 1440),)
+        ),
+    )
+    assert parse_special_availability_schedule(raw_text="off on Dec 24-26", local_now=BASE_NOW) == (
+        AvailabilityOverride(date(2026, 12, 24), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 25), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 26), AvailabilityOverrideMode.REPLACE, ()),
+    )
+    assert parse_special_availability_schedule(raw_text="between Dec 24 and 26 off", local_now=BASE_NOW) == (
+        AvailabilityOverride(date(2026, 12, 24), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 25), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 26), AvailabilityOverrideMode.REPLACE, ()),
+    )
+    assert parse_special_availability_schedule(raw_text="starting now for 2h", local_now=BASE_NOW) == (
+        AvailabilityOverride(date(2026, 12, 10), AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(840, 960),)),
+    )
+    assert parse_special_availability_schedule(raw_text="between now and 11pm", local_now=BASE_NOW) == (
+        AvailabilityOverride(
+            date(2026, 12, 10), AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(840, 1380),)
+        ),
+    )
+    assert parse_special_availability_schedule(raw_text="now for 1.5h.", local_now=BASE_NOW) == (
+        AvailabilityOverride(date(2026, 12, 10), AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(840, 930),)),
+    )
+    assert parse_special_availability_schedule(raw_text="Dec 18 6pm for 2h.", local_now=BASE_NOW) == (
+        AvailabilityOverride(
+            date(2026, 12, 18), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1200),)
+        ),
+    )
+
+    # Ensure day number "12" in "Dec 12 noon-5pm" is not stolen by prefixed time words
+    assert parse_special_availability_schedule(raw_text="Dec 12 noon-5pm", local_now=BASE_NOW) == (
+        AvailabilityOverride(
+            date(2026, 12, 12), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(720, 1020),)
+        ),
+    )
+    assert parse_special_availability_schedule(raw_text="Dec 12 12 noon-5pm", local_now=BASE_NOW) == (
+        AvailabilityOverride(
+            date(2026, 12, 12), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(720, 1020),)
+        ),
+    )
+    assert parse_special_availability_schedule(raw_text="Dec 12 12:00 noon-5pm", local_now=BASE_NOW) == (
+        AvailabilityOverride(
+            date(2026, 12, 12), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(720, 1020),)
+        ),
+    )
+    assert parse_special_availability_schedule(raw_text="Dec 18 9pm-12 midnight", local_now=BASE_NOW) == (
+        AvailabilityOverride(
+            date(2026, 12, 18), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1260, 1440),)
+        ),
+    )
+    assert parse_special_availability_schedule(raw_text="now until 12:00 midnight", local_now=BASE_NOW) == (
+        AvailabilityOverride(
+            date(2026, 12, 10), AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(840, 1440),)
+        ),
+    )
+
+    # Relative weekdays and weekends (BASE_NOW is Thursday 2026-12-10)
+    assert parse_special_availability_schedule(raw_text="this Friday 6-11pm", local_now=BASE_NOW) == (
+        AvailabilityOverride(
+            date(2026, 12, 11), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1380),)
+        ),
+    )
+    assert parse_special_availability_schedule(raw_text="next Friday 6-11pm", local_now=BASE_NOW) == (
+        AvailabilityOverride(
+            date(2026, 12, 11), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1380),)
+        ),
+    )
+    assert parse_special_availability_schedule(raw_text="this Thu 6-11pm", local_now=BASE_NOW) == (
+        AvailabilityOverride(
+            date(2026, 12, 10), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1380),)
+        ),
+    )
+    assert parse_special_availability_schedule(raw_text="next Thu 6-11pm", local_now=BASE_NOW) == (
+        AvailabilityOverride(
+            date(2026, 12, 17), AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1080, 1380),)
+        ),
+    )
+    assert parse_special_availability_schedule(raw_text="this Fri - this Sun off", local_now=BASE_NOW) == (
+        AvailabilityOverride(date(2026, 12, 11), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 12), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 13), AvailabilityOverrideMode.REPLACE, ()),
+    )
+    assert parse_special_availability_schedule(raw_text="this weekend off", local_now=BASE_NOW) == (
+        AvailabilityOverride(date(2026, 12, 12), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 13), AvailabilityOverrideMode.REPLACE, ()),
+    )
+    sat_now = datetime(2026, 12, 12, 10, 0)
+    sun_now = datetime(2026, 12, 13, 10, 0)
+    assert parse_special_availability_schedule(raw_text="this weekend off", local_now=sat_now) == (
+        AvailabilityOverride(date(2026, 12, 12), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 13), AvailabilityOverrideMode.REPLACE, ()),
+    )
+    assert parse_special_availability_schedule(raw_text="this weekend off", local_now=sun_now) == (
+        AvailabilityOverride(date(2026, 12, 13), AvailabilityOverrideMode.REPLACE, ()),
+    )
+    assert parse_special_availability_schedule(raw_text="next weekend off", local_now=BASE_NOW) == (
+        AvailabilityOverride(date(2026, 12, 12), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 13), AvailabilityOverrideMode.REPLACE, ()),
+    )
+    assert parse_special_availability_schedule(raw_text="next weekend off", local_now=sat_now) == (
+        AvailabilityOverride(date(2026, 12, 19), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 20), AvailabilityOverrideMode.REPLACE, ()),
+    )
+    assert parse_special_availability_schedule(raw_text="next weekend off", local_now=sun_now) == (
+        AvailabilityOverride(date(2026, 12, 19), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 20), AvailabilityOverrideMode.REPLACE, ()),
+    )
+
+    # Horizon bounds on relative weekdays/weekends
+    with pytest.raises(AvailabilityError) as rel_wd_oob:
+        parse_special_availability_schedule(raw_text="next Thu off", local_now=BASE_NOW, max_horizon_days=1)
+    assert rel_wd_oob.value.context.issues[0].code is AvailabilityParseIssueCode.DATE_OUT_OF_RANGE
+
+    with pytest.raises(AvailabilityError) as rel_we_oob:
+        parse_special_availability_schedule(raw_text="this weekend off", local_now=BASE_NOW, max_horizon_days=1)
+    assert rel_we_oob.value.context.issues[0].code is AvailabilityParseIssueCode.DATE_OUT_OF_RANGE
+
+
+@pytest.mark.parametrize(
+    ("raw_text", "expected_code", "expected_token"),
+    [
+        ("+ off on Dec 18", AvailabilityParseIssueCode.CONFLICTING_MODE_AND_OFF, "off"),
+        ("Dec 18 11 noon-5pm", AvailabilityParseIssueCode.INVALID_TIME_VALUE, "11 noon"),
+        ("Dec 18 9pm-12:30 midnight", AvailabilityParseIssueCode.INVALID_TIME_VALUE, "12:30 midnight"),
+        ("-", AvailabilityParseIssueCode.SYNTAX_ERROR, "-"),
+        (".", AvailabilityParseIssueCode.SYNTAX_ERROR, "."),
+        ("next weekdays 6-11pm", AvailabilityParseIssueCode.WEEKDAY_NOT_ALLOWED_IN_SPECIAL, "weekdays"),
+        ("next every day 6-11pm", AvailabilityParseIssueCode.WEEKDAY_NOT_ALLOWED_IN_SPECIAL, "every day"),
+    ],
+)
+def test_parse_special_rejects_invalid_extended_natural_language_patterns(
+    raw_text: str,
+    expected_code: AvailabilityParseIssueCode,
+    expected_token: str | None,
+):
+    with pytest.raises(AvailabilityError) as exc_info:
+        parse_special_availability_schedule(raw_text=raw_text, local_now=BASE_NOW)
+
+    err = exc_info.value
+    assert err.code is AvailabilityErrorCode.INVALID_SCHEDULE
+    assert len(err.context.issues) == 1
+    issue = err.context.issues[0]
+    assert issue.code is expected_code
+    assert issue.token == expected_token

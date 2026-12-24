@@ -16,6 +16,8 @@ from services.availability._date_parsing import (
     resolve_date_endpoint,
 )
 from services.availability._time_parsing import (
+    AT_PATTERN,
+    ON_PATTERN,
     SINGULAR_DAY_PATTERN_ALTS,
     TIME_12H_PATTERN,
     TIME_ATOM_TYPES,
@@ -74,9 +76,12 @@ FIND_TIME_GRAMMAR: Final[str] = rf"""
 
 {DATE_ENDPOINT_GRAMMAR_RULES}
 
+    // Match "12 noon" / "12:00 midnight" in the grammar so day numbers like "Dec 12 noon" aren't stolen.
     ?explicit_time_atom: TIME_12H -> time_12h
                        | TIME_COLON -> time_colon
                        | TIME_WORD -> time_word
+                       | INT TIME_WORD -> prefixed_time_word
+                       | TIME_COLON TIME_WORD -> prefixed_time_word
 
     ?time_atom: explicit_time_atom
               | INT -> time_bare
@@ -84,8 +89,8 @@ FIND_TIME_GRAMMAR: Final[str] = rf"""
 {build_date_endpoint_terminals(weekday_alts=SINGULAR_DAY_PATTERN_ALTS)}
     NEXT.5: /(?<![A-Za-z0-9])next(?![A-Za-z0-9])/i
     THIS.5: /(?<![A-Za-z0-9])this(?![A-Za-z0-9])/i
-    _AT.5: /(?<![A-Za-z0-9])at(?![A-Za-z0-9])/i
-    _ON.5: /(?<![A-Za-z0-9])on(?![A-Za-z0-9])/i
+    _AT.5: {AT_PATTERN}
+    _ON.5: {ON_PATTERN}
     TIME_WORD.3: {TIME_WORD_PATTERN}
     TIME_12H.3: {TIME_12H_PATTERN}
     TIME_COLON.3: {TIME_COLON_PATTERN}

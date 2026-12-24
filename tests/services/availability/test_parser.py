@@ -673,3 +673,219 @@ def test_parse_reports_exact_rule_count_and_validates_bounds():
         format_day_group_label(days=[7])
     with pytest.raises(ValueError, match="integer"):
         format_day_group_label(days=[True])
+
+
+def test_parse_natural_language_from_and_leading_and():
+    raw_text = (
+        "Tuesday from 8 am to 9 pm\n"
+        "Wednesday from 8 am to 9 pm\n"
+        "Thursday from 8 am to 5 pm\n"
+        "Friday from 4 pm to 10 pm\n"
+        "Saturday from 7 am to 9 pm\n"
+        "and sunday from 7 am to 9 pm"
+    )
+    assert parse_availability_schedule(raw_text=raw_text) == (
+        LocalAvailabilityWindow(day_of_week=Weekday.TUE, start_minute=480, end_minute=1260),
+        LocalAvailabilityWindow(day_of_week=Weekday.WED, start_minute=480, end_minute=1260),
+        LocalAvailabilityWindow(day_of_week=Weekday.THU, start_minute=480, end_minute=1020),
+        LocalAvailabilityWindow(day_of_week=Weekday.FRI, start_minute=960, end_minute=1320),
+        LocalAvailabilityWindow(day_of_week=Weekday.SAT, start_minute=420, end_minute=1260),
+        LocalAvailabilityWindow(day_of_week=Weekday.SUN, start_minute=420, end_minute=1260),
+    )
+
+    assert parse_availability_schedule(raw_text="from Mon to Fri 8am to 5pm") == tuple(
+        LocalAvailabilityWindow(day_of_week=day, start_minute=480, end_minute=1020) for day in range(5)
+    )
+    assert parse_availability_schedule(raw_text="from Mon to Fri from 8am to 5pm") == tuple(
+        LocalAvailabilityWindow(day_of_week=day, start_minute=480, end_minute=1020) for day in range(5)
+    )
+    assert parse_availability_schedule(raw_text="Sat from 8am to 12pm and from 2pm to 6pm") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.SAT, start_minute=480, end_minute=720),
+        LocalAvailabilityWindow(day_of_week=Weekday.SAT, start_minute=840, end_minute=1080),
+    )
+    assert parse_availability_schedule(raw_text="Tue: from 08:30-17:00") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.TUE, start_minute=510, end_minute=1020),
+    )
+    assert parse_availability_schedule(raw_text="Sat 7am-9pm; and Sun 7am-9pm") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.SAT, start_minute=420, end_minute=1260),
+        LocalAvailabilityWindow(day_of_week=Weekday.SUN, start_minute=420, end_minute=1260),
+    )
+    assert parse_availability_schedule(raw_text="Sat 7am-9pm,\n& Sun 7am-9pm") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.SAT, start_minute=420, end_minute=1260),
+        LocalAvailabilityWindow(day_of_week=Weekday.SUN, start_minute=420, end_minute=1260),
+    )
+    assert parse_availability_schedule(raw_text="Mon, Wed, and Fri 8am-5pm") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=480, end_minute=1020),
+        LocalAvailabilityWindow(day_of_week=Weekday.WED, start_minute=480, end_minute=1020),
+        LocalAvailabilityWindow(day_of_week=Weekday.FRI, start_minute=480, end_minute=1020),
+    )
+    assert parse_availability_schedule(raw_text="Mon, Wed, & Fri 8am-5pm") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=480, end_minute=1020),
+        LocalAvailabilityWindow(day_of_week=Weekday.WED, start_minute=480, end_minute=1020),
+        LocalAvailabilityWindow(day_of_week=Weekday.FRI, start_minute=480, end_minute=1020),
+    )
+    assert parse_availability_schedule(raw_text="Mon 8am-10am, 12pm-2pm, and 5pm-8pm") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=480, end_minute=600),
+        LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=720, end_minute=840),
+        LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=1020, end_minute=1200),
+    )
+    assert parse_availability_schedule(raw_text="Mon 8am-5pm, Tue 8am-5pm, and Wed 8am-5pm") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=480, end_minute=1020),
+        LocalAvailabilityWindow(day_of_week=Weekday.TUE, start_minute=480, end_minute=1020),
+        LocalAvailabilityWindow(day_of_week=Weekday.WED, start_minute=480, end_minute=1020),
+    )
+    assert parse_availability_schedule(raw_text="Mon 8am-5pm, Tue 8am-5pm, & Wed 8am-5pm") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=480, end_minute=1020),
+        LocalAvailabilityWindow(day_of_week=Weekday.TUE, start_minute=480, end_minute=1020),
+        LocalAvailabilityWindow(day_of_week=Weekday.WED, start_minute=480, end_minute=1020),
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw_text", "expected_code", "expected_token"),
+    [
+        ("from 8am to 5pm", AvailabilityParseIssueCode.MISSING_DAYS, None),
+        ("and 8am to 5pm", AvailabilityParseIssueCode.MISSING_DAYS, None),
+        ("Mon from 8am", AvailabilityParseIssueCode.INCOMPLETE_TIME_RANGE, "8am"),
+        ("Mon from 8am to", AvailabilityParseIssueCode.INCOMPLETE_TIME_RANGE, "8am"),
+        ("Mon from", AvailabilityParseIssueCode.SYNTAX_ERROR, "from"),
+        ("and", AvailabilityParseIssueCode.SYNTAX_ERROR, "and"),
+        ("&", AvailabilityParseIssueCode.SYNTAX_ERROR, "&"),
+        ("from", AvailabilityParseIssueCode.SYNTAX_ERROR, "from"),
+        ("and and Mon 6-11pm", AvailabilityParseIssueCode.SYNTAX_ERROR, "and"),
+        ("Mon 6-11pm and", AvailabilityParseIssueCode.SYNTAX_ERROR, "and"),
+        ("Mon 6-11pm, and", AvailabilityParseIssueCode.SYNTAX_ERROR, "and"),
+        ("Mon, , and Tue 6-11pm", AvailabilityParseIssueCode.SYNTAX_ERROR, ","),
+        ("from Mon 6-11pm", AvailabilityParseIssueCode.SYNTAX_ERROR, "6"),
+    ],
+)
+def test_parse_rejects_invalid_from_and_and_patterns(
+    raw_text: str,
+    expected_code: AvailabilityParseIssueCode,
+    expected_token: str | None,
+):
+    with pytest.raises(AvailabilityError) as exc_info:
+        parse_availability_schedule(raw_text=raw_text)
+
+    err = exc_info.value
+    assert err.code is AvailabilityErrorCode.INVALID_SCHEDULE
+    assert len(err.context.issues) == 1
+    issue = err.context.issues[0]
+    assert issue.code is expected_code
+    assert issue.token == expected_token
+
+
+def test_parse_extended_natural_language_inputs():
+    # until / till / til
+    expected_evening = (LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=480, end_minute=1020),)
+    for sample in (
+        "Mon 8am until 5pm",
+        "Mon 8am till 5pm",
+        "Mon 8am til 5pm",
+        "Mon between 8am and 5pm",
+        "Mon between 8am to 5pm",
+        "Mon starting 8am until 5pm",
+        "Mon starting at 8am to 5pm",
+        "Mon at 8am until 5pm",
+        "on Mon from 8am to 5pm",
+        "every Monday from 8am to 5pm",
+        "- Mon 8am-5pm",
+        "* Mon 8am-5pm",
+        "*Mon 8am-5pm",
+        "• Mon 8am-5pm",
+        "Mon 8am-5pm.",
+        "8am to 5pm on Monday",
+        "8am to 5pm on Monday.",
+    ):
+        assert parse_availability_schedule(raw_text=sample) == expected_evening
+
+    # between for day ranges and chained windows
+    assert parse_availability_schedule(raw_text="between Mon and Fri 8am-5pm") == tuple(
+        LocalAvailabilityWindow(day_of_week=day, start_minute=480, end_minute=1020) for day in range(5)
+    )
+    assert parse_availability_schedule(raw_text="Mon between 8am and 12pm, between 2pm and 5pm") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=480, end_minute=720),
+        LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=840, end_minute=1020),
+    )
+
+    # all-day, 12 noon, 12:00 noon, 12 midnight, 12:00 midnight
+    assert parse_availability_schedule(raw_text="Sun all-day") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.SUN, start_minute=0, end_minute=1440),
+    )
+    assert parse_availability_schedule(raw_text="all day on Sun") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.SUN, start_minute=0, end_minute=1440),
+    )
+    assert parse_availability_schedule(raw_text="24/7 on weekends") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.SAT, start_minute=0, end_minute=1440),
+        LocalAvailabilityWindow(day_of_week=Weekday.SUN, start_minute=0, end_minute=1440),
+    )
+    assert parse_availability_schedule(raw_text="Mon 12 noon-5pm") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=720, end_minute=1020),
+    )
+    assert parse_availability_schedule(raw_text="Mon 12:00 noon to 5pm") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=720, end_minute=1020),
+    )
+    assert parse_availability_schedule(raw_text="Mon 9pm-12 midnight") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=1260, end_minute=1440),
+    )
+    assert parse_availability_schedule(raw_text="Mon 9pm until 12:00 midnight") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=1260, end_minute=1440),
+    )
+
+    # Time-first multi-window and multi-day
+    assert parse_availability_schedule(raw_text="from 8am to 12pm and 2pm to 5pm on Mon, Wed, and Fri") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=480, end_minute=720),
+        LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=840, end_minute=1020),
+        LocalAvailabilityWindow(day_of_week=Weekday.WED, start_minute=480, end_minute=720),
+        LocalAvailabilityWindow(day_of_week=Weekday.WED, start_minute=840, end_minute=1020),
+        LocalAvailabilityWindow(day_of_week=Weekday.FRI, start_minute=480, end_minute=720),
+        LocalAvailabilityWindow(day_of_week=Weekday.FRI, start_minute=840, end_minute=1020),
+    )
+    assert parse_availability_schedule(raw_text="6-11pm every weekday") == tuple(
+        LocalAvailabilityWindow(day_of_week=day, start_minute=1080, end_minute=1380) for day in range(5)
+    )
+    for daily_sample in ("6-11pm every day", "6-11pm everyday", "6-11pm daily"):
+        assert parse_availability_schedule(raw_text=daily_sample) == tuple(
+            LocalAvailabilityWindow(day_of_week=day, start_minute=1080, end_minute=1380) for day in range(7)
+        )
+    for all_day_daily in ("all day every day", "24/7 every day"):
+        assert parse_availability_schedule(raw_text=all_day_daily) == tuple(
+            LocalAvailabilityWindow(day_of_week=day, start_minute=0, end_minute=1440) for day in range(7)
+        )
+    # Trailing period coexisting with p.m.
+    assert parse_availability_schedule(raw_text="Mon 1:00 p.m. to 6:30 p.m.") == (
+        LocalAvailabilityWindow(day_of_week=Weekday.MON, start_minute=780, end_minute=1110),
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw_text", "expected_code", "expected_token"),
+    [
+        ("Mon 11 noon-5pm", AvailabilityParseIssueCode.INVALID_TIME_VALUE, "11 noon"),
+        ("Mon 12:30 noon-5pm", AvailabilityParseIssueCode.INVALID_TIME_VALUE, "12:30 noon"),
+        ("Mon 9pm-11 midnight", AvailabilityParseIssueCode.INVALID_TIME_VALUE, "11 midnight"),
+        ("off on Sun", AvailabilityParseIssueCode.UNAVAILABLE_KEYWORD_NOT_SUPPORTED, "off"),
+        ("off every day", AvailabilityParseIssueCode.UNAVAILABLE_KEYWORD_NOT_SUPPORTED, "off"),
+        ("-", AvailabilityParseIssueCode.SYNTAX_ERROR, "-"),
+        ("- ,", AvailabilityParseIssueCode.SYNTAX_ERROR, "-"),
+        ("- ; Mon 6-11pm", AvailabilityParseIssueCode.SYNTAX_ERROR, "-"),
+        ("* ; Mon 6-11pm", AvailabilityParseIssueCode.SYNTAX_ERROR, "*"),
+        (".", AvailabilityParseIssueCode.SYNTAX_ERROR, "."),
+        ("Mon 6-11pm..", AvailabilityParseIssueCode.SYNTAX_ERROR, "."),
+        ("6-11pm, Mon 1-5pm", AvailabilityParseIssueCode.MISSING_DAYS, None),
+    ],
+)
+def test_parse_rejects_invalid_extended_natural_language_patterns(
+    raw_text: str,
+    expected_code: AvailabilityParseIssueCode,
+    expected_token: str | None,
+):
+    with pytest.raises(AvailabilityError) as exc_info:
+        parse_availability_schedule(raw_text=raw_text)
+
+    err = exc_info.value
+    assert err.code is AvailabilityErrorCode.INVALID_SCHEDULE
+    assert len(err.context.issues) == 1
+    issue = err.context.issues[0]
+    assert issue.code is expected_code
+    assert issue.token == expected_token
