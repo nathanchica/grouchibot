@@ -10,22 +10,10 @@ from services.server_config.daily_levelup import (
     DailyLevelupConfigStatus,
     resolve_daily_levelup_status,
 )
-from views.server_config.formatting import format_role_ids_display
+from views.server_config.formatting import format_channel_permission_names, format_role_ids_display
 
 DAILY_LEVELUP_SAVE_ERROR: Final[str] = "Failed to save daily level-up configuration. Please try again later."
 DAILY_LEVELUP_PREVIEW_ERROR: Final[str] = "Failed to render daily level-up preview. Please try again later."
-
-_PERMISSION_LABELS: Final[dict[str, str]] = {
-    "send_messages": "Send Messages",
-    "send_messages_in_threads": "Send Messages in Threads",
-    "embed_links": "Embed Links",
-    "attach_files": "Attach Files",
-}
-
-
-def format_daily_levelup_permission_names(*, missing_permissions: Sequence[str]) -> str:
-    """Formats internal Discord permission attribute names into readable labels."""
-    return ", ".join(_PERMISSION_LABELS.get(perm, perm.replace("_", " ").title()) for perm in missing_permissions)
 
 
 def format_daily_levelup_status_display(*, config: ServerDailyLevelupConfig | None) -> str:
@@ -58,7 +46,7 @@ def format_daily_levelup_status_warning(
         warnings.append("**Incomplete:** select an announcement channel to enable posting.")
 
     if missing_permissions:
-        perm_names = format_daily_levelup_permission_names(missing_permissions=missing_permissions)
+        perm_names = format_channel_permission_names(missing_permissions=missing_permissions)
         warnings.append(f"**Warning:** I am missing channel permissions in the selected channel: {perm_names}.")
 
     return "\n".join(warnings) if warnings else None
@@ -167,7 +155,7 @@ def build_daily_levelup_config_embed(
             name="Channel Permissions Warning",
             value=(
                 "Missing required permissions in the selected channel: "
-                f"{format_daily_levelup_permission_names(missing_permissions=missing_permissions)}"
+                f"{format_channel_permission_names(missing_permissions=missing_permissions)}"
             ),
             inline=False,
         )

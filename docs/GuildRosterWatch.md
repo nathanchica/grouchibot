@@ -1,5 +1,3 @@
-<!-- public-docs: ignore -->
-
 # Guild Roster Watch Guide
 
 Every day right after **Midnight UTC (`00:00 UTC` / 4:00 PM PST)**, **grouchibot** can automatically check your server's registered Windia MapleStory guilds on **ClassicRank** and post a summary in your configured channel listing any characters who left those guilds since the last check.
