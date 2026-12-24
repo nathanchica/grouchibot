@@ -91,6 +91,11 @@ class RotationV2ErrorCode(StrEnum):
     CLAIM_ALREADY_HOLDER = "rotation_claim_already_holder"
     CLAIM_EXCEEDS_GAP = "rotation_claim_exceeds_gap"
     CLAIM_USER_CONFLICT = "rotation_claim_user_conflict"
+    WHEN_OUTSIDE_HORIZON = "rotation_when_outside_horizon"
+    ASSIGN_USER_CONFLICT = "rotation_assign_user_conflict"
+    SLOT_ALREADY_OPEN = "rotation_slot_already_open"
+    SWAP_SAME_SLOT = "rotation_swap_same_slot"
+    SWAP_NO_ACTIVE_HOLDER = "rotation_swap_no_active_holder"
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +133,12 @@ class RotationV2ErrorContext:
     start_utc: datetime | None = None
     end_utc: datetime | None = None
     conflict_rotation_id: UUID | None = None
+    conflict_slot_id: UUID | None = None
+    conflict_slot_name: str | None = None
+    conflict_team_name: str | None = None
+    second_slot_id: UUID | None = None
+    second_slot_name: str | None = None
+    second_team_name: str | None = None
     duration_reason: RotationDurationErrorReason | None = None
     raw_value: str | None = None
 
@@ -866,5 +877,116 @@ class RotationV2ServiceError(ServiceError[RotationV2ErrorCode, RotationV2ErrorCo
                 conflict_rotation_id=conflict_rotation_id,
                 conflict_alias=conflict_alias,
                 alias=alias,
+            ),
+        )
+
+    @classmethod
+    def when_outside_horizon(
+        cls,
+        *,
+        alias: str | None = None,
+        start_utc: datetime | None = None,
+        end_utc: datetime | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.WHEN_OUTSIDE_HORIZON,
+            context=RotationV2ErrorContext(
+                alias=alias,
+                start_utc=start_utc,
+                end_utc=end_utc,
+            ),
+        )
+
+    @classmethod
+    def assign_user_conflict(
+        cls,
+        *,
+        user_id: int,
+        start_utc: datetime | None = None,
+        conflict_rotation_id: UUID | None = None,
+        conflict_alias: str | None = None,
+        conflict_slot_id: UUID | None = None,
+        conflict_slot_name: str | None = None,
+        conflict_team_name: str | None = None,
+        alias: str | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.ASSIGN_USER_CONFLICT,
+            context=RotationV2ErrorContext(
+                user_id=user_id,
+                start_utc=start_utc,
+                conflict_rotation_id=conflict_rotation_id,
+                conflict_alias=conflict_alias,
+                conflict_slot_id=conflict_slot_id,
+                conflict_slot_name=conflict_slot_name,
+                conflict_team_name=conflict_team_name,
+                alias=alias,
+            ),
+        )
+
+    @classmethod
+    def slot_already_open(
+        cls,
+        *,
+        alias: str | None = None,
+        team_name: str | None = None,
+        slot_id: UUID | None = None,
+        slot_name: str | None = None,
+        start_utc: datetime | None = None,
+        end_utc: datetime | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.SLOT_ALREADY_OPEN,
+            context=RotationV2ErrorContext(
+                alias=alias,
+                team_name=team_name,
+                slot_id=slot_id,
+                slot_name=slot_name,
+                start_utc=start_utc,
+                end_utc=end_utc,
+            ),
+        )
+
+    @classmethod
+    def swap_same_slot(
+        cls,
+        *,
+        alias: str | None = None,
+        team_name: str | None = None,
+        slot_id: UUID | None = None,
+        slot_name: str | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.SWAP_SAME_SLOT,
+            context=RotationV2ErrorContext(
+                alias=alias,
+                team_name=team_name,
+                slot_id=slot_id,
+                slot_name=slot_name,
+            ),
+        )
+
+    @classmethod
+    def swap_no_active_holder(
+        cls,
+        *,
+        alias: str | None = None,
+        slot_id: UUID | None = None,
+        slot_name: str | None = None,
+        team_name: str | None = None,
+        second_slot_id: UUID | None = None,
+        second_slot_name: str | None = None,
+        second_team_name: str | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationV2ErrorCode.SWAP_NO_ACTIVE_HOLDER,
+            context=RotationV2ErrorContext(
+                alias=alias,
+                slot_id=slot_id,
+                slot_name=slot_name,
+                team_name=team_name,
+                second_slot_id=second_slot_id,
+                second_slot_name=second_slot_name,
+                second_team_name=second_team_name,
             ),
         )

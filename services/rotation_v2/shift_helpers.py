@@ -12,12 +12,18 @@ from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.constants import (
     BLOCK_DURATION_SECONDS,
     RotationBlockState,
+    RotationPlaytimeEndReason,
     RotationWakeKind,
 )
 from data.rotation_v2.grid import BLOCK_STEP, ceil_30m, floor_30m, require_30m_grid
 from data.rotation_v2.protocols import RotationUnitOfWork
-from data.rotation_v2.types import RotationBlockRecord, RotationRecord, RotationSlotRecord
-from data.rotation_v2.validators import GetBlocksInput, UpdateBlocksStateInput
+from data.rotation_v2.types import (
+    RotationBlockRecord,
+    RotationPlaytimeSessionRecord,
+    RotationRecord,
+    RotationSlotRecord,
+)
+from data.rotation_v2.validators import GetBlocksInput, GetRotationInput, UpdateBlocksStateInput
 from services.availability.find_parser import parse_availability_find_time
 from services.rotation_v2.constants import (
     CHECKIN_LEAD_MINUTES,
@@ -30,6 +36,7 @@ from services.rotation_v2.effects import SchedulerWakeEffect
 from services.rotation_v2.eligibility import LoadedSchedulingCandidates
 from services.rotation_v2.errors import RotationDurationErrorReason, RotationV2ServiceError
 from services.rotation_v2.grid import compute_auto_schedule_start_utc, order_slots_with_teams
+from services.rotation_v2.playtime import close_playtime_session_in_uow, trace_session_continuity
 from services.rotation_v2.scheduling import PreloadedRotationCandidates
 from utils.duration import DurationErrorCode, InvalidDurationError, parse_duration
 from utils.validation import is_strict_int
@@ -295,6 +302,36 @@ def parse_cover_duration(
     return ParsedCoverDuration(block_count=max(1, block_count), cover_all=False)
 
 
+def parse_shift_duration_blocks(
+    *,
+    raw_duration: str | None,
+    start_block_utc: datetime,
+    timezone: str | ZoneInfo | None = None,
+    default_blocks: int = 1,
+) -> int:
+    """Parses a fixed shift duration (relative round-up or `until`), rejecting `all`."""
+    if not is_strict_int(default_blocks) or not (1 <= default_blocks <= MAX_SHIFT_BLOCKS):
+        raise ValueError(f"default_blocks must be between 1 and {MAX_SHIFT_BLOCKS}")
+    if raw_duration is None or not raw_duration.strip():
+        return default_blocks
+
+    cleaned = " ".join(raw_duration.strip().split())
+    if cleaned.lower() == "all":
+        raise RotationV2ServiceError.invalid_duration(
+            reason=RotationDurationErrorReason.UNPARSEABLE,
+            raw_value=cleaned,
+            max_hours=MAX_SHIFT_DURATION_HOURS,
+        )
+
+    parsed = parse_cover_duration(
+        raw_duration=cleaned,
+        start_block_utc=start_block_utc,
+        timezone=timezone,
+    )
+    assert parsed.block_count is not None
+    return parsed.block_count
+
+
 def parse_claim_duration_blocks(*, raw_duration: str) -> int:
     """Parses a claim duration, dropping partial overhangs beyond full 30-minute blocks."""
     cleaned = " ".join(raw_duration.strip().split())
@@ -337,6 +374,97 @@ def walk_contiguous_user_shift_blocks(
         collected.append(block)
         cursor += BLOCK_STEP
     return tuple(collected)
+
+
+def find_earliest_stint_end(
+    *,
+    slot_map: Mapping[datetime, RotationBlockRecord],
+    user_id: int,
+    stint_start_utc: datetime,
+    stint_end_utc: datetime,
+    horizon_end_utc: datetime,
+) -> datetime:
+    """Finds the next `PLAYTIME_BOUNDARY` timestamp after a newly started active stint."""
+    cursor = stint_end_utc
+    while cursor < horizon_end_utc:
+        next_block = slot_map.get(cursor)
+        if (
+            next_block is None
+            or next_block.user_id != user_id
+            or next_block.state is RotationBlockState.UNCONFIRMED
+            or next_block.starts_new_stint
+        ):
+            break
+        cursor += BLOCK_STEP
+    return max(stint_start_utc + BLOCK_STEP, cursor)
+
+
+async def resolve_conflict_alias_in_uow(
+    *,
+    uow: RotationUnitOfWork,
+    server_id: int,
+    locked_rotation: RotationRecord,
+    conflict_rotation_id: UUID | None,
+) -> str | None:
+    """Looks up the conflicting rotation's alias for user-facing error context."""
+    if conflict_rotation_id is None:
+        return None
+    if conflict_rotation_id == locked_rotation.id:
+        return locked_rotation.alias
+    other = await uow.rotations.get(GetRotationInput(server_id=server_id, rotation_id=conflict_rotation_id))
+    return other.alias if other is not None else None
+
+
+async def close_stale_session_at_continuity_end_in_uow(
+    *,
+    uow: RotationUnitOfWork,
+    server_id: int,
+    rotation_id: UUID,
+    session: RotationPlaytimeSessionRecord,
+    slot_map: Mapping[datetime, RotationBlockRecord],
+    lookback_start: datetime,
+    current_block: datetime,
+    now_utc: datetime,
+) -> RotationPlaytimeSessionRecord:
+    """Closes a stale un-reconciled session at its true continuity end so handoffs never over-credit."""
+    if session.slot_id is None:
+        return await close_playtime_session_in_uow(
+            uow=uow,
+            session=session,
+            ended_at=min(now_utc, current_block),
+            end_reason=RotationPlaytimeEndReason.SHIFT_ENDED,
+        )
+    session_floor = floor_30m(ts=ensure_utc_datetime(session.started_at))
+    trace_map = slot_map
+    if session_floor < lookback_start or not slot_map:
+        fetch_start = min(session_floor, current_block)
+        if fetch_start < current_block:
+            session_blocks = await uow.schedule.get_blocks(
+                GetBlocksInput(
+                    rotation_id=rotation_id,
+                    server_id=server_id,
+                    start_utc=fetch_start,
+                    end_utc=current_block,
+                    slot_id=session.slot_id,
+                )
+            )
+            trace_map = {
+                **{ensure_utc_datetime(block.block_start_utc): block for block in session_blocks},
+                **slot_map,
+            }
+    trace_keys = {(session.slot_id, tick): block for tick, block in trace_map.items()}
+    natural_end, _ = trace_session_continuity(
+        blocks_by_key=trace_keys,
+        session=session,
+        current_block=current_block,
+        now_utc=now_utc,
+    )
+    return await close_playtime_session_in_uow(
+        uow=uow,
+        session=session,
+        ended_at=natural_end,
+        end_reason=RotationPlaytimeEndReason.SHIFT_ENDED,
+    )
 
 
 async def revert_returning_tail_to_unconfirmed_in_uow(

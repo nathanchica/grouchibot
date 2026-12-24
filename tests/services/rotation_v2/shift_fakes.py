@@ -17,6 +17,7 @@ from data.rotation_v2.constants import (
     RotationStatus,
 )
 from data.rotation_v2.errors import (
+    RotationBlockConflictError,
     RotationExclusivityConflictKind,
     RotationFillConflictKind,
     RotationFillRequestConflictError,
@@ -291,6 +292,8 @@ def build_shift_uow_factory(
     other_rotations: tuple[RotationRecord, ...] = (),
     teams: tuple[RotationTeamRecord, ...] = (),
     slots: tuple[RotationSlotRecord, ...] = (),
+    other_teams: tuple[RotationTeamRecord, ...] = (),
+    other_slots: tuple[RotationSlotRecord, ...] = (),
     members: tuple[RotationMemberRecord, ...] = (),
     leaders: tuple[RotationLeaderRecord, ...] = (),
     blocks: list[RotationBlockRecord] | None = None,
@@ -344,8 +347,25 @@ def build_shift_uow_factory(
             return tuple(sorted(rows, key=lambda item: (item.block_start_utc, item.slot_id)))
 
         async def _upsert_blocks(payload: Any) -> tuple[RotationBlockRecord, ...]:
+            # Enforce PostgreSQL non-deferrable (server_id, user_id, block_start_utc) uniqueness
+            # against existing blocks on other slots/rotations and within the batch itself.
+            staged: dict[tuple[UUID, datetime], RotationBlockRecord] = dict(state["blocks"])
             written: list[RotationBlockRecord] = []
             for write in payload.blocks:
+                for existing in (*staged.values(), *state["other_blocks"]):
+                    if (
+                        existing.server_id == payload.server_id
+                        and existing.user_id == write.user_id
+                        and existing.block_start_utc == write.block_start_utc
+                        and existing.slot_id != write.slot_id
+                    ):
+                        raise RotationBlockConflictError(
+                            block_start_utc=write.block_start_utc,
+                            conflict_kind=RotationExclusivityConflictKind.SERVER_USER,
+                            user_id=write.user_id,
+                            slot_id=existing.slot_id,
+                            conflict_rotation_id=existing.rotation_id,
+                        )
                 row = RotationBlockRecord(
                     slot_id=write.slot_id,
                     block_start_utc=write.block_start_utc,
@@ -358,8 +378,9 @@ def build_shift_uow_factory(
                     created_at=payload.curr_time,
                     updated_at=payload.curr_time,
                 )
-                state["blocks"][(write.slot_id, write.block_start_utc)] = row
+                staged[(write.slot_id, write.block_start_utc)] = row
                 written.append(row)
+            state["blocks"] = staged
             return tuple(written)
 
         async def _delete_blocks(payload: Any) -> tuple[RotationBlockRecord, ...]:
@@ -637,6 +658,22 @@ def build_shift_uow_factory(
         async def _rollback() -> None:
             state["rollbacks"] += 1
 
+        async def _list_teams(*, server_id: int, rotation_id: UUID) -> tuple[RotationTeamRecord, ...]:
+            del server_id
+            return tuple(team for team in (*teams, *other_teams) if team.rotation_id == rotation_id)
+
+        async def _get_slot(
+            *,
+            server_id: int,
+            rotation_id: UUID,
+            slot_id: UUID,
+        ) -> RotationSlotRecord | None:
+            del server_id
+            return next(
+                (slot for slot in (*slots, *other_slots) if slot.rotation_id == rotation_id and slot.id == slot_id),
+                None,
+            )
+
         uow = _FakeUow(
             rotations=SimpleNamespace(
                 get=guard_post_commit(
@@ -656,8 +693,17 @@ def build_shift_uow_factory(
                 ),
             ),
             structure=SimpleNamespace(
-                list_teams=guard_post_commit("structure.list_teams", lambda: committed, AsyncMock(return_value=teams)),
+                list_teams=guard_post_commit(
+                    "structure.list_teams",
+                    lambda: committed,
+                    AsyncMock(side_effect=_list_teams),
+                ),
                 list_slots=guard_post_commit("structure.list_slots", lambda: committed, AsyncMock(return_value=slots)),
+                get_slot=guard_post_commit(
+                    "structure.get_slot",
+                    lambda: committed,
+                    AsyncMock(side_effect=_get_slot),
+                ),
             ),
             roster=SimpleNamespace(
                 list_leaders=guard_post_commit(

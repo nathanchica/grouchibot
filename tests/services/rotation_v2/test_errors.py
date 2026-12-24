@@ -260,3 +260,65 @@ def test_interactive_shift_service_error_constructors_and_codes():
     assert conflict.code is RotationV2ErrorCode.CLAIM_USER_CONFLICT
     assert conflict.context.conflict_rotation_id == rot_id
     assert conflict.context.conflict_alias == "other"
+
+
+def test_override_service_error_constructors_and_codes():
+    rot_id = uuid4()
+    slot_id = uuid4()
+    second_slot_id = uuid4()
+    start = datetime(2026, 12, 23, 8, 0, tzinfo=UTC)
+    end = datetime(2026, 12, 23, 9, 0, tzinfo=UTC)
+
+    outside = RotationV2ServiceError.when_outside_horizon(alias="main", start_utc=start, end_utc=end)
+    assert outside.code is RotationV2ErrorCode.WHEN_OUTSIDE_HORIZON
+    assert outside.context.start_utc == start
+    assert outside.context.end_utc == end
+
+    assign_conflict = RotationV2ServiceError.assign_user_conflict(
+        user_id=42,
+        start_utc=start,
+        conflict_rotation_id=rot_id,
+        conflict_alias="other",
+        conflict_slot_id=slot_id,
+        conflict_slot_name="Top",
+        conflict_team_name="ch19",
+        alias="main",
+    )
+    assert assign_conflict.code is RotationV2ErrorCode.ASSIGN_USER_CONFLICT
+    assert assign_conflict.context.conflict_slot_id == slot_id
+    assert assign_conflict.context.conflict_slot_name == "Top"
+    assert assign_conflict.context.conflict_team_name == "ch19"
+
+    already_open = RotationV2ServiceError.slot_already_open(
+        alias="main",
+        team_name="ch19",
+        slot_id=slot_id,
+        slot_name="Top",
+        start_utc=start,
+        end_utc=end,
+    )
+    assert already_open.code is RotationV2ErrorCode.SLOT_ALREADY_OPEN
+    assert already_open.context.slot_name == "Top"
+
+    same_slot = RotationV2ServiceError.swap_same_slot(
+        alias="main",
+        team_name="ch19",
+        slot_id=slot_id,
+        slot_name="Top",
+    )
+    assert same_slot.code is RotationV2ErrorCode.SWAP_SAME_SLOT
+    assert same_slot.context.slot_id == slot_id
+
+    no_holder = RotationV2ServiceError.swap_no_active_holder(
+        alias="main",
+        slot_id=slot_id,
+        slot_name="Top",
+        team_name="ch19",
+        second_slot_id=second_slot_id,
+        second_slot_name="Bottom",
+        second_team_name="ch20",
+    )
+    assert no_holder.code is RotationV2ErrorCode.SWAP_NO_ACTIVE_HOLDER
+    assert no_holder.context.second_slot_id == second_slot_id
+    assert no_holder.context.second_slot_name == "Bottom"
+    assert no_holder.context.second_team_name == "ch20"

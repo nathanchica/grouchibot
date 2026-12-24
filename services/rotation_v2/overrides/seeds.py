@@ -1,4 +1,4 @@
-"""Rotation v2 leader override services (currently stopped-state pre-start seeds)."""
+"""Pre-start seed leader override services for stopped rotation v2 slots."""
 
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -7,11 +7,7 @@ from data.common.validators import validate_positive_snowflake
 from data.rotation_v2.constants import RotationStatus
 from data.rotation_v2.errors import RotationSlotSeedConflictError
 from data.rotation_v2.protocols import RotationUnitOfWork, RotationUnitOfWorkFactory
-from data.rotation_v2.types import (
-    RotationRecord,
-    RotationSlotRecord,
-    RotationTeamRecord,
-)
+from data.rotation_v2.types import RotationRecord, RotationSlotRecord, RotationTeamRecord
 from data.rotation_v2.uow import run_uow_with_retry
 from data.rotation_v2.validators import SetSlotSeedInput
 from services.rotation_v2.common import (
@@ -249,6 +245,7 @@ async def clear_slot_seed(
     """Clears a pre-start seed from a stopped rotation slot if one is set."""
     build_get_rotation_input(server_id=server_id, ref=rotation)
 
+    # Lock rotation row to prevent starting mid-clear or racing with another seed change.
     async def _operation(uow: RotationUnitOfWork) -> ClearSlotSeedResult:
         now = resolve_utc_now(curr_time=now_utc)
         locked = await resolve_rotation_in_uow(
