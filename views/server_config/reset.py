@@ -9,6 +9,7 @@ from services.context import GuildContext
 from services.server_config.actions import reset_server_config
 from services.server_config.daily_levelup import reset_daily_levelup_config
 from services.server_config.errors import ServerConfigError
+from services.server_config.guild_roster_watch import reset_guild_roster_watch_config
 from utils.interactions import send_ephemeral_notice
 from views.common import (
     ViewContext,
@@ -26,6 +27,10 @@ from views.server_config.formatting import (
     SERVER_CONFIG_SAVE_ERROR,
     build_server_config_embed,
     format_server_config_error_message,
+)
+from views.server_config.guild_roster_watch_formatting import (
+    GUILD_ROSTER_WATCH_SAVE_ERROR,
+    build_guild_roster_watch_config_embed,
 )
 
 logger = logging.getLogger(__name__)
@@ -224,6 +229,39 @@ class DailyLevelupResetConfirmView(_BaseConfigResetConfirmView):
             embed_color=self.embed_color,
             title="Daily Level-Up Settings Reset",
             description="Daily level-up settings have been cleared and announcements are now disabled.",
+        )
+
+    async def _invoke_on_confirmed(self, *, reset_result: None) -> None:
+        if self.on_confirmed is not None:
+            await self.on_confirmed()
+
+
+class GuildRosterWatchResetConfirmView(_BaseConfigResetConfirmView):
+    """Confirmation view with Confirm Reset and Cancel buttons for clearing guild roster watch settings."""
+
+    _cancelled_description = "No changes were made to the guild roster watch settings."
+    _save_error_message = GUILD_ROSTER_WATCH_SAVE_ERROR
+    _log_label = "guild roster watch config"
+
+    def __init__(
+        self,
+        *,
+        view_ctx: ViewContext,
+        on_confirmed: Callable[[], Awaitable[None]] | None = None,
+        timeout: float = SERVER_CONFIG_RESET_TIMEOUT_SECONDS,
+    ):
+        super().__init__(view_ctx=view_ctx, timeout=timeout)
+        self.on_confirmed = on_confirmed
+
+    async def _execute_reset(self, *, ctx: GuildContext, interaction: discord.Interaction) -> None:
+        await reset_guild_roster_watch_config(ctx=ctx)
+
+    def _build_confirmed_embed(self, *, ctx: GuildContext, reset_result: None) -> discord.Embed:
+        return build_guild_roster_watch_config_embed(
+            config=None,
+            embed_color=self.embed_color,
+            title="Guild Roster Watch Settings Reset",
+            description="Guild roster watch settings have been cleared and daily departure checks are now disabled.",
         )
 
     async def _invoke_on_confirmed(self, *, reset_result: None) -> None:

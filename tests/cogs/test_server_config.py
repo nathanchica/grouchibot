@@ -47,6 +47,19 @@ async def test_setup_registers_server_config_cog_and_commands():
     assert daily_edit_cmd is not None and daily_edit_cmd.aliases == ["ui"]
     assert daily_reset_cmd is not None and daily_reset_cmd.aliases == []
 
+    watch_cmd = config_cmd.get_command("guildrosterwatch")
+    assert isinstance(watch_cmd, commands.Group)
+    assert watch_cmd.aliases == ["guildwatch"]
+    assert watch_cmd.invoke_without_command is True
+    assert watch_cmd.case_insensitive is True
+
+    watch_show_cmd = watch_cmd.get_command("show")
+    watch_edit_cmd = watch_cmd.get_command("edit")
+    watch_reset_cmd = watch_cmd.get_command("reset")
+    assert watch_show_cmd is not None and watch_show_cmd.aliases == ["view"]
+    assert watch_edit_cmd is not None and watch_edit_cmd.aliases == ["ui"]
+    assert watch_reset_cmd is not None and watch_reset_cmd.aliases == []
+
 
 @pytest.mark.parametrize(
     ("method_name", "handler_attr", "uses_bot"),
@@ -59,6 +72,10 @@ async def test_setup_registers_server_config_cog_and_commands():
         ("show_daily_levelup_config", "handle_show_daily_levelup_config", False),
         ("edit_daily_levelup_config", "handle_edit_daily_levelup_config", True),
         ("reset_daily_levelup_config", "handle_reset_daily_levelup_config", False),
+        ("guild_roster_watch_group", "handle_guild_roster_watch_config_usage", True),
+        ("show_guild_roster_watch_config", "handle_show_guild_roster_watch_config", False),
+        ("edit_guild_roster_watch_config", "handle_edit_guild_roster_watch_config", True),
+        ("reset_guild_roster_watch_config", "handle_reset_guild_roster_watch_config", False),
     ],
 )
 async def test_config_commands_delegate_to_handlers(method_name: str, handler_attr: str, uses_bot: bool):

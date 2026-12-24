@@ -22,6 +22,21 @@ SELF_LOCKOUT_ERROR: Final[str] = (
 )
 SERVER_CONFIG_SAVE_ERROR: Final[str] = "Failed to save server configuration. Please try again later."
 
+_CHANNEL_PERMISSION_LABELS: Final[dict[str, str]] = {
+    "view_channel": "View Channel",
+    "send_messages": "Send Messages",
+    "send_messages_in_threads": "Send Messages in Threads",
+    "embed_links": "Embed Links",
+    "attach_files": "Attach Files",
+}
+
+
+def format_channel_permission_names(*, missing_permissions: Sequence[str]) -> str:
+    """Formats internal Discord permission attribute names into readable labels."""
+    return ", ".join(
+        _CHANNEL_PERMISSION_LABELS.get(perm, perm.replace("_", " ").title()) for perm in missing_permissions
+    )
+
 
 def format_emoji_display(*, emoji_value: str | None, guild: discord.Guild | None) -> str:
     """Formats a stored Unicode emoji or custom emoji ID for display in config embeds."""
@@ -203,6 +218,7 @@ def build_server_config_embed(
     title: str = "Server Configuration",
     description: str | None = None,
     daily_levelup_status: str | None = None,
+    guild_roster_watch_status: str | None = None,
 ) -> discord.Embed:
     """Builds a summary embed displaying a server's configured settings."""
     embed = discord.Embed(
@@ -246,6 +262,12 @@ def build_server_config_embed(
             value=daily_levelup_status,
             inline=False,
         )
+    if guild_roster_watch_status is not None:
+        embed.add_field(
+            name="Guild Roster Watch",
+            value=guild_roster_watch_status,
+            inline=False,
+        )
     return embed
 
 
@@ -259,7 +281,7 @@ def build_server_config_reset_prompt_embed(
         title="Reset Server Configuration?",
         description=(
             "This will reset core server settings back to their defaults. "
-            "Daily level-up settings are not affected.\n\n"
+            "Daily level-up and guild roster watch settings are not affected.\n\n"
             f"- **Embed Color:** `{config.embed_color.value}` → `{DEFAULT_EMBED_COLOR.value}`\n"
             f"- **Admin Roles:** {format_admin_roles_display(role_ids=config.admin_role_ids, guild=guild)} "
             "→ `None`\n"

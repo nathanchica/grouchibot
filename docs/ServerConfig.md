@@ -24,13 +24,17 @@ Mention the bot followed by `config`. Commands are case-insensitive.
 | Command | Aliases | What it does |
 | :--- | :--- | :--- |
 | `@grouchibot config` | *(none)* | Shows the command usage tree and brief descriptions. |
-| `@grouchibot config show` | `view` | Displays a vertical summary of your server's current settings (plus a compact Daily Level-Up status line). |
+| `@grouchibot config show` | `view` | Displays a vertical summary of your server's current settings (plus compact Daily Level-Up and Guild Roster Watch status lines). |
 | `@grouchibot config edit` | `ui` | Opens an interactive editor card to change core server settings. |
-| `@grouchibot config reset` | *(none)* | Prompts for confirmation, then resets core server settings to defaults (does **not** touch Daily Level-Up settings). |
+| `@grouchibot config reset` | *(none)* | Prompts for confirmation, then resets core server settings to defaults (does **not** touch Daily Level-Up or Guild Roster Watch settings). |
 | `@grouchibot config dailylevelup` | `levelup` | Shows the Daily Level-Up configuration subcommand tree. |
 | `@grouchibot config dailylevelup show` | `view` | Shows the server's Daily Level-Up status, channel, allowed roles, and message. |
 | `@grouchibot config dailylevelup edit` | `ui` | Opens an interactive editor card for Daily Level-Up settings and card preview. |
 | `@grouchibot config dailylevelup reset` | *(none)* | Prompts for confirmation, then clears only Daily Level-Up settings. |
+| `@grouchibot config guildrosterwatch` | `guildwatch` | Shows the Guild Roster Watch configuration subcommand tree. |
+| `@grouchibot config guildrosterwatch show` | `view` | Shows the server's Guild Roster Watch status, channel, and registered guilds (`N/10`). |
+| `@grouchibot config guildrosterwatch edit` | `ui` | Opens an interactive editor card for Guild Roster Watch settings. |
+| `@grouchibot config guildrosterwatch reset` | *(none)* | Prompts for confirmation, then clears only Guild Roster Watch settings. |
 
 ---
 
@@ -98,7 +102,7 @@ Running `@grouchibot config reset` shows a summary of your current core settings
 
 - Click **Confirm Reset** to reset Embed Color to `aqua`, Admin Roles to `None`, Blocked Roles to `None`, Party Divider Role to `Not set`, and both Fame/Defame Emojis to `Not set`.
 - Click **Cancel** to abort without changing anything.
-- **Daily Level-Up settings are kept separate:** `@grouchibot config reset` does not clear your Daily Level-Up channel, allowed roles, or message. Use `@grouchibot config dailylevelup reset` (or **Reset** inside `@grouchibot config dailylevelup edit`) when you only want to reset Daily Level-Up settings.
+- **Daily Level-Up and Guild Roster Watch settings are kept separate:** `@grouchibot config reset` does not clear your Daily Level-Up or Guild Roster Watch settings. Use `@grouchibot config dailylevelup reset` or `@grouchibot config guildrosterwatch reset` (or **Reset** inside their respective editors) when you only want to reset one of those features.
 
 ---
 
@@ -115,6 +119,22 @@ Running `@grouchibot config dailylevelup edit` (or `ui`) opens a dedicated inter
 4. **Preview button:** Renders an ephemeral preview of today's live level-up card (or labeled sample rows if nobody leveled up yet today) using your server's embed color and custom message without posting to the channel or recording a daily post.
 5. **Reset button:** Prompts for ephemeral confirmation and clears only Daily Level-Up settings (disabling daily posts without affecting core server settings).
 6. **Done button:** Closes the editor and disables its controls.
+
+---
+
+## Guild Roster Watch (`@grouchibot config guildrosterwatch`)
+
+Server admins can configure daily `00:00 UTC` Windia guild departure notices using `@grouchibot config guildrosterwatch` (alias: `guildwatch`). See the [Guild Roster Watch Guide](GuildRosterWatch.md) for how baseline capture, departure diffs, `404` guild notices, and scheduling work.
+
+> **Note:** This feature requires ClassicRank API read access configured on the bot host. When unconfigured, all `@grouchibot config guildrosterwatch` commands reply with `This feature is currently disabled.` and `@grouchibot config show` displays `Currently disabled.`
+
+Running `@grouchibot config guildrosterwatch edit` (or `ui`) opens a dedicated interactive card with:
+
+1. **Announcement Channel dropdown:** Select a text channel, announcement channel, or thread (or clear it to disable posting). The editor warns you if the bot lacks **View Channel**, **Send Messages** (or **Send Messages in Threads**), or **Embed Links** in that channel.
+2. **Registered Guilds (`N/10`):** Lists each watched Windia guild on its own row with a **Remove** button that immediately removes that guild and refreshes the card (no extra confirmation prompt).
+3. **Register Guild button:** Opens a modal to enter an exact in-game Windia guild name (disabled once 10/10 guilds are registered). Found guilds open a 60-second ephemeral confirmation card showing guild details and ClassicRank attribution before saving the initial baseline roster; `404` lookups list up to 5 close-match suggestions.
+4. **Reset button:** Prompts for ephemeral confirmation and clears only Guild Roster Watch settings (leaving core server settings and Daily Level-Up settings untouched).
+5. **Done button:** Closes the editor and disables all controls.
 
 ---
 
@@ -156,6 +176,7 @@ The bot will block any **Admin Roles** change or **Reset** that would immediatel
 | **Interactive Editor (`config edit`)** | **5 minutes** of inactivity | Controls are disabled and the card updates to **Server Configuration Editor (Timed Out)**. Interacting with controls resets the timer. |
 | **Emoji Reaction Picker** | **60 seconds** | Returns to the main editor card with *"Timed out waiting for a reaction. No emoji changes were made."* Invalid reactions do **not** reset the 60-second clock. |
 | **Reset Confirmation (`config reset`)** | **60 seconds** | Buttons are disabled and the card updates to **Reset Timed Out**. No changes are made. |
+| **Guild Registration Confirmation (`config guildwatch edit`)** | **60 seconds** | Buttons are disabled and the card updates to **Registration Timed Out**. No guild is added. |
 
 ---
 
@@ -174,6 +195,7 @@ The bot will block any **Admin Roles** change or **Reset** that would immediatel
 | `Cannot set <role> as the party divider role because it is at or above my highest role...` | Move the bot's highest role above the divider role in **Server Settings → Roles**, then select the divider role again. |
 | `Custom emoji ... is not from this server.` | Pick a standard Unicode emoji or a custom emoji uploaded to this server. |
 | `fame_emoji_id and defame_emoji_id must be different` | Choose a different emoji than the one already used for Fame or Defame. |
+| `This feature is currently disabled.` | Shown on `@grouchibot config guildrosterwatch` (`guildwatch`) commands when ClassicRank API access is not configured on the bot host. |
 | `Unable to start the reaction picker here. Please run config edit again in a server text channel.` | The editor could not attach a reaction listener to the message. Run `@grouchibot config edit` again in a regular server text channel where reactions are enabled. |
 | `Something went wrong...` / `Failed to verify...` / `Failed to save...` | The bot's database is unavailable or encountered a temporary error. Wait a moment and try again, or contact the bot host. |
 | `No command called "..." found.` | Check the spelling after `@grouchibot`, or run `@grouchibot config` to see valid subcommands. |

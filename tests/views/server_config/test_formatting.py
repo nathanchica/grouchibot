@@ -174,6 +174,7 @@ def test_build_config_and_reset_prompt_embeds() -> None:
         title="Custom Title",
         description="Details",
         daily_levelup_status="Disabled. Use `config dailylevelup edit`.",
+        guild_roster_watch_status="Currently disabled.",
     )
     assert summary.title == "Custom Title"
     assert summary.description == "Details"
@@ -187,6 +188,7 @@ def test_build_config_and_reset_prompt_embeds() -> None:
         ("Fame Emoji (+1)", "⭐"),
         ("Defame Emoji (-1)", "Custom emoji (`999`, unavailable in this server)"),
         ("Daily Level-Up", "Disabled. Use `config dailylevelup edit`."),
+        ("Guild Roster Watch", "Currently disabled."),
     ]
 
     reset_embed = build_server_config_reset_prompt_embed(config=config, guild=guild)
@@ -194,6 +196,7 @@ def test_build_config_and_reset_prompt_embeds() -> None:
     assert reset_embed.color is not None
     assert reset_embed.color.value == EmbedColor.RED.hex_value
     assert reset_embed.description is not None
+    assert "Daily level-up and guild roster watch settings are not affected." in reset_embed.description
     assert "\u2014" not in reset_embed.description
     assert f"`red` → `{EmbedColor.AQUA.value}`" in reset_embed.description
     assert "<@&111> → `None`" in reset_embed.description

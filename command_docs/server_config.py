@@ -24,6 +24,28 @@ DAILY_LEVELUP_CONFIG_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     ),
 )
 
+GUILD_ROSTER_WATCH_CONFIG_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
+    name="guildrosterwatch",
+    aliases=("guildwatch",),
+    summary="View, edit, or reset daily 00:00 UTC Windia guild roster departure watch settings.",
+    children=(
+        CommandDoc(
+            name="show",
+            aliases=("view",),
+            summary="Show the server's current guild roster watch configuration and status.",
+        ),
+        CommandDoc(
+            name="edit",
+            aliases=("ui",),
+            summary="Open an interactive panel to manage watched guilds and announcement channel.",
+        ),
+        CommandDoc(
+            name="reset",
+            summary="Reset only guild roster watch settings back to defaults (with confirmation).",
+        ),
+    ),
+)
+
 SERVER_CONFIG_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     name="config",
     summary="View or configure server settings for this server.",
@@ -43,5 +65,6 @@ SERVER_CONFIG_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
             summary="Reset all core server settings to defaults (with confirmation).",
         ),
         DAILY_LEVELUP_CONFIG_COMMAND_DOCS,
+        GUILD_ROSTER_WATCH_CONFIG_COMMAND_DOCS,
     ),
 )
