@@ -24,6 +24,7 @@ from services.user_characters.errors import (
     UserCharactersErrorContext,
 )
 from services.user_characters.types import (
+    CharacterOwnerLookupResult,
     FoundCharacterRegistration,
     MissingCharacterRegistration,
     RemoveUserCharacterResult,
@@ -36,6 +37,7 @@ from services.user_characters.types import (
 from utils.constants import GUILD_ONLY_ERROR
 from views.roster import ROSTER_INDEX_PAD_CHAR, CharacterRosterEntry
 from views.user_characters.formatting import (
+    CHARACTER_NOT_REGISTERED_MESSAGE,
     CHARACTER_REGISTER_CONFIRM_PROMPT,
     MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH,
     SERVER_CHARACTERS_HEADER_NAME_MAX_LENGTH,
@@ -52,6 +54,7 @@ from views.user_characters.formatting import (
     format_character_view_details,
     format_character_view_footer,
     format_character_view_header,
+    format_character_who_message,
     format_classicrank_error_message,
     format_server_characters_list_header,
     format_unregistered_member_row,
@@ -855,3 +858,64 @@ def test_unregistered_members_formatting_helpers() -> None:
     for bad_start in (0, -1, True):
         with pytest.raises(ValueError, match="start_index must be positive"):
             format_unregistered_members_body(entries=(), empty_text="Empty", start_index=bad_start)
+
+
+def test_format_character_who_message_and_errors() -> None:
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    plain_result = CharacterOwnerLookupResult(
+        character=UserCharacter(id=1, user_id=101, name="Grouchi", normalized_name="grouchi", created_at=t0),
+        user_id=101,
+        display_name="Alice_Smith",
+    )
+    assert (
+        format_character_who_message(result=plain_result) == "Grouchi is [Alice_Smith](<https://discord.com/users/101>)"
+    )
+
+    tricky_result = CharacterOwnerLookupResult(
+        character=UserCharacter(
+            id=2,
+            user_id=102,
+            name="[Hero]* @everyone",
+            normalized_name="[hero]* @everyone",
+            created_at=t0,
+        ),
+        user_id=102,
+        display_name="[Bob]* @here",
+    )
+    tricky_msg = format_character_who_message(result=tricky_result)
+    assert tricky_msg == "[Hero]\\* @\u200beveryone is [\\[Bob\\]\\* @\u200bhere](<https://discord.com/users/102>)"
+    assert "@everyone" not in tricky_msg
+    assert "@here" not in tricky_msg
+
+    # Line-leading block markdown and masked links in character names are neutralized.
+    for raw_name, expected_prefix in (
+        ("# Hero", "\\# Hero"),
+        ("> Hero", "\\> Hero"),
+        ("- Hero", "\\- Hero"),
+        ("-# Hero", "\\-# Hero"),
+        ("[Hero](https://ex.com)", "\\[Hero](https://ex.com)"),
+    ):
+        md_result = CharacterOwnerLookupResult(
+            character=UserCharacter(
+                id=3,
+                user_id=103,
+                name=raw_name,
+                normalized_name=raw_name.casefold(),
+                created_at=t0,
+            ),
+            user_id=103,
+            display_name="Carol",
+        )
+        assert format_character_who_message(result=md_result) == (
+            f"{expected_prefix} is [Carol](<https://discord.com/users/103>)"
+        )
+
+    assert (
+        format_user_characters_error_message(error=UserCharactersError.character_not_registered())
+        == CHARACTER_NOT_REGISTERED_MESSAGE
+        == "That character is not registered."
+    )
+    assert (
+        format_user_characters_error_message(error=UserCharactersError.name_missing(action="who"))
+        == "Please provide a character name to look up (Usage: `who <character_name>`)."
+    )

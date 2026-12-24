@@ -114,3 +114,12 @@ class RemoveUserCharacterResult:
     """Outcome of removing a registered character for a user."""
 
     character: UserCharacter
+
+
+@dataclass(frozen=True, slots=True)
+class CharacterOwnerLookupResult:
+    """Resolved server member owning a globally registered character."""
+
+    character: UserCharacter
+    user_id: int
+    display_name: str

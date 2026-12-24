@@ -12,7 +12,7 @@ from handlers.common import (
     get_mention_metric_command,
     is_mention_command_succeeded,
 )
-from handlers.user_characters.mention import handle_mention_characters
+from handlers.user_characters.mention import handle_mention_characters, handle_mention_who
 from services.classicrank.errors import ClassicRankError
 from services.classicrank.types import (
     ClassicRankBatchLookupResult,
@@ -24,6 +24,7 @@ from services.context import GuildContext
 from services.user_characters.errors import UserCharactersError, UserCharactersErrorCode
 from services.user_characters.parser import ParsedUserCharactersMentionCommand
 from services.user_characters.types import (
+    CharacterOwnerLookupResult,
     FoundCharacterRegistration,
     MissingCharacterRegistration,
     RemoveUserCharacterResult,
@@ -31,7 +32,7 @@ from services.user_characters.types import (
     ServerCharactersSnapshot,
     UserCharactersSnapshot,
 )
-from utils.constants import GUILD_ONLY_ERROR
+from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
 from views.roster import CharacterRosterView
 from views.user_characters.character_view import CharacterView
 from views.user_characters.confirm_view import CharacterRegisterConfirmView
@@ -672,3 +673,137 @@ async def test_handle_mention_characters_admin_add_remove_and_authorization():
     auth_mock.assert_not_awaited()
     assert get_command_metric_outcome(target=malformed_context) is MetricOutcome.REJECTED
     assert "Unknown characters subcommand" in malformed_context.reply.await_args.args[0]
+
+
+async def test_handle_mention_who_and_characters_who_cases() -> None:
+    bot = MagicMock()
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+
+    # Top-level who rejects DMs.
+    dm_context = _make_context(in_guild=False)
+    await handle_mention_who(bot=bot, context=dm_context, args="Hero")
+    assert dm_context.reply.await_args.args == (GUILD_ONLY_ERROR,)
+    assert get_command_metric_outcome(target=dm_context) is MetricOutcome.REJECTED
+
+    # Top-level who succeeds including a character literally named "help" and multi-word names.
+    for raw_name, stored_name in (("help", "Help"), ("Multi Word", "Multi Word")):
+        ctx = _make_context(in_guild=True)
+        found = CharacterOwnerLookupResult(
+            character=UserCharacter(
+                id=1,
+                user_id=333,
+                name=stored_name,
+                normalized_name=stored_name.casefold(),
+                created_at=t0,
+            ),
+            user_id=333,
+            display_name="Alice",
+        )
+        with patch(
+            "handlers.user_characters.mention.lookup_server_character_owner",
+            new=AsyncMock(return_value=found),
+        ) as mock_lookup:
+            await handle_mention_who(bot=bot, context=ctx, args=raw_name)
+        assert mock_lookup.await_args is not None
+        assert mock_lookup.await_args.kwargs["raw_name"] == raw_name
+        assert ctx.reply.await_args.args == (f"{stored_name} is [Alice](<https://discord.com/users/333>)",)
+        assert ctx.reply.await_args.kwargs["mention_author"] is False
+        assert is_mention_command_succeeded(context=ctx) is True
+
+    # Failed delivery marks MetricOutcome.ERROR.
+    failed_send_ctx = _make_context(in_guild=True)
+    failed_send_ctx.reply = AsyncMock(return_value=None)
+    found = CharacterOwnerLookupResult(
+        character=UserCharacter(id=1, user_id=333, name="Hero", normalized_name="hero", created_at=t0),
+        user_id=333,
+        display_name="Alice",
+    )
+    with patch(
+        "handlers.user_characters.mention.lookup_server_character_owner",
+        new=AsyncMock(return_value=found),
+    ):
+        await handle_mention_who(bot=bot, context=failed_send_ctx, args="Hero")
+    assert get_command_metric_outcome(target=failed_send_ctx) is MetricOutcome.ERROR
+    assert is_mention_command_succeeded(context=failed_send_ctx) is False
+
+    # Missing name, overlong name, and unregistered character set MetricOutcome.REJECTED.
+    missing_ctx = _make_context(in_guild=True)
+    await handle_mention_who(bot=bot, context=missing_ctx, args=None)
+    assert get_command_metric_outcome(target=missing_ctx) is MetricOutcome.REJECTED
+    assert missing_ctx.reply.await_args.args == (
+        format_user_characters_error_message(error=UserCharactersError.name_missing(action="who")),
+    )
+
+    long_ctx = _make_context(in_guild=True)
+    await handle_mention_who(bot=bot, context=long_ctx, args="a" * 26)
+    assert get_command_metric_outcome(target=long_ctx) is MetricOutcome.REJECTED
+    assert long_ctx.reply.await_args.args == (
+        format_user_characters_error_message(error=UserCharactersError.name_too_long(name="a" * 26, action="who")),
+    )
+
+    unreg_ctx = _make_context(in_guild=True)
+    with patch(
+        "handlers.user_characters.mention.lookup_server_character_owner",
+        new=AsyncMock(side_effect=UserCharactersError.character_not_registered()),
+    ):
+        await handle_mention_who(bot=bot, context=unreg_ctx, args="Ghost")
+    assert get_command_metric_outcome(target=unreg_ctx) is MetricOutcome.REJECTED
+    assert unreg_ctx.reply.await_args.args == ("That character is not registered.",)
+
+    # Subcommand @grouchibot characters who <name> sets characters.who metric command and replies properly.
+    sub_ctx = _make_context(in_guild=True)
+    with patch(
+        "handlers.user_characters.mention.lookup_server_character_owner",
+        new=AsyncMock(return_value=found),
+    ):
+        await handle_mention_characters(bot=bot, context=sub_ctx, args="who hero")
+    assert get_mention_metric_command(context=sub_ctx) == "characters.who"
+    assert sub_ctx.reply.await_args.args == ("Hero is [Alice](<https://discord.com/users/333>)",)
+    assert is_mention_command_succeeded(context=sub_ctx) is True
+
+    sub_missing_ctx = _make_context(in_guild=True)
+    await handle_mention_characters(bot=bot, context=sub_missing_ctx, args="who")
+    assert get_mention_metric_command(context=sub_missing_ctx) == "characters.who"
+    assert get_command_metric_outcome(target=sub_missing_ctx) is MetricOutcome.REJECTED
+    assert sub_missing_ctx.reply.await_args.args == (
+        format_user_characters_error_message(error=UserCharactersError.name_missing(action="who")),
+    )
+
+    sub_unreg_ctx = _make_context(in_guild=True)
+    with patch(
+        "handlers.user_characters.mention.lookup_server_character_owner",
+        new=AsyncMock(side_effect=UserCharactersError.character_not_registered()),
+    ):
+        await handle_mention_characters(bot=bot, context=sub_unreg_ctx, args="who Ghost")
+    assert get_mention_metric_command(context=sub_unreg_ctx) == "characters.who"
+    assert get_command_metric_outcome(target=sub_unreg_ctx) is MetricOutcome.REJECTED
+    assert sub_unreg_ctx.reply.await_args.args == ("That character is not registered.",)
+
+    # Transient Discord HTTP errors record ERROR, do not mark succeeded, and reply non-pinging GENERIC_ERROR.
+    http_err = discord.HTTPException(MagicMock(status=503, reason="Service Unavailable"), "Unavailable")
+    top_http_ctx = _make_context(in_guild=True)
+    with patch(
+        "handlers.user_characters.mention.lookup_server_character_owner",
+        new=AsyncMock(side_effect=http_err),
+    ):
+        await handle_mention_who(bot=bot, context=top_http_ctx, args="Hero")
+    assert get_command_metric_outcome(target=top_http_ctx) is MetricOutcome.ERROR
+    assert is_mention_command_succeeded(context=top_http_ctx) is False
+    assert top_http_ctx.reply.await_args.args == (GENERIC_ERROR,)
+    assert top_http_ctx.reply.await_args.kwargs["mention_author"] is False
+    top_allowed = top_http_ctx.reply.await_args.kwargs["allowed_mentions"]
+    assert top_allowed.users is False and top_allowed.roles is False and top_allowed.everyone is False
+
+    sub_http_ctx = _make_context(in_guild=True)
+    with patch(
+        "handlers.user_characters.mention.lookup_server_character_owner",
+        new=AsyncMock(side_effect=http_err),
+    ):
+        await handle_mention_characters(bot=bot, context=sub_http_ctx, args="who Hero")
+    assert get_mention_metric_command(context=sub_http_ctx) == "characters.who"
+    assert get_command_metric_outcome(target=sub_http_ctx) is MetricOutcome.ERROR
+    assert is_mention_command_succeeded(context=sub_http_ctx) is False
+    assert sub_http_ctx.reply.await_args.args == (GENERIC_ERROR,)
+    assert sub_http_ctx.reply.await_args.kwargs["mention_author"] is False
+    sub_allowed = sub_http_ctx.reply.await_args.kwargs["allowed_mentions"]
+    assert sub_allowed.users is False and sub_allowed.roles is False and sub_allowed.everyone is False

@@ -22,6 +22,7 @@ from services.user_characters.actions import (
     load_server_characters,
     load_unregistered_server_members,
     load_user_characters,
+    lookup_server_character_owner,
     prepare_add_user_character,
     remove_user_character,
     search_user_character_candidates,
@@ -46,6 +47,7 @@ from views.user_characters.formatting import (
     build_user_characters_list_embed,
     format_character_autocomplete_label,
     format_character_removed_message,
+    format_character_who_message,
     format_classicrank_error_message,
     format_user_characters_error_message,
 )
@@ -456,5 +458,66 @@ async def handle_slash_characters_view(
     view = CharacterView(result=result, embed_color=embed_color)
     await interaction.followup.send(
         view=view,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+async def handle_slash_characters_who(
+    *,
+    interaction: discord.Interaction,
+    character_name: str,
+    public: bool = False,
+) -> None:
+    """Looks up which server member owns a registered character via `/characters who`."""
+    if not await validate_interaction_guild(interaction=interaction):
+        return
+
+    # Validate before proceeding so empty or overlong names fail ephemerally without querying the DB
+    # (GrouchiCommandTree has already deferred according to EPHEMERAL_UNLESS_PUBLIC).
+    try:
+        validated_name = validate_character_name(raw_name=character_name, action="who")
+    except UserCharactersError as err:
+        await _reject_ephemeral(
+            interaction=interaction,
+            message=format_user_characters_error_message(error=err),
+        )
+        return
+
+    is_ephemeral = not public
+    ctx = GuildContext.from_interaction(interaction=interaction)
+    await ensure_interaction_deferred(interaction=interaction, ephemeral=is_ephemeral)
+    try:
+        result = await lookup_server_character_owner(ctx=ctx, raw_name=validated_name)
+    except UserCharactersError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await send_deferred_error(
+            interaction=interaction,
+            message=format_user_characters_error_message(error=err),
+            is_ephemeral=is_ephemeral,
+        )
+        return
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
+        logger.exception(
+            "Failed to look up character owner for %r in server %s",
+            validated_name,
+            ctx.guild_id,
+        )
+        await send_deferred_error(
+            interaction=interaction,
+            message=GENERIC_ERROR,
+            is_ephemeral=is_ephemeral,
+        )
+        return
+
+    message = format_character_who_message(result=result)
+    if is_ephemeral:
+        await interaction.edit_original_response(
+            content=message,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return
+    await interaction.followup.send(
+        message,
         allowed_mentions=discord.AllowedMentions.none(),
     )

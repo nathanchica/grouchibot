@@ -302,3 +302,27 @@ async def test_resolve_admin_target_mention_command_member_bot_and_self(
     assert self_cmd.is_admin_action is False
     assert (self_cmd.action, self_cmd.character_name, self_cmd.target_member) == ("remove", "Hero", None)
     resolve_mock.assert_not_awaited()
+
+
+def test_parse_who_subcommand_and_error_action() -> None:
+    single = parser.parse_user_characters_command_syntax(args="who Hero")
+    assert single == parser.ParsedUserCharactersSyntax(action="who", character_name="Hero")
+
+    multi = parser.parse_user_characters_command_syntax(args="WHO   Multi  Word Name  ")
+    assert multi == parser.ParsedUserCharactersSyntax(action="who", character_name="Multi Word Name")
+
+    with pytest.raises(UserCharactersError) as missing_exc:
+        parser.parse_user_characters_command_syntax(args="who   ")
+    assert missing_exc.value.code is UserCharactersErrorCode.NAME_MISSING
+    assert missing_exc.value.context.action == "who"
+    assert parser.resolve_mention_error_action(error=missing_exc.value) == "who"
+
+    with pytest.raises(UserCharactersError) as long_exc:
+        parser.parse_user_characters_command_syntax(args=f"who {'x' * 26}")
+    assert long_exc.value.code is UserCharactersErrorCode.NAME_TOO_LONG
+    assert parser.resolve_mention_error_action(error=long_exc.value) == "who"
+
+    with pytest.raises(UserCharactersError) as admin_who_exc:
+        parser.parse_user_characters_command_syntax(args="<@500000000000000001> who Hero")
+    assert admin_who_exc.value.code is UserCharactersErrorCode.PARSE_ADMIN_USAGE
+    assert admin_who_exc.value.context.action == "admin"

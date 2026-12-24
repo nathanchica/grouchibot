@@ -44,6 +44,7 @@ from services.user_characters.errors import (
 )
 from services.user_characters.types import (
     AddUserCharacterResult,
+    CharacterOwnerLookupResult,
     FoundCharacterRegistration,
     MissingCharacterRegistration,
     RemoveUserCharacterResult,
@@ -1586,3 +1587,111 @@ async def test_load_unregistered_server_members_filtering_chunking_and_sorting(
         member_cache_incomplete=True,
     )
     get_ids_mock.assert_not_awaited()
+
+
+async def test_lookup_server_character_owner_cases(monkeypatch: pytest.MonkeyPatch) -> None:
+    not_reg = UserCharactersError.character_not_registered()
+    assert not_reg.code is UserCharactersErrorCode.CHARACTER_NOT_REGISTERED
+    assert not_reg.context == UserCharactersErrorContext()
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    hero = UserCharacter(id=1, user_id=200, name="Hero", normalized_name="hero", created_at=t0)
+    get_by_name_mock = AsyncMock(return_value=hero)
+    monkeypatch.setattr(actions, "get_user_character_by_name", get_by_name_mock)
+
+    member = MagicMock(spec=discord.Member)
+    member.id = 200
+    member.display_name = "Alice"
+    member.name = "alice"
+    member.bot = False
+    member.system = False
+
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 111
+    guild.chunked = True
+    guild.get_member = MagicMock(return_value=member)
+    guild.fetch_member = AsyncMock()
+    ctx = GuildContext(guild_id=111, guild=guild)
+
+    # Happy path: case-insensitive lookup returns canonical stored character name and resolved display name.
+    result = await actions.lookup_server_character_owner(ctx=ctx, raw_name="  hero  ")
+    assert result == CharacterOwnerLookupResult(character=hero, user_id=200, display_name="Alice")
+    get_by_name_mock.assert_awaited_once_with(name="hero")
+    guild.fetch_member.assert_not_awaited()
+
+    # Missing/whitespace and overlong names raise validation errors without querying DB.
+    get_by_name_mock.reset_mock()
+    for empty_name in (None, "", "   "):
+        with pytest.raises(UserCharactersError) as missing_exc:
+            await actions.lookup_server_character_owner(ctx=ctx, raw_name=empty_name)
+        assert missing_exc.value.code is UserCharactersErrorCode.NAME_MISSING
+        assert missing_exc.value.context.action == "who"
+    with pytest.raises(UserCharactersError) as long_exc:
+        await actions.lookup_server_character_owner(ctx=ctx, raw_name="a" * (USER_CHARACTER_NAME_MAX_LENGTH + 1))
+    assert long_exc.value.code is UserCharactersErrorCode.NAME_TOO_LONG
+    get_by_name_mock.assert_not_awaited()
+
+    # Unresolvable guild fails closed without querying DB.
+    bot = MagicMock(spec=discord.Client)
+    bot.get_guild = MagicMock(return_value=None)
+    missing_guild_ctx = GuildContext(guild_id=999, guild=None, bot=bot)
+    with pytest.raises(UserCharactersError) as no_guild_exc:
+        await actions.lookup_server_character_owner(ctx=missing_guild_ctx, raw_name="hero")
+    assert no_guild_exc.value.code is UserCharactersErrorCode.CHARACTER_NOT_REGISTERED
+    get_by_name_mock.assert_not_awaited()
+
+    # Character not in DB raises CHARACTER_NOT_REGISTERED.
+    get_by_name_mock.return_value = None
+    with pytest.raises(UserCharactersError) as absent_exc:
+        await actions.lookup_server_character_owner(ctx=ctx, raw_name="Ghost")
+    assert absent_exc.value.code is UserCharactersErrorCode.CHARACTER_NOT_REGISTERED
+
+    # Chunked guild cache miss raises CHARACTER_NOT_REGISTERED with no REST call.
+    get_by_name_mock.return_value = hero
+    guild.get_member = MagicMock(return_value=None)
+    with pytest.raises(UserCharactersError) as non_member_exc:
+        await actions.lookup_server_character_owner(ctx=ctx, raw_name="hero")
+    assert non_member_exc.value.code is UserCharactersErrorCode.CHARACTER_NOT_REGISTERED
+    guild.fetch_member.assert_not_awaited()
+
+    # Bot or system member raises CHARACTER_NOT_REGISTERED.
+    for flags in ({"bot": True, "system": False}, {"bot": False, "system": True}):
+        bot_member = MagicMock(spec=discord.Member)
+        bot_member.id = 200
+        bot_member.bot = flags["bot"]
+        bot_member.system = flags["system"]
+        guild.get_member = MagicMock(return_value=bot_member)
+        with pytest.raises(UserCharactersError) as bot_exc:
+            await actions.lookup_server_character_owner(ctx=ctx, raw_name="hero")
+        assert bot_exc.value.code is UserCharactersErrorCode.CHARACTER_NOT_REGISTERED
+
+    # Unchunked guild: REST fetch succeeds for a regular member and rejects a bot member.
+    guild.chunked = False
+    guild.get_member = MagicMock(return_value=None)
+    guild.fetch_member = AsyncMock(return_value=member)
+    fetched_result = await actions.lookup_server_character_owner(ctx=ctx, raw_name="hero")
+    assert fetched_result == CharacterOwnerLookupResult(character=hero, user_id=200, display_name="Alice")
+    guild.fetch_member.assert_awaited_once_with(200)
+
+    fetched_bot = MagicMock(spec=discord.Member)
+    fetched_bot.id = 200
+    fetched_bot.bot = True
+    fetched_bot.system = False
+    guild.fetch_member = AsyncMock(return_value=fetched_bot)
+    with pytest.raises(UserCharactersError) as unchunked_bot_exc:
+        await actions.lookup_server_character_owner(ctx=ctx, raw_name="hero")
+    assert unchunked_bot_exc.value.code is UserCharactersErrorCode.CHARACTER_NOT_REGISTERED
+
+    # Unchunked guild: NotFound raises CHARACTER_NOT_REGISTERED; transient HTTPException propagates.
+    guild.chunked = False
+    guild.get_member = MagicMock(return_value=None)
+    not_found_resp = MagicMock(status=404, reason="Not Found")
+    guild.fetch_member = AsyncMock(side_effect=discord.NotFound(not_found_resp, "Unknown Member"))
+    with pytest.raises(UserCharactersError) as unchunked_missing_exc:
+        await actions.lookup_server_character_owner(ctx=ctx, raw_name="hero")
+    assert unchunked_missing_exc.value.code is UserCharactersErrorCode.CHARACTER_NOT_REGISTERED
+
+    transient_resp = MagicMock(status=503, reason="Service Unavailable")
+    guild.fetch_member = AsyncMock(side_effect=discord.HTTPException(transient_resp, "Unavailable"))
+    with pytest.raises(discord.HTTPException):
+        await actions.lookup_server_character_owner(ctx=ctx, raw_name="hero")

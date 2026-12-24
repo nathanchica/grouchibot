@@ -1,3 +1,6 @@
+import logging
+
+import discord
 from discord.ext import commands
 
 from command_docs.user_characters import CHARACTERS_COMMAND_DOCS
@@ -19,6 +22,7 @@ from services.errors import AdminPermissionError
 from services.user_characters.actions import (
     load_server_characters,
     load_user_characters,
+    lookup_server_character_owner,
     prepare_add_user_character,
     remove_user_character,
 )
@@ -30,7 +34,7 @@ from services.user_characters.parser import (
     resolve_mention_error_action,
     resolve_user_characters_mention_command,
 )
-from utils.constants import ADMIN_PERMISSION_ERROR
+from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import send_non_pinging_reply
 from views.common import ViewContext
 from views.roster import CharacterRosterView
@@ -39,10 +43,13 @@ from views.user_characters.confirm_view import CharacterRegisterConfirmView
 from views.user_characters.formatting import (
     build_user_characters_list_embed,
     format_character_removed_message,
+    format_character_who_message,
     format_classicrank_error_message,
     format_user_characters_error_message,
 )
 from views.user_characters.list_view import build_server_characters_list_view
+
+logger = logging.getLogger(__name__)
 
 
 async def _send_mention_view_reply(
@@ -57,6 +64,33 @@ async def _send_mention_view_reply(
         set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
         return
     view.message = sent
+    mark_mention_command_succeeded(context=context)
+
+
+async def _send_mention_who_reply(
+    *,
+    bot: commands.Bot,
+    context: commands.Context,
+    raw_name: str | None,
+) -> None:
+    """Looks up a character's owner in the current server and sends a non-pinging plain-text reply."""
+    ctx = GuildContext.from_command(context=context, bot=bot)
+    try:
+        result = await lookup_server_character_owner(ctx=ctx, raw_name=raw_name)
+    except discord.HTTPException:
+        # Catch transient Discord member-fetch errors here so callers still get a generic error reply
+        # instead of falling through silently to the default command error hook.
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
+        logger.exception("Failed to look up character owner for %r in server %s", raw_name, ctx.guild_id)
+        await send_non_pinging_reply(context=context, message=GENERIC_ERROR)
+        return
+    sent = await send_non_pinging_reply(
+        context=context,
+        message=format_character_who_message(result=result),
+    )
+    if sent is None:
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
+        return
     mark_mention_command_succeeded(context=context)
 
 
@@ -187,6 +221,12 @@ async def _dispatch_mention_characters_action(
         mark_mention_command_succeeded(context=context)
         return
 
+    if action == "who":
+        if command.character_name is None:
+            raise ValueError("character_name is required for mention action 'who'")
+        await _send_mention_who_reply(bot=bot, context=context, raw_name=command.character_name)
+        return
+
     raise ValueError(f"Unsupported user characters mention action: {action!r}")
 
 
@@ -252,4 +292,24 @@ async def handle_mention_characters(
         await send_non_pinging_reply(
             context=context,
             message=format_classicrank_error_message(error=err),
+        )
+
+
+async def handle_mention_who(
+    *,
+    bot: commands.Bot,
+    context: commands.Context,
+    args: str | None = None,
+) -> None:
+    """Handles top-level `@grouchibot who <character_name>` mention commands."""
+    if not await validate_mention_guild(context=context):
+        return
+
+    try:
+        await _send_mention_who_reply(bot=bot, context=context, raw_name=args)
+    except UserCharactersError as err:
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
+        await send_non_pinging_reply(
+            context=context,
+            message=format_user_characters_error_message(error=err),
         )

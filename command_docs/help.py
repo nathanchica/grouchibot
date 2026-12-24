@@ -6,7 +6,7 @@ from command_docs.party import PARTY_COMMAND_DOCS
 from command_docs.profile import PROFILE_COMMAND_DOCS
 from command_docs.server_config import SERVER_CONFIG_COMMAND_DOCS
 from command_docs.timeout import TIMEOUT_COMMAND_DOCS
-from command_docs.user_characters import CHARACTERS_COMMAND_DOCS
+from command_docs.user_characters import CHARACTERS_COMMAND_DOCS, WHO_COMMAND_DOCS
 from command_docs.user_settings import SETTINGS_COMMAND_DOCS
 from utils.documentation import CommandDoc
 
@@ -22,6 +22,7 @@ HELP_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
         PARTY_COMMAND_DOCS,
         SETTINGS_COMMAND_DOCS,
         CHARACTERS_COMMAND_DOCS,
+        WHO_COMMAND_DOCS,
         AVAILABILITY_COMMAND_DOCS,
         CommandDoc(
             name="help",

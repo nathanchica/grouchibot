@@ -16,7 +16,7 @@ from utils.user import (
     resolve_guild_member_by_id,
 )
 
-UserCharactersMentionAction = Literal["help", "list", "add", "remove", "view", "admin_add", "admin_remove"]
+UserCharactersMentionAction = Literal["help", "list", "add", "remove", "view", "who", "admin_add", "admin_remove"]
 
 _CANONICAL_USER_CHARACTERS_MENTION_ACTIONS: Final[dict[str, UserCharactersMentionAction]] = {
     "help": "help",
@@ -24,6 +24,7 @@ _CANONICAL_USER_CHARACTERS_MENTION_ACTIONS: Final[dict[str, UserCharactersMentio
     "add": "add",
     "remove": "remove",
     "view": "view",
+    "who": "who",
     "admin_add": "admin_add",
     "admin_remove": "admin_remove",
 }
@@ -147,6 +148,10 @@ def parse_user_characters_command_syntax(
         if not raw_name:
             raise UserCharactersError.name_missing(action="view")
         return ParsedUserCharactersSyntax(action="view", character_name=raw_name)
+
+    if cmd0 == "who":
+        name = validate_character_name(raw_name=rest0, action="who")
+        return ParsedUserCharactersSyntax(action="who", character_name=name)
 
     if cmd0 == "list":
         if not rest0.strip():
