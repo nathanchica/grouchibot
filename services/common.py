@@ -24,6 +24,7 @@ from services.errors import (
     TimeoutLookupError,
 )
 from utils.perms import has_member_role_data, is_role_blocked, is_server_admin
+from utils.user import is_guild_chunked
 from utils.validation import is_strict_int
 
 logger = logging.getLogger(__name__)
@@ -152,12 +153,35 @@ async def _resolve_guild_member_for_blocklist(
     user_id: int,
     timeout: float | None = None,
 ) -> discord.Member:
-    """Fetches a fresh guild member when checking a configured role blocklist."""
+    """Resolves a guild member from live cache first, falling back to REST when checking a configured role blocklist."""
     # Reject booleans or non-int IDs fail-closed before calling fetch_member.
     if not is_strict_int(user_id):
         raise RestrictionVerificationError("Failed to verify member roles for role blocklist.")
 
-    if guild is None or not callable(getattr(guild, "fetch_member", None)):
+    if guild is None:
+        logger.warning(
+            "Cannot verify blocked roles for user %s without a guild member fetcher",
+            user_id,
+        )
+        raise RestrictionVerificationError("Failed to verify member roles for role blocklist.")
+
+    # Prefer the live member cache updated by GUILD_MEMBER_UPDATE before falling back to REST.
+    get_member = getattr(guild, "get_member", None)
+    if callable(get_member):
+        cached = get_member(user_id)
+        if isinstance(cached, discord.Member) and has_member_role_data(user=cached):
+            return cached
+        # On a chunked guild, a cache miss means the user is not a member; fail closed without a 404 REST call.
+        # Still fall through to REST when a cached member lacks role data so we can fetch full roles.
+        if cached is None and is_guild_chunked(guild=guild):
+            logger.warning(
+                "Member %s not found in chunked guild %s for role blocklist verification",
+                user_id,
+                getattr(guild, "id", None),
+            )
+            raise RestrictionVerificationError("Failed to verify member roles for role blocklist.")
+
+    if not callable(getattr(guild, "fetch_member", None)):
         logger.warning(
             "Cannot verify blocked roles for user %s without a guild member fetcher",
             user_id,

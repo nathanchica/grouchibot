@@ -46,7 +46,7 @@ Mention a server member followed by how long the timeout should last:
   `@Jake has been timed out until <localized timestamp>.`
   *(Discord automatically displays the timestamp in each viewer's own local timezone.)*
 - **Updating an existing timeout:** Running `@grouchibot timeout @user <new time>` while they are already timed out **overwrites** their current timeout with the new duration starting from now.
-- **Mention or User ID recommended:** `@mention`ing the user or pasting their Discord user ID works reliably for any server member. Typing a plain username/nickname (wrapping names with spaces in quotes, e.g. `@grouchibot timeout "Jake Smith" 30m`) only checks cached members unless the **Server Members** intent is enabled.
+- **Mention or User ID recommended:** `@mention`ing the user or pasting their Discord user ID works reliably for any server member and avoids ambiguous names. You can also type a plain username/nickname (wrapping names with spaces in quotes, e.g. `@grouchibot timeout "Jake Smith" 30m`).
 
 ### Canceling a Timeout Early (`@grouchibot timeout cancel @user`)
 

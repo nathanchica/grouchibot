@@ -45,6 +45,7 @@ from services.rotation.types import (
 )
 from utils.lock import KeyedAsyncLock
 from utils.timezone import try_parse_zoneinfo
+from utils.user import is_guild_chunked
 
 logger = logging.getLogger(__name__)
 
@@ -863,7 +864,7 @@ async def reconcile_offline_departures_for_bot(
     # Phase 1: Scan chunked guilds with potential rotations and clean up members absent from guild cache.
     for guild in bot.guilds:
         # Never remove members from unchunked guilds where guild.get_member may be incomplete.
-        if getattr(guild, "chunked", False) is not True:
+        if not is_guild_chunked(guild=guild):
             continue
 
         cached_bindings = peek_cached_server_channel_bindings(server_id=guild.id)

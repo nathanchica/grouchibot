@@ -388,7 +388,7 @@ async def test_resolve_reaction_fame_delta_fetches_member_or_fails_closed_when_b
     allowed_member.roles = [allowed_role]
 
     missing_guild = MagicMock(spec=discord.Guild)
-    missing_guild.get_member.return_value = allowed_member
+    missing_guild.get_member.return_value = None
     missing_guild.fetch_member = AsyncMock(
         side_effect=discord.NotFound(
             response=MagicMock(status=404, reason="Not Found"),
@@ -412,6 +412,25 @@ async def test_resolve_reaction_fame_delta_fetches_member_or_fails_closed_when_b
     missing_guild.fetch_member.assert_awaited_once_with(222)
 
     guild = MagicMock(spec=discord.Guild)
+    guild.get_member.return_value = blocked_member
+    guild.fetch_member = AsyncMock()
+    with (
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
+        patch("services.common.get_user_timeout", new=AsyncMock(return_value=None)),
+    ):
+        assert (
+            await resolve_reaction_fame_delta(
+                server_id=111,
+                user_id=222,
+                reaction_emoji="777",
+                reactor=None,
+                guild=guild,
+            )
+            is None
+        )
+    guild.fetch_member.assert_not_awaited()
+
+    guild.get_member.return_value = None
     guild.fetch_member = AsyncMock(return_value=blocked_member)
     with (
         patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
@@ -427,6 +446,7 @@ async def test_resolve_reaction_fame_delta_fetches_member_or_fails_closed_when_b
             )
             is None
         )
+    guild.fetch_member.assert_awaited_once_with(222)
 
     guild.fetch_member = AsyncMock(return_value=allowed_member)
     with (
@@ -443,6 +463,7 @@ async def test_resolve_reaction_fame_delta_fetches_member_or_fails_closed_when_b
             )
             == 1
         )
+    guild.fetch_member.assert_awaited_once_with(222)
 
 
 @pytest.mark.parametrize(

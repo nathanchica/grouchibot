@@ -259,9 +259,24 @@ async def test_check_user_restriction_resolves_and_refreshes_member_roles_only_w
         assert await check_user_restriction(guild_id=111, user=222, guild=guild) is None
     guild.fetch_member.assert_awaited_once_with(222)
 
-    # refresh_member=True refreshes even when user is a Member with stale unblocked roles
+    # refresh_member=True prefers live cached discord.Member with role data before falling back to REST
     stale_member = _make_member(roles=[555])
     stale_member.id = 222
+    guild.get_member = MagicMock(return_value=blocked_member)
+    guild.fetch_member = AsyncMock()
+    with patch("services.common.get_user_timeout", new=AsyncMock(return_value=None)):
+        res = await check_user_restriction(
+            guild_id=111,
+            user=stale_member,
+            config=cfg_blocked,
+            guild=guild,
+            refresh_member=True,
+        )
+    assert res == BlockedRoleRestriction()
+    guild.fetch_member.assert_not_awaited()
+
+    # refresh_member=True falls back to fetch_member when cache misses
+    guild.get_member = MagicMock(return_value=None)
     guild.fetch_member = AsyncMock(return_value=blocked_member)
     with patch("services.common.get_user_timeout", new=AsyncMock(return_value=None)):
         res = await check_user_restriction(
@@ -273,6 +288,40 @@ async def test_check_user_restriction_resolves_and_refreshes_member_roles_only_w
         )
     assert res == BlockedRoleRestriction()
     guild.fetch_member.assert_awaited_once_with(222)
+
+    # On a chunked guild, a cache miss fails closed without calling fetch_member.
+    guild.chunked = True
+    guild.get_member = MagicMock(return_value=None)
+    guild.fetch_member = AsyncMock()
+    with (
+        patch("services.common.get_user_timeout", new=AsyncMock(return_value=None)),
+        pytest.raises(RestrictionVerificationError),
+    ):
+        await check_user_restriction(
+            guild_id=111,
+            user=plain_user,
+            config=cfg_blocked,
+            guild=guild,
+        )
+    guild.fetch_member.assert_not_awaited()
+
+    # On a chunked guild, a cached member missing role data still falls back to fetch_member.
+    partial_member = MagicMock(spec=discord.Member)
+    partial_member.id = 222
+    partial_member.roles = None
+    partial_member._roles = None
+    guild.get_member = MagicMock(return_value=partial_member)
+    guild.fetch_member = AsyncMock(return_value=blocked_member)
+    with patch("services.common.get_user_timeout", new=AsyncMock(return_value=None)):
+        res = await check_user_restriction(
+            guild_id=111,
+            user=plain_user,
+            config=cfg_blocked,
+            guild=guild,
+        )
+    assert res == BlockedRoleRestriction()
+    guild.fetch_member.assert_awaited_once_with(222)
+    guild.chunked = False
 
     # Missing guild, missing fetch_member, or fetch errors fail closed with RestrictionVerificationError
     with (

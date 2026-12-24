@@ -60,7 +60,7 @@ from services.rotation_hooks import notify_rotation_user_updated
 from utils.lock import KeyedAsyncLock
 from utils.metrics import increment_metric
 from utils.timezone import TimezoneInfo, get_timezone_info
-from utils.user import is_bot_or_system_user
+from utils.user import is_bot_or_system_user, is_guild_chunked
 from utils.validation import is_strict_int
 
 logger = logging.getLogger(__name__)
@@ -96,9 +96,14 @@ async def _fetch_current_guild_member(
     user_id: int,
     action: str,
 ) -> discord.Member:
-    """Fetches a member over REST (never the cache) so delayed click-time checks are current."""
+    """Resolves a guild member from cache when chunked, otherwise fetches over REST."""
     if guild is None:
         raise AvailabilityError.member_not_found(user_id=user_id, action=action)
+    if is_guild_chunked(guild=guild):
+        cached = guild.get_member(user_id)
+        if cached is None:
+            raise AvailabilityError.member_not_found(user_id=user_id, action=action)
+        return cached
     try:
         return await guild.fetch_member(user_id)
     except discord.NotFound as err:
@@ -111,7 +116,7 @@ async def _resolve_pause_action_target(
     actor: discord.User | discord.Member | None,
     ctx: GuildContext | None,
     action: str,
-    verify_member_via_rest: bool = False,
+    verify_current_member: bool = False,
 ) -> _ResolvedAvailabilityActionTarget:
     user_id = resolve_user_target_id(target=user)
     actor_id = resolve_user_target_id(target=actor) if actor is not None else None
@@ -128,7 +133,7 @@ async def _resolve_pause_action_target(
 
     admin_action = f"admin_{action}"
     await authorize_server_admin(guild_id=ctx.guild_id, user=actor)
-    if verify_member_via_rest:
+    if verify_current_member:
         resolved_owner = await _fetch_current_guild_member(
             guild=ctx.guild,
             user_id=user_id,
@@ -601,7 +606,7 @@ async def _update_availability_pause_state(
         actor=actor,
         ctx=ctx,
         action="pause" if is_paused else "unpause",
-        verify_member_via_rest=verify_target_member,
+        verify_current_member=verify_target_member,
     )
     user_id = resolved.owner_user_id
     curr_time = resolve_action_now(curr_time=curr_time, ctx=ctx)

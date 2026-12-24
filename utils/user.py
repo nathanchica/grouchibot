@@ -3,7 +3,7 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 import discord
 from async_lru import alru_cache
@@ -145,6 +145,48 @@ def extract_user_mentions(
     return ExtractedUserMentions(user_ids=deduped_ids, trailing_text=source[pos:])
 
 
+def is_guild_chunked(*, guild: discord.Guild | None) -> bool:
+    """Returns True only when `guild` explicitly reports `chunked is True`."""
+    return guild is not None and getattr(guild, "chunked", False) is True
+
+
+async def lookup_guild_member(
+    *,
+    guild: discord.Guild | None,
+    user_id: int,
+    check_cache: bool = True,
+    raise_on_http_error: bool = False,
+) -> discord.Member | None:
+    """Resolves a guild member from cache, skipping REST when `guild.chunked` is True."""
+    if guild is None:
+        return None
+
+    if check_cache:
+        get_member = getattr(guild, "get_member", None)
+        if callable(get_member):
+            cached = get_member(user_id)
+            if isinstance(cached, discord.Member):
+                return cached
+
+    # With Server Members Intent enabled, a cache miss on a chunked guild means the user is not a member.
+    if is_guild_chunked(guild=guild):
+        return None
+
+    if not callable(getattr(guild, "fetch_member", None)):
+        return None
+
+    try:
+        fetched = cast(object, await guild.fetch_member(user_id))
+    except discord.NotFound:
+        return None
+    except discord.HTTPException:
+        if raise_on_http_error:
+            raise
+        return None
+
+    return fetched if isinstance(fetched, discord.Member) else None
+
+
 async def _resolve_member_by_id(
     *,
     context: commands.Context,
@@ -155,9 +197,11 @@ async def _resolve_member_by_id(
     if isinstance(actor, discord.Member) and actor.id == user_id:
         return actor
 
-    member = guild.get_member(user_id)
-    if isinstance(member, discord.Member):
-        return member
+    get_member = getattr(guild, "get_member", None)
+    if callable(get_member):
+        member = get_member(user_id)
+        if isinstance(member, discord.Member):
+            return member
 
     raw_mentions: Sequence[discord.User | discord.Member] = (
         getattr(getattr(context, "message", None), "mentions", ()) or ()
@@ -167,9 +211,12 @@ async def _resolve_member_by_id(
         return mentioned
 
     try:
-        return await guild.fetch_member(user_id)
-    except discord.NotFound:
-        return None
+        return await lookup_guild_member(
+            guild=guild,
+            user_id=user_id,
+            check_cache=False,
+            raise_on_http_error=True,
+        )
     except discord.HTTPException:
         logger.warning("Failed to fetch member %s in server %s", user_id, guild.id, exc_info=True)
         return None
@@ -185,8 +232,8 @@ async def _resolve_member_by_name(
     if isinstance(named_member, discord.Member):
         return named_member
 
-    bot = getattr(context, "bot", None)
-    if getattr(getattr(bot, "intents", None), "members", False) is not True:
+    # With Server Members Intent enabled, a cache miss on a chunked guild avoids a gateway query.
+    if is_guild_chunked(guild=guild):
         return None
 
     try:
@@ -196,7 +243,7 @@ async def _resolve_member_by_name(
 
 
 async def resolve_guild_member_by_id(*, context: commands.Context, user_id: int) -> discord.Member | None:
-    """Resolves a guild member by ID from `context.author`, local caches, or `guild.fetch_member`."""
+    """Resolves a guild member by ID from `context.author`, local caches, or `guild.fetch_member` (if unchunked)."""
     guild = getattr(context, "guild", None)
     if guild is None:
         return None
@@ -204,7 +251,7 @@ async def resolve_guild_member_by_id(*, context: commands.Context, user_id: int)
 
 
 async def resolve_guild_member(*, context: commands.Context, token: str) -> discord.Member | None:
-    """Resolves a guild member from a command token without hanging on gateway queries when `intents.members` is off."""
+    """Resolves a guild member from a mention, user ID, or username/nickname (converter fallback if unchunked)."""
     guild = getattr(context, "guild", None)
     if guild is None or not token.strip():
         return None
@@ -345,11 +392,12 @@ async def _fetch_cached_user_profile(
     bot: discord.Client | None,
     user_id: int,
 ) -> ResolvedUserProfile | None:
-    """Fetches and caches a user's display name and avatar URLs via guild.fetch_member then bot.fetch_user.
+    """Fetches and caches display name and avatar URLs via guild.fetch_member (if unchunked) then bot.fetch_user.
 
     Transient HTTPException errors are left uncached so subsequent requests can retry.
     """
-    if guild is not None:
+    # When the guild is chunked, a cache miss already means the user is not in the guild; skip the 404 REST call.
+    if guild is not None and not is_guild_chunked(guild=guild):
         try:
             member = await guild.fetch_member(user_id)
             member_profile = _extract_user_profile(member)

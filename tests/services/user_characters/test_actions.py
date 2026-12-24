@@ -798,6 +798,32 @@ async def test_admin_actor_authorization_membership_metrics_and_audit_logs(
     assert counter_map[(111, MetricName.USER_CHARACTER_ADDED)] == (1, MetricUserType.ADMIN)
     assert counter_map[(111, MetricName.USER_CHARACTER_REMOVED)] == (1, MetricUserType.ADMIN)
 
+    # Chunked guild trusts get_member without calling fetch_member (both hit and miss).
+    guild.chunked = True
+    guild.get_member = MagicMock(return_value=fresh_target)
+    guild.fetch_member = AsyncMock()
+    await actions.add_user_character(
+        user=target,
+        actor=admin_actor,
+        raw_name="Hero",
+        ctx=ctx,
+        verify_target_member=True,
+    )
+    guild.fetch_member.assert_not_awaited()
+
+    guild.get_member = MagicMock(return_value=None)
+    with pytest.raises(UserCharactersError) as chunked_not_found_exc:
+        await actions.add_user_character(
+            user=target,
+            actor=admin_actor,
+            raw_name="Hero",
+            ctx=ctx,
+            verify_target_member=True,
+        )
+    assert chunked_not_found_exc.value.code is UserCharactersErrorCode.MEMBER_NOT_FOUND
+    guild.fetch_member.assert_not_awaited()
+    guild.chunked = False
+
 
 async def test_search_user_character_candidates_authorizes_admin_for_other_user(
     monkeypatch: pytest.MonkeyPatch,
