@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import discord
@@ -7,11 +8,12 @@ from PIL import Image
 
 from tests.views.helpers import rgba_pixel
 from views.card_image import (
+    COLOR_CARD_HEADER_BORDER,
     COLOR_CARD_ROW_EVEN,
     COLOR_CARD_ROW_ODD,
     COLOR_CARD_TEXT_MUTED,
     COLOR_CARD_TEXT_PRIMARY,
-    load_card_font,
+    load_card_font_stack,
 )
 from views.classicrank.levelup_image import (
     DAILY_LEVELUP_AVATAR_SIZE,
@@ -19,13 +21,18 @@ from views.classicrank.levelup_image import (
     DAILY_LEVELUP_IMAGE_WIDTH,
     DAILY_LEVELUP_PAGE_SIZE,
     DAILY_LEVELUP_ROW_HEIGHT,
+    DAILY_LEVELUP_SINGLE_COL_MAX_ROWS,
     DAILY_LEVELUP_TOP_ACCENT_HEIGHT,
     DAILY_LEVELUP_TOP_PADDING,
+    DAILY_LEVELUP_TWO_COL_AVATAR_SIZE,
+    DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH,
+    DAILY_LEVELUP_TWO_COL_ROW_HEIGHT,
     DailyLevelUpRow,
     build_daily_levelup_filename,
     build_daily_levelup_image_file,
     fit_levelup_name_parts,
     render_daily_levelup_png,
+    resolve_levelup_column_count,
 )
 
 
@@ -46,6 +53,7 @@ def _make_row(
     old_level: int = 50,
     new_level: int = 53,
     avatar_urls: tuple[str, ...] = (),
+    fallback_name: str | None = None,
 ) -> DailyLevelUpRow:
     return DailyLevelUpRow(
         user_id=user_id,
@@ -54,16 +62,31 @@ def _make_row(
         old_level=old_level,
         new_level=new_level,
         avatar_urls=avatar_urls,
+        fallback_name=fallback_name,
     )
 
 
-def test_render_daily_levelup_png_validates_row_bounds() -> None:
+def test_render_daily_levelup_png_validates_row_bounds_and_columns() -> None:
     with pytest.raises(ValueError, match="rows must not be empty"):
         render_daily_levelup_png(rows=[])
 
     too_many = [_make_row(user_id=idx, char_name=f"Char{idx}") for idx in range(1, DAILY_LEVELUP_PAGE_SIZE + 2)]
-    with pytest.raises(ValueError, match="at most 15"):
+    with pytest.raises(ValueError, match=f"at most {DAILY_LEVELUP_PAGE_SIZE}"):
         render_daily_levelup_png(rows=too_many)
+
+    sixteen = [
+        _make_row(user_id=idx, char_name=f"Char{idx}") for idx in range(1, DAILY_LEVELUP_SINGLE_COL_MAX_ROWS + 2)
+    ]
+    with pytest.raises(ValueError, match=f"single-column layout supports at most {DAILY_LEVELUP_SINGLE_COL_MAX_ROWS}"):
+        render_daily_levelup_png(rows=sixteen, columns=1)
+
+    with pytest.raises(ValueError, match="columns must be 1 or 2"):
+        resolve_levelup_column_count(row_count=3, columns=3)  # type: ignore[arg-type]
+
+    assert resolve_levelup_column_count(row_count=15) == 1
+    assert resolve_levelup_column_count(row_count=16) == 2
+    assert resolve_levelup_column_count(row_count=30) == 2
+    assert resolve_levelup_column_count(row_count=15, columns=2) == 2
 
 
 def test_render_daily_levelup_png_dimensions_and_layout_for_1_and_15_rows() -> None:
@@ -108,7 +131,7 @@ def test_render_daily_levelup_png_dimensions_and_layout_for_1_and_15_rows() -> N
             old_level=100 + idx,
             new_level=101 + idx,
         )
-        for idx in range(DAILY_LEVELUP_PAGE_SIZE)
+        for idx in range(DAILY_LEVELUP_SINGLE_COL_MAX_ROWS)
     ]
     fifteen_png = render_daily_levelup_png(
         rows=fifteen_rows,
@@ -116,7 +139,7 @@ def test_render_daily_levelup_png_dimensions_and_layout_for_1_and_15_rows() -> N
         embed_color=0xABCDEF,
     )
     expected_fifteen_height = (
-        rows_top + DAILY_LEVELUP_PAGE_SIZE * DAILY_LEVELUP_ROW_HEIGHT + DAILY_LEVELUP_BOTTOM_PADDING
+        rows_top + DAILY_LEVELUP_SINGLE_COL_MAX_ROWS * DAILY_LEVELUP_ROW_HEIGHT + DAILY_LEVELUP_BOTTOM_PADDING
     )
     with Image.open(io.BytesIO(fifteen_png)) as rendered_fifteen:
         assert rendered_fifteen.mode == "RGBA"
@@ -134,9 +157,55 @@ def test_render_daily_levelup_png_dimensions_and_layout_for_1_and_15_rows() -> N
         assert rgba_pixel(rendered_fifteen, x=row2_avatar_center[0], y=row2_avatar_center[1])[3] == 255
 
 
+def test_render_daily_levelup_png_two_column_layout_and_unicode_fallback() -> None:
+    rows_top = DAILY_LEVELUP_TOP_ACCENT_HEIGHT + DAILY_LEVELUP_TOP_PADDING
+    col_width = DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH // 2
+
+    # 15 rows explicitly forced into 2 columns -> 8 visual rows with empty bottom-right slot.
+    fifteen_rows = [
+        _make_row(
+            user_id=300 + idx,
+            display_name="ᴍᴏᴄʜɪɴᴜᴛꜱ | ꜱᴇʀᴇɴɪᴛʏ ᵕ̈" if idx == 0 else ("🌸✨" if idx == 1 else f"Player{idx}"),
+            char_name=f"Char{idx}",
+            old_level=50 + idx,
+            new_level=51 + idx,
+            fallback_name="sakura_99" if idx == 1 else None,
+        )
+        for idx in range(15)
+    ]
+    two_col_png = render_daily_levelup_png(
+        rows=fifteen_rows,
+        avatars={
+            "300": _make_avatar_image(color=(250, 90, 90, 255), size=(64, 64), mode="RGB"),
+            "308": _make_avatar_image(color=(60, 200, 250, 255), size=(64, 64), mode="RGB"),
+        },
+        columns=2,
+    )
+    expected_height = rows_top + 8 * DAILY_LEVELUP_TWO_COL_ROW_HEIGHT + DAILY_LEVELUP_BOTTOM_PADDING
+    with Image.open(io.BytesIO(two_col_png)) as img:
+        assert img.size == (DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH, expected_height)
+        # Center vertical column divider separates left and right columns.
+        assert rgba_pixel(img, x=col_width, y=rows_top + 20) == COLOR_CARD_HEADER_BORDER
+        # Left column row 0 (index 0) and right column row 0 (index 8) receive their respective 32px avatars.
+        left_avatar_x = 20 + DAILY_LEVELUP_TWO_COL_AVATAR_SIZE // 2
+        right_avatar_x = col_width + 20 + DAILY_LEVELUP_TWO_COL_AVATAR_SIZE // 2
+        row0_mid_y = rows_top + DAILY_LEVELUP_TWO_COL_ROW_HEIGHT // 2
+        assert rgba_pixel(img, x=left_avatar_x, y=row0_mid_y)[:3] == (250, 90, 90)
+        assert rgba_pixel(img, x=right_avatar_x, y=row0_mid_y)[:3] == (60, 200, 250)
+        # Bottom-right slot (row 7, col 1) stays cleanly shaded with no avatar drawn.
+        last_row_mid_y = rows_top + 7 * DAILY_LEVELUP_TWO_COL_ROW_HEIGHT + DAILY_LEVELUP_TWO_COL_ROW_HEIGHT // 2
+        assert rgba_pixel(img, x=right_avatar_x, y=last_row_mid_y) == COLOR_CARD_ROW_ODD
+
+    # Auto mode switches to 2 columns at 16 entries (8 rows per column).
+    sixteen_rows = [_make_row(user_id=400 + idx, char_name=f"Auto{idx}") for idx in range(16)]
+    auto_png = render_daily_levelup_png(rows=sixteen_rows)
+    with Image.open(io.BytesIO(auto_png)) as auto_img:
+        assert auto_img.size == (DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH, expected_height)
+
+
 def test_fit_levelup_name_parts_truncation_and_identical_names() -> None:
-    display_font = load_card_font(size=20, bold=True)
-    char_font = load_card_font(size=19, bold=False)
+    display_font = load_card_font_stack(size=20, bold=True)
+    char_font = load_card_font_stack(size=19, bold=False)
 
     # Identical display and character names always render both.
     assert fit_levelup_name_parts(
@@ -147,6 +216,48 @@ def test_fit_levelup_name_parts_truncation_and_identical_names() -> None:
         char_font=char_font,
         max_width=468,
     ) == ("Alice", " (Alice)")
+
+    # Unsupported all-emoji display name falls back to username when provided.
+    assert fit_levelup_name_parts(
+        user_id=9,
+        display_name="🌸✨",
+        char_name="Sakura",
+        display_font=display_font,
+        char_font=char_font,
+        max_width=468,
+        fallback_name="sakura_99",
+    ) == ("sakura_99", " (Sakura)")
+
+    # Invisible display name falls back to username instead of `User <id>` for both stack and plain measurers.
+    assert fit_levelup_name_parts(
+        user_id=42,
+        display_name="\u200b",
+        char_name="Hero",
+        display_font=display_font,
+        char_font=char_font,
+        max_width=468,
+        fallback_name="alice_user",
+    ) == ("alice_user", " (Hero)")
+    assert fit_levelup_name_parts(
+        user_id=42,
+        display_name="\u200b",
+        char_name="Hero",
+        display_font=display_font.primary_font,
+        char_font=char_font.primary_font,
+        max_width=468,
+        fallback_name="alice_user",
+    ) == ("alice_user", " (Hero)")
+
+    # Small-caps display name with combining smiley is preserved intact when system DejaVu is installed.
+    if Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf").is_file():
+        assert fit_levelup_name_parts(
+            user_id=10,
+            display_name="ᴍᴏᴄʜɪɴᴜᴛꜱ | ꜱᴇʀᴇɴɪᴛʏ ᵕ̈",
+            char_name="mochinuts",
+            display_font=display_font,
+            char_font=char_font,
+            max_width=468,
+        ) == ("ᴍᴏᴄʜɪɴᴜᴛꜱ | ꜱᴇʀᴇɴɪᴛʏ ᵕ̈", " (mochinuts)")
 
     # Whitespace/newlines normalize cleanly and blank names fall back safely.
     assert fit_levelup_name_parts(
@@ -215,7 +326,7 @@ async def test_build_daily_levelup_image_file_fetches_deduped_avatars_and_handle
     with pytest.raises(ValueError, match="page must be non-negative"):
         await build_daily_levelup_image_file(rows=[], page=-1)
     too_many = [_make_row(user_id=idx, char_name=f"Char{idx}") for idx in range(DAILY_LEVELUP_PAGE_SIZE + 1)]
-    with pytest.raises(ValueError, match="at most 15"):
+    with pytest.raises(ValueError, match=f"at most {DAILY_LEVELUP_PAGE_SIZE}"):
         await build_daily_levelup_image_file(rows=too_many)
 
     assert await build_daily_levelup_image_file(rows=[]) is None
@@ -276,11 +387,21 @@ async def test_build_daily_levelup_image_file_fetches_deduped_avatars_and_handle
             + DAILY_LEVELUP_BOTTOM_PADDING,
         )
 
-    # Custom filename overrides default page-based filename.
-    with patch("views.classicrank.levelup_image.fetch_circular_avatars", new=AsyncMock(return_value={})):
-        custom_file = await build_daily_levelup_image_file(rows=rows[:1], filename="preview.png")
+    # Custom filename overrides default page-based filename; explicit columns=2 fetches 32px avatars.
+    fetched_sizes: list[int] = []
+
+    async def fake_fetch_size(*, avatar_urls_by_key, size: int):
+        fetched_sizes.append(size)
+        return {}
+
+    with patch("views.classicrank.levelup_image.fetch_circular_avatars", side_effect=fake_fetch_size):
+        custom_file = await build_daily_levelup_image_file(rows=rows[:1], filename="preview.png", columns=2)
+    assert fetched_sizes == [DAILY_LEVELUP_TWO_COL_AVATAR_SIZE]
     assert isinstance(custom_file, discord.File)
     assert custom_file.filename == "preview.png"
+    assert isinstance(custom_file.fp, io.BytesIO)
+    with Image.open(custom_file.fp) as custom_img:
+        assert custom_img.size[0] == DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH
 
     # Avatar fetch failure still renders a valid PNG using fallback silhouette badges.
     with patch(

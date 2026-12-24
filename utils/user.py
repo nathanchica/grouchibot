@@ -262,10 +262,21 @@ def clear_user_bot_cache() -> None:
 
 @dataclass(frozen=True, slots=True)
 class ResolvedUserProfile:
-    """Resolved Discord display name and ordered candidate avatar URLs for a user."""
+    """Resolved Discord display name, optional username fallback, and candidate avatar URLs."""
 
     display_name: str
     avatar_urls: tuple[str, ...] = ()
+    username: str | None = None
+
+
+def _extract_nonempty_username(user: object) -> str | None:
+    """Returns a stripped non-empty Discord username from a member/user object, or None."""
+    raw = getattr(user, "name", None)
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped:
+            return stripped
+    return None
 
 
 def resolve_member_display_name(*, member: object, user_id: int) -> str:
@@ -283,6 +294,7 @@ def resolve_member_profile(*, member: object, user_id: int) -> ResolvedUserProfi
     return ResolvedUserProfile(
         display_name=resolve_member_display_name(member=member, user_id=user_id),
         avatar_urls=resolve_avatar_urls(member=member),
+        username=_extract_nonempty_username(member),
     )
 
 
@@ -304,6 +316,7 @@ def _extract_user_profile(user: object) -> ResolvedUserProfile | None:
     return ResolvedUserProfile(
         display_name=display_name,
         avatar_urls=resolve_avatar_urls(member=user),
+        username=_extract_nonempty_username(user),
     )
 
 

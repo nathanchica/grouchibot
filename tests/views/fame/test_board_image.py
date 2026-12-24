@@ -9,6 +9,7 @@ from PIL import Image
 from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
 from tests.views.helpers import rgba_pixel
 from utils.user import ResolvedUserProfile
+from views.card_image import clear_card_font_caches, load_card_font, load_font
 from views.fame import board_image as board_image_module
 from views.fame.board_image import (
     FAME_BOARD_AVATAR_SIZE,
@@ -20,7 +21,6 @@ from views.fame.board_image import (
     FAME_BOARD_TOP_ACCENT_HEIGHT,
     FameBoardPayload,
     _extract_fallback_initial,
-    _load_font,
     _truncate_text_to_width,
     build_fame_board_filename,
     build_fame_board_image_file,
@@ -113,7 +113,7 @@ def test_render_fame_board_png_validates_inputs_and_renders_title_icon_avatars_a
         row2_avatar_edge = (76 + 6, rows_top + 2 * FAME_BOARD_ROW_HEIGHT + 19)
         assert rgba_pixel(rendered, x=row2_avatar_edge[0], y=row2_avatar_edge[1])[3] == 255
         # No triangle drawn left of delta text; green/red pixels appear inside the delta text region
-        pos_font = _load_font(size=21, bold=True)
+        pos_font = load_card_font(size=21, bold=True)
         pos_width = pos_font.getlength("+42")
         pos_row_y = rows_top + 28
         pos_left_of_text_x = round(696 - pos_width) - 10
@@ -156,29 +156,48 @@ def test_render_fame_board_png_validates_inputs_and_renders_title_icon_avatars_a
         assert rgba_pixel(rendered_no_icon, x=no_icon_x, y=no_icon_y)[:3] == (16, 22, 34)
 
 
-def test_font_fallback_truncation_and_fallback_initial_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
-    _load_font.cache_clear()
-    rubik_font = _load_font(size=22, bold=True)
+def test_font_fallback_truncation_and_fallback_initial_helpers() -> None:
+    clear_card_font_caches()
+    rubik_font = load_card_font(size=22, bold=True)
     assert getattr(rubik_font, "getname", lambda: ("", ""))()[0] == "Rubik"
 
-    _load_font.cache_clear()
-    try:
-        monkeypatch.setattr(board_image_module, "_BUNDLED_FONT_PATH", Path("/nonexistent/Rubik.ttf"))
-        monkeypatch.setattr(board_image_module, "_BOLD_FONT_CANDIDATES", ("nonexistent-bold.ttf",))
-        monkeypatch.setattr(board_image_module, "_REGULAR_FONT_CANDIDATES", ("nonexistent-regular.ttf",))
-        fallback_font = _load_font(size=18, bold=True)
-        assert fallback_font is not None
+    # Small-caps display name and all-emoji/invisible username fallbacks render cleanly on the fame board.
+    with patch.object(
+        board_image_module,
+        "_build_fallback_avatar",
+        wraps=board_image_module._build_fallback_avatar,
+    ) as fallback_avatar_spy:
+        unicode_png = render_fame_board_png(
+            entries=[
+                UserFameTotalEntry(user_id=1, total_fame=10, delta=2),
+                UserFameTotalEntry(user_id=2, total_fame=5, delta=0),
+                UserFameTotalEntry(user_id=3, total_fame=1, delta=0),
+            ],
+            display_names={"1": "ᴍᴏᴄʜɪɴᴜᴛꜱ | ꜱᴇʀᴇɴɪᴛʏ ᵕ̈", "2": "🌸✨", "3": "\u200b"},
+            fallback_names={"2": "sakura_user", "3": "invisible_user"},
+        )
+    assert unicode_png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert fallback_avatar_spy.call_args_list[1].kwargs["display_name"] == "sakura_user"
+    assert fallback_avatar_spy.call_args_list[2].kwargs["display_name"] == "invisible_user"
 
+    fallback_font = load_font(
+        size=18,
+        bold=True,
+        bundled_font_path=Path("/nonexistent/Rubik.ttf"),
+        bold_candidates=("nonexistent-bold.ttf",),
+        regular_candidates=("nonexistent-regular.ttf",),
+    )
+    assert fallback_font is not None
+
+    with patch.object(board_image_module, "load_card_font", return_value=fallback_font):
         rendered_with_fallback = render_fame_board_png(
             entries=[UserFameTotalEntry(user_id=55, total_fame=100, delta=3)],
             display_names={"55": "Alice"},
             start_rank=1200,
         )
         assert len(rendered_with_fallback) > 0
-    finally:
-        _load_font.cache_clear()
 
-    font = _load_font(size=20, bold=True)
+    font = load_card_font(size=20, bold=True)
     truncated = _truncate_text_to_width(text="A" * 80, font=font, max_width=100)
     assert truncated.endswith("…")
     assert font.getlength(truncated) <= 100

@@ -47,7 +47,7 @@ Server admins can add or remove characters on another member's list, for example
 - **Global lists:** Character lists are global across servers, so an admin's change is visible everywhere **grouchibot** runs.
 - **Autocomplete:** For admins, `/characters remove` autocomplete suggests the selected `user`'s characters. Non-admins get no suggestions for other members.
 - **Audit log:** Admin additions and removals are written to the bot's log with the admin, target, and character.
-- **Unregistered members list (`/characters noreg`):** Lists non-bot server members who do not have a registered character, optionally filtered by `role`, paginated 25 per page with caller-only admin **Previous** / **Next** buttons (only the admin who ran the command can turn pages) and non-pinging user mentions. Replies ephemerally by default; set `public: true` to post publicly in the channel. Passing `@everyone` shows all unregistered members in the server.
+- **Unregistered members list (`/characters noreg`):** Lists non-bot server members who do not have a registered character, optionally filtered by `role`, paginated 25 per page with caller-only admin **Previous** / **Next** buttons (only the admin who ran the command can turn pages) and clickable masked Discord profile links. Replies ephemerally by default; set `public: true` to post publicly in the channel. Passing `@everyone` shows all unregistered members in the server.
 
 ---
 
@@ -58,7 +58,7 @@ Server admins can add or remove characters on another member's list, for example
 | `/characters add <character_name> [@user]` | Looks up a character on ClassicRank and prompts you ephemerally to confirm before registering it to your account. `user` is admin only (see [Admin Moderation](#admin-moderation)). |
 | `/characters remove <character_name> [@user]` | Ephemerally removes one of your registered characters by name (with live autocomplete). `user` is admin only (see [Admin Moderation](#admin-moderation)). |
 | `/characters list [@user]` | Lists all registered characters in this server (paginated, sorted by cached level), or a specific member's characters in insert order when `user` is provided. |
-| `/characters noreg [@role] [public]` | **Admin only.** Lists server members without a registered character (optionally filtered by `role`), paginated 25 per page with non-pinging mentions. Ephemeral by default; set `public: true` to post publicly. |
+| `/characters noreg [@role] [public]` | **Admin only.** Lists server members without a registered character (optionally filtered by `role`), paginated 25 per page with clickable masked profile links. Ephemeral by default; set `public: true` to post publicly. |
 | `/characters view <character_name>` | Views a Windia character's photo, job, level, guild, and in-game fame from ClassicRank (with autocomplete from your registered characters, or your typed name when none match). |
 
 ---

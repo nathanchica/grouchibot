@@ -651,16 +651,19 @@ def test_resolve_member_profile_fallbacks() -> None:
     assert resolve_member_profile(member=member, user_id=42) == ResolvedUserProfile(
         display_name="DisplayHero",
         avatar_urls=("https://cdn.example/display.png", "https://cdn.example/default.png"),
+        username="hero_user",
     )
 
     username_only = SimpleNamespace(display_name="   ", name="  FallbackName  ")
     assert resolve_member_profile(member=username_only, user_id=42) == ResolvedUserProfile(
         display_name="FallbackName",
         avatar_urls=(),
+        username="FallbackName",
     )
 
     bare_member = SimpleNamespace(display_name=None, name="")
     assert resolve_member_profile(member=bare_member, user_id=42) == ResolvedUserProfile(
         display_name="User 42",
         avatar_urls=(),
+        username=None,
     )

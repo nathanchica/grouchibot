@@ -681,8 +681,15 @@ async def test_compute_guild_daily_levelups_skips_prior_query_when_no_today_rows
     assert empty_diff.pages == ()
     prior_mock.assert_not_awaited()
 
-    # 2. Pagination boundary checks: 15 (1 page), 16 (2 pages), 30 (2 pages).
-    for count, expected_page_sizes in ((15, [15]), (16, [15, 1]), (30, [15, 15])):
+    # 2. Balanced pagination boundary checks with 30-row 2-column card capacity.
+    for count, expected_page_sizes in (
+        (15, [15]),
+        (16, [16]),
+        (30, [30]),
+        (31, [16, 15]),
+        (48, [24, 24]),
+        (61, [21, 20, 20]),
+    ):
         rows = [
             _make_user_character(char_id=idx, user_id=1, name=f"Char{idx:02d}", created_at=curr_time)
             for idx in range(1, count + 1)
@@ -801,13 +808,21 @@ async def test_post_guild_daily_levelups_single_and_multipage_embeds_and_attachm
     assert res_15.is_completed is True
     assert res_15.levelup_count == 15
     assert res_15.page_count == 1
+    assert res_15.message_count == 1
     assert res_15.messages_sent == 1
     assert res_15.recorded is True
     assert channel.send.await_count == 1
 
     sent_kwargs = channel.send.await_args.kwargs
-    sent_embed = sent_kwargs["embed"]
-    sent_file = sent_kwargs["file"]
+    assert len(sent_kwargs["embeds"]) == 1
+    assert len(sent_kwargs["files"]) == 1
+    allowed_mentions = sent_kwargs["allowed_mentions"]
+    assert isinstance(allowed_mentions, discord.AllowedMentions)
+    assert allowed_mentions.everyone is False
+    assert allowed_mentions.users is False
+    assert allowed_mentions.roles is False
+    sent_embed = sent_kwargs["embeds"][0]
+    sent_file = sent_kwargs["files"][0]
     assert sent_embed.title == DAILY_LEVELUP_EMBED_TITLE
     expected_source_footer = (
         f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) ({curr_time.strftime('%Y-%m-%d %H:%M UTC')})"
@@ -825,20 +840,20 @@ async def test_post_guild_daily_levelups_single_and_multipage_embeds_and_attachm
         posted_at=curr_time,
     )
 
-    # 2. Multi-page boundary (16 rows) with custom message -> 2 sends with Page 1/2 and Page 2/2 footers.
+    # 2. Multi-page balanced split (48 rows -> [24, 24]) stacks both 2-column cards in 1 message.
     channel.send.reset_mock()
     create_post_mock.reset_mock()
-    rows_16 = [
+    rows_48 = [
         _make_user_character(char_id=idx, user_id=1, name=f"Char{idx:02d}", created_at=curr_time)
-        for idx in range(1, 17)
+        for idx in range(1, 49)
     ]
-    today_16 = {
+    today_48 = {
         f"char{idx:02d}": _make_history_record(name=f"Char{idx:02d}", utc_day=today, level=50 + idx)
-        for idx in range(1, 17)
+        for idx in range(1, 49)
     }
-    prior_16 = {
+    prior_48 = {
         f"char{idx:02d}": _make_history_record(name=f"Char{idx:02d}", utc_day=yesterday, level=49 + idx)
-        for idx in range(1, 17)
+        for idx in range(1, 49)
     }
     custom_cfg = _make_daily_levelup_config(
         server_id=111,
@@ -847,33 +862,38 @@ async def test_post_guild_daily_levelups_single_and_multipage_embeds_and_attachm
         allowed_role_ids=(333,),
     )
 
-    res_16 = await post_guild_daily_levelups(
+    res_48 = await post_guild_daily_levelups(
         guild=guild,
         config=custom_cfg,
         curr_time=curr_time,
-        registered_rows=rows_16,
-        today_history=today_16,
-        prior_history=prior_16,
+        registered_rows=rows_48,
+        today_history=today_48,
+        prior_history=prior_48,
     )
-    assert res_16.status is DailyLevelupPostStatus.POSTED
-    assert res_16.levelup_count == 16
-    assert res_16.page_count == 2
-    assert res_16.messages_sent == 2
-    assert channel.send.await_count == 2
+    assert res_48.status is DailyLevelupPostStatus.POSTED
+    assert res_48.levelup_count == 48
+    assert res_48.page_count == 2
+    assert res_48.message_count == 1
+    assert res_48.messages_sent == 1
+    assert channel.send.await_count == 1
 
-    page1_kwargs = channel.send.await_args_list[0].kwargs
-    page2_kwargs = channel.send.await_args_list[1].kwargs
-    assert page1_kwargs["embed"].description == f"Big gains today!\n\n{expected_source_footer}"
-    assert page1_kwargs["embed"].image.url == "attachment://daily_levelups_p1.png"
-    assert page1_kwargs["embed"].footer.text == "Page 1/2"
-    assert page1_kwargs["file"].filename == "daily_levelups_p1.png"
-    assert page2_kwargs["embed"].image.url == "attachment://daily_levelups_p2.png"
-    assert page2_kwargs["embed"].footer.text == "Page 2/2"
-    assert page2_kwargs["file"].filename == "daily_levelups_p2.png"
+    stacked_kwargs = channel.send.await_args.kwargs
+    page1_embed, page2_embed = stacked_kwargs["embeds"]
+    page1_file, page2_file = stacked_kwargs["files"]
+    assert page1_embed.title == DAILY_LEVELUP_EMBED_TITLE
+    assert page1_embed.description == f"Big gains today!\n\n{expected_source_footer}"
+    assert page1_embed.image.url == "attachment://daily_levelups_p1.png"
+    assert page1_embed.footer.text == "Page 1/2"
+    assert page1_file.filename == "daily_levelups_p1.png"
+    assert page2_embed.title is None
+    assert page2_embed.description is None
+    assert page2_embed.image.url == "attachment://daily_levelups_p2.png"
+    assert page2_embed.footer.text == "Page 2/2"
+    assert page2_file.filename == "daily_levelups_p2.png"
     create_post_mock.assert_awaited_once_with(
         server_id=111,
         utc_day=today,
-        levelup_count=16,
+        levelup_count=48,
         posted_at=curr_time,
     )
 
@@ -1055,18 +1075,18 @@ async def test_post_guild_daily_levelups_channel_fallback_permissions_and_failur
     create_post_mock.assert_not_awaited()
     assert any("missing permissions (embed_links, attach_files)" in rec.message for rec in caplog.records)
 
-    # 3. Render failure on page 2 prevents partial sends; page 2 send failure records messages_sent=1.
-    rows_16 = [
+    # 3. Render failure on page 2 prevents partial sends; multi-batch (>10 cards) send failure sets messages_sent=1.
+    rows_31 = [
         _make_user_character(char_id=idx, user_id=1, name=f"Multi{idx:02d}", created_at=curr_time)
-        for idx in range(1, 17)
+        for idx in range(1, 32)
     ]
-    today_16 = {
+    today_31 = {
         f"multi{idx:02d}": _make_history_record(name=f"Multi{idx:02d}", utc_day=today, level=60 + idx)
-        for idx in range(1, 17)
+        for idx in range(1, 32)
     }
-    prior_16 = {
+    prior_31 = {
         f"multi{idx:02d}": _make_history_record(name=f"Multi{idx:02d}", utc_day=yesterday, level=59 + idx)
-        for idx in range(1, 17)
+        for idx in range(1, 32)
     }
     monkeypatch.setattr(
         daily_levelups,
@@ -1079,16 +1099,29 @@ async def test_post_guild_daily_levelups_channel_fallback_permissions_and_failur
         guild=render_fail_guild,
         config=_make_daily_levelup_config(server_id=111, channel_id=556, allowed_role_ids=(333,)),
         curr_time=curr_time,
-        registered_rows=rows_16,
-        today_history=today_16,
-        prior_history=prior_16,
+        registered_rows=rows_31,
+        today_history=today_31,
+        prior_history=prior_31,
     )
     assert render_fail_res.status is DailyLevelupPostStatus.FAILED_RENDER
     assert render_fail_res.page_count == 2
+    assert render_fail_res.message_count == 1
     assert render_fail_res.messages_sent == 0
     render_fail_channel.send.assert_not_awaited()
     create_post_mock.assert_not_awaited()
 
+    rows_301 = [
+        _make_user_character(char_id=idx, user_id=1, name=f"Huge{idx:03d}", created_at=curr_time)
+        for idx in range(1, 302)
+    ]
+    today_301 = {
+        f"huge{idx:03d}": _make_history_record(name=f"Huge{idx:03d}", utc_day=today, level=60 + idx)
+        for idx in range(1, 302)
+    }
+    prior_301 = {
+        f"huge{idx:03d}": _make_history_record(name=f"Huge{idx:03d}", utc_day=yesterday, level=59 + idx)
+        for idx in range(1, 302)
+    }
     monkeypatch.setattr(
         daily_levelups,
         "build_daily_levelup_image_file",
@@ -1103,15 +1136,44 @@ async def test_post_guild_daily_levelups_channel_fallback_permissions_and_failur
         guild=send_fail_guild,
         config=_make_daily_levelup_config(server_id=111, channel_id=557, allowed_role_ids=(333,)),
         curr_time=curr_time,
-        registered_rows=rows_16,
-        today_history=today_16,
-        prior_history=prior_16,
+        registered_rows=rows_301,
+        today_history=today_301,
+        prior_history=prior_301,
     )
     assert send_fail_res.status is DailyLevelupPostStatus.FAILED_SEND
-    assert send_fail_res.page_count == 2
+    assert send_fail_res.page_count == 11
+    assert send_fail_res.message_count == 2
     assert send_fail_res.messages_sent == 1
+    assert send_fail_res.needs_record_reconciliation is False
+    assert send_fail_res.is_retryable is False
+    assert len(send_fail_channel.send.await_args_list[0].kwargs["embeds"]) == 10
+    assert len(send_fail_channel.send.await_args_list[1].kwargs["embeds"]) == 1
     assert isinstance(send_fail_res.error, discord.HTTPException)
     assert send_fail_res.recorded is False
+    create_post_mock.assert_not_awaited()
+
+    # Non-HTTPException failure (e.g., TimeoutError) on batch 2 still preserves messages_sent=1 so retries never resend.
+    timeout_channel = _make_channel(
+        channel_id=562,
+        send_side_effect=[None, TimeoutError("discord timed out")],
+    )
+    timeout_guild = _make_guild(server_id=111, members={1: member_1}, channel=timeout_channel)
+    timeout_res = await post_guild_daily_levelups(
+        guild=timeout_guild,
+        config=_make_daily_levelup_config(server_id=111, channel_id=562, allowed_role_ids=(333,)),
+        curr_time=curr_time,
+        registered_rows=rows_301,
+        today_history=today_301,
+        prior_history=prior_301,
+    )
+    assert timeout_res.status is DailyLevelupPostStatus.FAILED_ERROR
+    assert timeout_res.page_count == 11
+    assert timeout_res.message_count == 2
+    assert timeout_res.messages_sent == 1
+    assert timeout_res.is_retryable is False
+    assert timeout_res.needs_record_reconciliation is False
+    assert timeout_res.recorded is False
+    assert isinstance(timeout_res.error, TimeoutError)
     create_post_mock.assert_not_awaited()
 
     # 4. Thread permission checks, non-messageable channel rejection, and administrator override.
@@ -1411,6 +1473,32 @@ def test_daily_levelup_error_and_retry_properties() -> None:
     assert unrecorded_full_post.needs_record_reconciliation is True
     assert unrecorded_full_post.is_retryable is False
 
+    unrecorded_stacked_post = DailyLevelupPostResult(
+        server_id=111,
+        utc_day=today,
+        status=DailyLevelupPostStatus.FAILED_ERROR,
+        levelup_count=48,
+        page_count=2,
+        message_count=1,
+        messages_sent=1,
+        recorded=False,
+    )
+    assert unrecorded_stacked_post.expected_messages == 1
+    assert unrecorded_stacked_post.needs_record_reconciliation is True
+    assert unrecorded_stacked_post.is_retryable is False
+
+    unrecorded_legacy_stacked_post = DailyLevelupPostResult(
+        server_id=111,
+        utc_day=today,
+        status=DailyLevelupPostStatus.FAILED_ERROR,
+        levelup_count=48,
+        page_count=2,
+        messages_sent=1,
+        recorded=False,
+    )
+    assert unrecorded_legacy_stacked_post.expected_messages == 1
+    assert unrecorded_legacy_stacked_post.needs_record_reconciliation is True
+
     transient_send_fail = DailyLevelupPostResult(
         server_id=111,
         utc_day=today,
@@ -1482,7 +1570,7 @@ async def test_build_daily_levelup_preview_sample_and_live_diff_without_db_write
     monkeypatch.setattr(daily_levelups, "get_daily_levelup_post_server_ids", post_server_ids_mock)
     monkeypatch.setattr(daily_levelups, "get_embed_color", AsyncMock(return_value=0x336699))
 
-    render_calls: list[dict[str, object]] = []
+    render_calls: list[tuple[tuple[object, ...], int | None]] = []
 
     async def _fake_render_image(
         *,
@@ -1490,8 +1578,9 @@ async def test_build_daily_levelup_preview_sample_and_live_diff_without_db_write
         embed_color: int,
         page: int,
         filename: str,
+        columns: int | None = None,
     ) -> MagicMock:
-        render_calls.append({"rows": rows, "embed_color": embed_color, "page": page, "filename": filename})
+        render_calls.append((rows, columns))
         return MagicMock(spec=discord.File, filename=filename)
 
     monkeypatch.setattr(daily_levelups, "build_daily_levelup_image_file", _fake_render_image)
@@ -1529,20 +1618,20 @@ async def test_build_daily_levelup_preview_sample_and_live_diff_without_db_write
     assert sample_custom.is_sample is True
     assert sample_custom.embed.description == "Congrats guild <:star:1>!"
 
-    # 3. Real multi-page level-ups render real diff without touching daily_levelup_posts.
+    # 3. Real multi-page balanced level-ups (31 -> [16, 15]) both render as 2-column cards, with header only on page 1.
     render_calls.clear()
-    members = {idx: _make_member(user_id=idx, display_name=f"Member{idx:02d}", role_ids=(333,)) for idx in range(1, 18)}
+    members = {idx: _make_member(user_id=idx, display_name=f"Member{idx:02d}", role_ids=(333,)) for idx in range(1, 32)}
     rows = [
         _make_user_character(char_id=idx, user_id=idx, name=f"Char{idx:02d}", created_at=curr_time)
-        for idx in range(1, 18)
+        for idx in range(1, 32)
     ]
     today_map = {
         f"char{idx:02d}": _make_history_record(name=f"Char{idx:02d}", utc_day=today, level=60 + idx)
-        for idx in range(1, 18)
+        for idx in range(1, 32)
     }
     prior_map = {
         f"char{idx:02d}": _make_history_record(name=f"Char{idx:02d}", utc_day=yesterday, level=50)
-        for idx in range(1, 18)
+        for idx in range(1, 32)
     }
     live_guild = _make_guild(server_id=111, members=members)
 
@@ -1557,11 +1646,16 @@ async def test_build_daily_levelup_preview_sample_and_live_diff_without_db_write
     )
     assert live_preview is not None
     assert live_preview.is_sample is False
-    assert len(live_preview.rows) == 17
+    assert len(live_preview.rows) == 31
     assert live_preview.page_count == 2
+    assert [columns for _, columns in render_calls] == [2, 2]
+    assert [len(call_rows) for call_rows, _ in render_calls] == [16, 15]
     expected_live_footer = f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-15 00:00 UTC)"
+    assert live_preview.pages[0].embed.title == DAILY_LEVELUP_EMBED_TITLE
     assert live_preview.pages[0].embed.description == f"Congrats guild <:star:1>!\n\n{expected_live_footer}"
     assert live_preview.pages[0].embed.footer.text == "Page 1/2"
+    assert live_preview.pages[1].embed.title is None
+    assert live_preview.pages[1].embed.description is None
     assert live_preview.pages[1].embed.footer.text == "Page 2/2"
     assert live_preview.pages[1].file.filename == "daily_levelups_p2.png"
 

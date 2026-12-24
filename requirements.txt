@@ -4,6 +4,7 @@ babel>=2.19.0
 cachetools>=5.5.0
 discord.py>=2.7.0
 emoji>=2.16.0
+fonttools>=4.50.0
 lark>=1.2.2
 pillow>=11.0.0
 portion>=2.6.0

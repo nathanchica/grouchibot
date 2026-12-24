@@ -295,7 +295,7 @@ async def test_preview_button_renders_ephemeral_pages_without_recording() -> Non
     view = DailyLevelupConfigEditView(view_ctx=_make_view_ctx(guild=guild), config=cfg)
 
     page_1 = RenderedLevelupPage(embed=discord.Embed(title="Happy Daily Reset!"), file=MagicMock(spec=discord.File))
-    page_2 = RenderedLevelupPage(embed=discord.Embed(title="Happy Daily Reset!"), file=MagicMock(spec=discord.File))
+    page_2 = RenderedLevelupPage(embed=discord.Embed(color=0x33AAFF), file=MagicMock(spec=discord.File))
     preview = DailyLevelupPreview(
         server_id=111,
         utc_day=date(2026, 12, 16),
@@ -324,15 +324,44 @@ async def test_preview_button_renders_ephemeral_pages_without_recording() -> Non
     ):
         await view.preview_button.callback(interaction)
 
+    # 2 pages fit inside one stacked ephemeral response with zero followups.
     interaction.edit_original_response.assert_awaited_once()
     edit_kwargs = interaction.edit_original_response.await_args.kwargs
     assert "today's live data" in edit_kwargs["content"]
-    assert edit_kwargs["embed"] is page_1.embed
-    assert edit_kwargs["attachments"] == [page_1.file]
-    interaction.followup.send.assert_awaited_once()
-    followup_kwargs = interaction.followup.send.await_args.kwargs
-    assert followup_kwargs["embed"] is page_2.embed
-    assert followup_kwargs["file"] is page_2.file
+    assert edit_kwargs["embeds"] == [page_1.embed, page_2.embed]
+    assert edit_kwargs["attachments"] == [page_1.file, page_2.file]
+    interaction.followup.send.assert_not_awaited()
+
+    # 11 pages send 10 stacked in edit_original_response and the remaining 1 in followup.send.
+    eleven_pages = tuple(
+        RenderedLevelupPage(embed=discord.Embed(title=f"Page {idx + 1}"), file=MagicMock(spec=discord.File))
+        for idx in range(11)
+    )
+    large_preview = DailyLevelupPreview(
+        server_id=111,
+        utc_day=date(2026, 12, 16),
+        is_sample=False,
+        rows=preview.rows,
+        pages=eleven_pages,
+    )
+    large_interaction = _make_interaction(guild=guild, is_done=True)
+    with (
+        patch.object(
+            controls_mod,
+            "defer_and_authorize_admin_server_config",
+            new=AsyncMock(return_value=make_server_config()),
+        ),
+        patch.object(controls_mod, "preview_daily_levelup_config", new=AsyncMock(return_value=large_preview)),
+    ):
+        await view.preview_button.callback(large_interaction)
+
+    large_edit_kwargs = large_interaction.edit_original_response.await_args.kwargs
+    assert len(large_edit_kwargs["embeds"]) == 10
+    assert len(large_edit_kwargs["attachments"]) == 10
+    large_interaction.followup.send.assert_awaited_once()
+    followup_kwargs = large_interaction.followup.send.await_args.kwargs
+    assert followup_kwargs["embeds"] == [eleven_pages[10].embed]
+    assert followup_kwargs["files"] == [eleven_pages[10].file]
     assert followup_kwargs["ephemeral"] is True
     assert isinstance(followup_kwargs["allowed_mentions"], discord.AllowedMentions)
     assert not followup_kwargs["allowed_mentions"].everyone

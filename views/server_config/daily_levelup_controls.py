@@ -12,6 +12,7 @@ from data.daily_levelup.constants import (
     DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
     DEFAULT_DAILY_LEVELUP_MESSAGE,
 )
+from services.classicrank.daily_levelup_types import DAILY_LEVELUP_MAX_EMBEDS_PER_MESSAGE
 from services.server_config.common import ALLOWED_ANNOUNCEMENT_CHANNEL_TYPES
 from services.server_config.daily_levelup import (
     get_server_daily_levelup_config,
@@ -314,19 +315,24 @@ class PreviewDailyLevelupButton(discord.ui.Button["DailyLevelupConfigEditView"])
             )
             return
 
-        # Phase 3: Replace the deferred thinking message with page 1, then send any extra pages as followups.
+        # Phase 3: Replace the deferred thinking message with stacked embeds (up to 10 per message).
         header = format_daily_levelup_preview_header(preview=preview)
-        first_page = preview.pages[0]
+        first_batch = preview.pages[:DAILY_LEVELUP_MAX_EMBEDS_PER_MESSAGE]
         await interaction.edit_original_response(
             content=header,
-            embed=first_page.embed,
-            attachments=[first_page.file],
+            embeds=[page.embed for page in first_batch],
+            attachments=[page.file for page in first_batch],
             allowed_mentions=discord.AllowedMentions.none(),
         )
-        for page in preview.pages[1:]:
+        for start in range(
+            DAILY_LEVELUP_MAX_EMBEDS_PER_MESSAGE,
+            len(preview.pages),
+            DAILY_LEVELUP_MAX_EMBEDS_PER_MESSAGE,
+        ):
+            batch = preview.pages[start : start + DAILY_LEVELUP_MAX_EMBEDS_PER_MESSAGE]
             await interaction.followup.send(
-                embed=page.embed,
-                file=page.file,
+                embeds=[page.embed for page in batch],
+                files=[page.file for page in batch],
                 ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none(),
             )

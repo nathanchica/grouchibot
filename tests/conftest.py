@@ -15,6 +15,7 @@ from utils.avatars import clear_avatar_cache
 from utils.experimentation import FeatureFlag
 from utils.metrics import set_metrics_collector
 from views.boom import clear_boom_overlay_cache
+from views.card_image import clear_card_font_caches
 
 
 @pytest.fixture(autouse=True)
@@ -97,3 +98,11 @@ def _reset_avatar_cache() -> Iterator[None]:
     clear_avatar_cache()
     yield
     clear_avatar_cache()
+
+
+@pytest.fixture(autouse=True)
+def _reset_card_font_caches() -> Iterator[None]:
+    """Ensures cached card fonts, fallback stacks, and parsed cmap tables never leak across tests."""
+    clear_card_font_caches()
+    yield
+    clear_card_font_caches()
