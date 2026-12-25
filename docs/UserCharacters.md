@@ -6,9 +6,9 @@ Each Discord user can register and display their game characters using **grouchi
 
 ## Scope & Rules
 
-- **Must be run in a server channel:** Like other bot commands, `/characters` and `@grouchibot characters` (`chars`) commands can only be invoked inside a Discord server channel (not Direct Messages).
+- **Must be run in a server channel:** Like other bot commands, `/characters`, `@grouchibot characters` (`chars`), and `@grouchibot who` commands can only be invoked inside a Discord server channel (not Direct Messages).
 - **Global per-user list:** Characters you add in one server are visible in every server where **grouchibot** is present.
-- **Visibility:** `/characters add` and `/characters remove` (including the registration confirmation card and responses) are **ephemeral** (visible only to you). `/characters noreg` replies **ephemerally** by default and posts publicly in-channel (without pinging users) when `public: true` is set. `/characters list`, `/characters view`, and mention commands reply publicly in-channel (without pinging users); invalid command inputs on slash commands fail ephemerally.
+- **Visibility:** `/characters add` and `/characters remove` (including the registration confirmation card and responses) are **ephemeral** (visible only to you). `/characters who` and `/characters noreg` reply **ephemerally** by default and post publicly in-channel (without pinging users) when `public: true` is set. `/characters list`, `/characters view`, and mention commands reply publicly in-channel (without pinging users); invalid command inputs on slash commands fail ephemerally.
 - **Capacity:** Up to **10** characters per user.
 - **Naming rules:**
   - **1–25 characters** per name (single-line text; spaces are allowed, extra whitespace is collapsed, and unsafe/control characters are stripped).
@@ -26,6 +26,10 @@ Each Discord user can register and display their game characters using **grouchi
   - Looks up Windia characters from the [ClassicRank API](https://classicrank.com) and caches snapshots in PostgreSQL/memory for **15 minutes** (with stale cached fallback if the API is temporarily rate-limited or unreachable).
   - Lookup names must be **single-word** (1–25 characters, no spaces or special URL/query characters such as `/`, `\`, `?`, `#`, `,`, `%`).
   - Displays the character's **photo** as thumbnail, **Job**, **Level**, **Guild** (`N/A` when unavailable), **In-Game Fame** (labeled to distinguish from grouchibot's server fame system), a clickable **ClassicRank** source link, and the **last-checked UTC datetime** in the card footer.
+- **Character Owner Lookup (`who`):**
+  - Looks up which current non-bot server member owns a registered character (case-insensitive) and replies with `<character_name> is [DisplayName](<https://discord.com/users/...>)` using the stored canonical capitalization without pinging the user or unfurling a link preview.
+  - Characters owned by users who are not current non-bot members of the server return the exact same message as unregistered characters: `That character is not registered.`
+  - `/characters who` is ephemeral by default; set `public: true` to post the result publicly in the channel.
 
 ---
 
@@ -60,6 +64,7 @@ Server admins can add or remove characters on another member's list, for example
 | `/characters list [@user]` | Lists all registered characters in this server (paginated, sorted by cached level), or a specific member's characters in insert order when `user` is provided. |
 | `/characters noreg [@role] [public]` | **Admin only.** Lists server members without a registered character (optionally filtered by `role`), paginated 25 per page with clickable masked profile links. Ephemeral by default; set `public: true` to post publicly. |
 | `/characters view <character_name>` | Views a Windia character's photo, job, level, guild, and in-game fame from ClassicRank (with autocomplete from your registered characters, or your typed name when none match). |
+| `/characters who <character_name> [public]` | Looks up which server member owns a registered character (non-pinging masked profile link). Ephemeral by default; set `public: true` to post publicly. |
 
 ---
 
@@ -74,5 +79,6 @@ The mention command group supports both `@grouchibot characters` and the short a
 | `@grouchibot characters remove <character_name>` | Removes one of your registered characters by name. |
 | `@grouchibot characters list [@user]` | Lists all registered characters in this server (paginated, sorted by cached level), or a specific member's characters in insert order when `@user` is provided. |
 | `@grouchibot characters view <character_name>` | Views a Windia character's photo, job, level, guild, and in-game fame from ClassicRank. |
+| `@grouchibot characters who <character_name>` / `@grouchibot who <character_name>` | Looks up which server member owns a registered character (non-pinging masked profile link). |
 | `@grouchibot characters @user add\|remove <character_name>` | **Admin only.** Adds or removes a character on a server member's list (see [Admin Moderation](#admin-moderation)). |
 | `@grouchibot characters help` | Shows the characters command usage embed. |

@@ -25,7 +25,7 @@ async def test_setup_registers_user_characters_cog_slash_group_autocomplete_and_
     slash_group = bot.tree.get_command("characters")
     assert isinstance(slash_group, app_commands.Group)
     assert slash_group.guild_only is True
-    assert {cmd.name for cmd in slash_group.commands} == {"add", "remove", "list", "noreg", "view"}
+    assert {cmd.name for cmd in slash_group.commands} == {"add", "remove", "list", "noreg", "view", "who"}
 
     add_cmd = slash_group.get_command("add")
     assert isinstance(add_cmd, app_commands.Command)
@@ -66,6 +66,20 @@ async def test_setup_registers_user_characters_cog_slash_group_autocomplete_and_
         ("character_name", True, discord.AppCommandOptionType.string),
     ]
     assert view_cmd._params["character_name"].autocomplete is cog._autocomplete_view_character.__func__
+
+    who_cmd = slash_group.get_command("who")
+    assert isinstance(who_cmd, app_commands.Command)
+    assert who_cmd.extras[SLASH_DEFER_POLICY_EXTRA_KEY] is SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC
+    assert [(p.name, p.required, p.type) for p in who_cmd.parameters] == [
+        ("character_name", True, discord.AppCommandOptionType.string),
+        ("public", False, discord.AppCommandOptionType.boolean),
+    ]
+    assert who_cmd._params["character_name"].autocomplete is None
+
+    who_mention = bot.get_command("who")
+    assert isinstance(who_mention, commands.Command)
+    assert not isinstance(who_mention, commands.Group)
+    assert who_mention.aliases == []
 
     chars_group = bot.get_command("characters")
     assert isinstance(chars_group, commands.Group)
@@ -129,6 +143,28 @@ async def test_user_characters_cog_delegates_to_handlers():
         returned_view = await cog._autocomplete_view_character(interaction, "as")
     assert returned_view == autocomplete_choices
     mock_view_ac.assert_awaited_once_with(interaction=interaction, current="as")
+
+    with patch("cogs.user_characters.handle_slash_characters_who", new=AsyncMock()) as mock_who:
+        await invoke_cog_command(cog.who_character_slash, cog, interaction, character_name="Hero")
+        await invoke_cog_command(cog.who_character_slash, cog, interaction, character_name="Hero", public=True)
+    assert mock_who.await_count == 2
+    assert mock_who.await_args_list[0].kwargs == {
+        "interaction": interaction,
+        "character_name": "Hero",
+        "public": False,
+    }
+    assert mock_who.await_args_list[1].kwargs == {
+        "interaction": interaction,
+        "character_name": "Hero",
+        "public": True,
+    }
+
+    with patch("cogs.user_characters.handle_mention_who", new=AsyncMock()) as mock_mention_who:
+        await invoke_cog_command(cog.who_character_mention, cog, context)
+        await invoke_cog_command(cog.who_character_mention, cog, context, args="Hero")
+    assert mock_mention_who.await_count == 2
+    assert mock_mention_who.await_args_list[0].kwargs == {"bot": bot, "context": context, "args": None}
+    assert mock_mention_who.await_args_list[1].kwargs == {"bot": bot, "context": context, "args": "Hero"}
 
     with patch("cogs.user_characters.handle_mention_characters", new=AsyncMock()) as mock_mention:
         await invoke_cog_command(cog.characters_group, cog, context)

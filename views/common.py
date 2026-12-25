@@ -790,6 +790,7 @@ def format_user_profile_link(
     user_id: str | int,
     display_name: str | None = None,
     max_length: int = MAX_USER_DISPLAY_NAME_LENGTH,
+    suppress_embeds: bool = False,
 ) -> str:
     """Formats a clickable masked Discord profile link `[display_name](https://discord.com/users/{id})`."""
     label = format_user_display_name(
@@ -797,7 +798,11 @@ def format_user_profile_link(
         display_name=display_name,
         max_length=max_length,
     )
-    return f"[{label}](https://discord.com/users/{user_id})"
+    url = f"https://discord.com/users/{user_id}"
+    # Wrap in angle brackets for plain-text replies so Discord does not unfurl a link preview card.
+    if suppress_embeds:
+        return f"[{label}](<{url}>)"
+    return f"[{label}]({url})"
 
 
 def format_pagination_footer(

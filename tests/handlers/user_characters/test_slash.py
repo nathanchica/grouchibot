@@ -19,6 +19,7 @@ from handlers.user_characters.slash import (
     handle_slash_characters_remove_autocomplete,
     handle_slash_characters_view,
     handle_slash_characters_view_autocomplete,
+    handle_slash_characters_who,
 )
 from services.classicrank.constants import CLASSICRANK_SITE_URL
 from services.classicrank.errors import ClassicRankError
@@ -32,6 +33,7 @@ from services.context import GuildContext
 from services.errors import AdminPermissionError, DatabaseUnavailableError
 from services.user_characters.errors import UserCharactersError
 from services.user_characters.types import (
+    CharacterOwnerLookupResult,
     FoundCharacterRegistration,
     MissingCharacterRegistration,
     RemoveUserCharacterResult,
@@ -43,6 +45,7 @@ from services.user_characters.types import (
 )
 from tests.handlers.helpers import assert_allowed_mentions_none
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
+from utils.interactions import DeferredNoticeMode, set_interaction_deferred_mode
 from views.roster import CharacterRosterView
 from views.user_characters.character_view import CharacterView
 from views.user_characters.confirm_view import CharacterRegisterConfirmView
@@ -1162,3 +1165,113 @@ async def test_handle_slash_characters_noreg_cases():
         await handle_slash_characters_noreg(interaction=pub_fail, public=True)
     assert pub_fail.followup.send.await_args is not None
     assert pub_fail.followup.send.await_args.kwargs["view"].is_finished() is True
+
+
+async def test_handle_slash_characters_who_cases() -> None:
+    # DM rejected before deferring.
+    dm_ix = _make_interaction(guild_id=None)
+    await handle_slash_characters_who(interaction=dm_ix, character_name="Hero")
+    dm_ix.response.defer.assert_not_awaited()
+    assert dm_ix.response.send_message.await_args.args == (GUILD_ONLY_ERROR,)
+    assert dm_ix.response.send_message.await_args.kwargs["ephemeral"] is True
+    assert get_command_metric_outcome(target=dm_ix) is MetricOutcome.REJECTED
+
+    # Empty or overlong name fails ephemerally before deferring without waking the DB.
+    for bad_name, expected_action in (
+        ("   ", "who"),
+        ("a" * 26, "who"),
+    ):
+        bad_ix = _make_interaction(guild_id=111, actor_id=222)
+        with patch("handlers.user_characters.slash.lookup_server_character_owner", new=AsyncMock()) as mock_lookup:
+            await handle_slash_characters_who(interaction=bad_ix, character_name=bad_name)
+        mock_lookup.assert_not_awaited()
+        bad_ix.response.defer.assert_not_awaited()
+        assert bad_ix.response.send_message.await_args.kwargs["ephemeral"] is True
+        assert get_command_metric_outcome(target=bad_ix) is MetricOutcome.REJECTED
+        expected_err = (
+            UserCharactersError.name_missing(action=expected_action)
+            if not bad_name.strip()
+            else UserCharactersError.name_too_long(name=bad_name, action=expected_action)
+        )
+        assert bad_ix.response.send_message.await_args.args == (
+            format_user_characters_error_message(error=expected_err),
+        )
+
+    # Pre-deferred public=True invalid name deletes the public placeholder and sends an ephemeral followup.
+    pre_deferred_ix = _make_interaction(guild_id=111, actor_id=222)
+    pre_deferred_ix.response.is_done = MagicMock(return_value=True)
+    set_interaction_deferred_mode(interaction=pre_deferred_ix, mode=DeferredNoticeMode.PUBLIC_THINKING)
+    with patch("handlers.user_characters.slash.lookup_server_character_owner", new=AsyncMock()) as mock_lookup:
+        await handle_slash_characters_who(interaction=pre_deferred_ix, character_name="   ", public=True)
+    mock_lookup.assert_not_awaited()
+    pre_deferred_ix.response.defer.assert_not_awaited()
+    pre_deferred_ix.delete_original_response.assert_awaited_once_with()
+    pre_deferred_ix.followup.send.assert_awaited_once_with(
+        format_user_characters_error_message(error=UserCharactersError.name_missing(action="who")),
+        ephemeral=True,
+    )
+    assert get_command_metric_outcome(target=pre_deferred_ix) is MetricOutcome.REJECTED
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    found = CharacterOwnerLookupResult(
+        character=UserCharacter(id=1, user_id=333, name="Grouchi", normalized_name="grouchi", created_at=t0),
+        user_id=333,
+        display_name="Alice",
+    )
+
+    # Default ephemeral success edits original deferred response with non-pinging masked link.
+    eph_ix = _make_interaction(guild_id=111, actor_id=222)
+    with patch(
+        "handlers.user_characters.slash.lookup_server_character_owner",
+        new=AsyncMock(return_value=found),
+    ) as mock_lookup:
+        await handle_slash_characters_who(interaction=eph_ix, character_name="grouchi")
+    eph_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+    assert mock_lookup.await_args is not None
+    assert mock_lookup.await_args.kwargs["raw_name"] == "grouchi"
+    eph_kwargs = assert_allowed_mentions_none(eph_ix.edit_original_response)
+    assert eph_kwargs["content"] == "Grouchi is [Alice](<https://discord.com/users/333>)"
+    eph_ix.followup.send.assert_not_awaited()
+
+    # public=True success sends public followup with non-pinging masked link.
+    pub_ix = _make_interaction(guild_id=111, actor_id=222)
+    with patch(
+        "handlers.user_characters.slash.lookup_server_character_owner",
+        new=AsyncMock(return_value=found),
+    ):
+        await handle_slash_characters_who(interaction=pub_ix, character_name="grouchi", public=True)
+    pub_ix.response.defer.assert_awaited_once_with(ephemeral=False)
+    pub_ix.edit_original_response.assert_not_awaited()
+    pub_kwargs = assert_allowed_mentions_none(pub_ix.followup.send)
+    assert pub_ix.followup.send.await_args.args == ("Grouchi is [Alice](<https://discord.com/users/333>)",)
+    assert "allowed_mentions" in pub_kwargs
+
+    # CHARACTER_NOT_REGISTERED and unexpected errors route properly for both ephemeral and public modes.
+    for is_public in (False, True):
+        miss_ix = _make_interaction(guild_id=111, actor_id=222)
+        with patch(
+            "handlers.user_characters.slash.lookup_server_character_owner",
+            new=AsyncMock(side_effect=UserCharactersError.character_not_registered()),
+        ):
+            await handle_slash_characters_who(interaction=miss_ix, character_name="Ghost", public=is_public)
+        assert get_command_metric_outcome(target=miss_ix) is MetricOutcome.REJECTED
+        if is_public:
+            miss_ix.delete_original_response.assert_awaited_once_with()
+            miss_ix.followup.send.assert_awaited_once_with("That character is not registered.", ephemeral=True)
+        else:
+            miss_kwargs = assert_allowed_mentions_none(miss_ix.edit_original_response)
+            assert miss_kwargs["content"] == "That character is not registered."
+
+        err_ix = _make_interaction(guild_id=111, actor_id=222)
+        with patch(
+            "handlers.user_characters.slash.lookup_server_character_owner",
+            new=AsyncMock(side_effect=DatabaseUnavailableError("db down")),
+        ):
+            await handle_slash_characters_who(interaction=err_ix, character_name="Hero", public=is_public)
+        assert get_command_metric_outcome(target=err_ix) is MetricOutcome.DB_ERROR
+        if is_public:
+            err_ix.delete_original_response.assert_awaited_once_with()
+            err_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+        else:
+            err_kwargs = assert_allowed_mentions_none(err_ix.edit_original_response)
+            assert err_kwargs["content"] == GENERIC_ERROR

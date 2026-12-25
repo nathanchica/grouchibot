@@ -54,6 +54,7 @@ from services.rotation_hooks import notify_rotation_user_updated
 from services.user_characters.errors import UserCharactersError
 from services.user_characters.types import (
     AddUserCharacterResult,
+    CharacterOwnerLookupResult,
     FoundCharacterRegistration,
     MissingCharacterRegistration,
     PrepareAddUserCharacterResult,
@@ -66,7 +67,7 @@ from services.user_characters.types import (
     UserCharactersSnapshot,
 )
 from utils.perms import has_any_role
-from utils.user import is_bot_or_system_user, is_guild_chunked, resolve_member_display_name
+from utils.user import is_bot_or_system_user, is_guild_chunked, lookup_guild_member, resolve_member_display_name
 from utils.validation import is_strict_int
 
 logger = logging.getLogger(__name__)
@@ -266,6 +267,45 @@ async def load_user_characters(
         characters=tuple(characters),
         max_characters=USER_MAX_CHARACTERS,
         classicrank_lookup=classicrank_lookup,
+    )
+
+
+async def lookup_server_character_owner(
+    *,
+    ctx: GuildContext,
+    raw_name: str | None,
+) -> CharacterOwnerLookupResult:
+    """Looks up which current non-bot server member owns a globally registered character."""
+    # Phase 1: Validate and normalize the requested character name before touching Discord or DB.
+    name = validate_character_name(raw_name=raw_name, action="who")
+
+    # Phase 2: Fail closed when no guild object is available so we avoid an unnecessary DB read.
+    guild = ctx.resolve_guild()
+    if guild is None:
+        logger.warning("Cannot look up character owner in guild %s without a resolved guild object", ctx.guild_id)
+        raise UserCharactersError.character_not_registered()
+
+    # Phase 3: Look up the character globally by case-insensitive normalized name.
+    character = await get_user_character_by_name(name=name)
+    if character is None:
+        raise UserCharactersError.character_not_registered()
+
+    # Phase 4: Verify the owner is a current non-bot member of this server.
+    # Let transient Discord HTTP errors propagate rather than falsely reporting unregistered.
+    member = await lookup_guild_member(
+        guild=guild,
+        user_id=character.user_id,
+        raise_on_http_error=True,
+    )
+    if member is None or is_bot_or_system_user(member):
+        raise UserCharactersError.character_not_registered()
+
+    # Phase 5: Resolve the member's display name for the masked profile link.
+    display_name = resolve_member_display_name(member=member, user_id=character.user_id)
+    return CharacterOwnerLookupResult(
+        character=character,
+        user_id=character.user_id,
+        display_name=display_name,
     )
 
 

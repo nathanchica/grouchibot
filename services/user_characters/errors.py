@@ -24,6 +24,7 @@ class UserCharactersErrorCode(StrEnum):
 
     # Not found
     CHARACTER_NOT_FOUND = "user_character_not_found"
+    CHARACTER_NOT_REGISTERED = "user_character_not_registered"
     MEMBER_NOT_FOUND = "user_character_member_not_found"
 
     # Target restrictions
@@ -136,6 +137,14 @@ class UserCharactersError(ServiceError[UserCharactersCode, UserCharactersErrorCo
         return cls(
             code=UserCharactersErrorCode.CHARACTER_NOT_FOUND,
             context=UserCharactersErrorContext(name=name),
+        )
+
+    @classmethod
+    def character_not_registered(cls) -> Self:
+        # Omit name and owner details so non-member registrations cannot leak across servers.
+        return cls(
+            code=UserCharactersErrorCode.CHARACTER_NOT_REGISTERED,
+            context=UserCharactersErrorContext(),
         )
 
     @classmethod

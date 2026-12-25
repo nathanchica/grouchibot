@@ -735,6 +735,10 @@ def test_shared_user_display_pagination_and_card_helpers() -> None:
     assert format_user_display_name(user_id=100, display_name="Alice", max_length=1) == "…"
     assert len(format_user_display_name(user_id=100, display_name="*" * 30)) <= MAX_USER_DISPLAY_NAME_LENGTH
     assert format_user_profile_link(user_id=100, display_name="Alice") == "[Alice](https://discord.com/users/100)"
+    assert (
+        format_user_profile_link(user_id=100, display_name="Alice", suppress_embeds=True)
+        == "[Alice](<https://discord.com/users/100>)"
+    )
 
     assert (
         format_pagination_footer(page=1, total_pages=3, total_count=45, singular="character", plural="characters")

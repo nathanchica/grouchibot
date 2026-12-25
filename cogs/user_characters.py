@@ -2,7 +2,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from handlers.user_characters.mention import handle_mention_characters
+from handlers.user_characters.mention import handle_mention_characters, handle_mention_who
 from handlers.user_characters.slash import (
     handle_slash_characters_add,
     handle_slash_characters_list,
@@ -11,6 +11,7 @@ from handlers.user_characters.slash import (
     handle_slash_characters_remove_autocomplete,
     handle_slash_characters_view,
     handle_slash_characters_view_autocomplete,
+    handle_slash_characters_who,
 )
 from utils.interactions import SlashDeferPolicy, slash_defer_extras
 
@@ -134,6 +135,34 @@ class UserCharactersCog(
     ) -> None:
         """Looks up a character on ClassicRank and displays their profile."""
         await handle_slash_characters_view(interaction=interaction, character_name=character_name)
+
+    @app_commands.command(
+        name="who",
+        description="Look up which server member owns a registered character",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC),
+    )
+    @app_commands.describe(
+        character_name="Registered character name to look up",
+        public="Post the result publicly in this channel instead of privately",
+    )
+    async def who_character_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        character_name: str,
+        public: bool = False,
+    ) -> None:
+        """Looks up which server member owns a registered character."""
+        await handle_slash_characters_who(
+            interaction=interaction,
+            character_name=character_name,
+            public=public,
+        )
+
+    @commands.command(name="who")
+    async def who_character_mention(self, context: commands.Context, *, args: str | None = None) -> None:
+        """Looks up which server member owns a registered character via mention command."""
+        await handle_mention_who(bot=self.bot, context=context, args=args)
 
     @commands.group(name="characters", aliases=["chars"], invoke_without_command=True, case_insensitive=True)
     async def characters_group(self, context: commands.Context, *, args: str | None = None) -> None:

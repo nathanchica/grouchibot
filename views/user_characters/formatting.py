@@ -23,6 +23,7 @@ from services.user_characters.errors import (
     UserCharactersErrorCode,
 )
 from services.user_characters.types import (
+    CharacterOwnerLookupResult,
     FoundCharacterRegistration,
     MissingCharacterRegistration,
     PrepareAddUserCharacterResult,
@@ -67,6 +68,7 @@ CHARACTER_REGISTER_CONFIRM_PROMPT: Final[str] = "Please confirm that this is you
 CHARACTER_REGISTER_CONFIRMED_MESSAGE: Final[str] = "Character successfully registered"
 CHARACTER_REGISTER_CANCELLED_MESSAGE: Final[str] = "Character registration cancelled"
 CHARACTER_REGISTER_TIMEOUT_MESSAGE: Final[str] = "Character registration timed out"
+CHARACTER_NOT_REGISTERED_MESSAGE: Final[str] = "That character is not registered."
 
 
 def format_character_autocomplete_label(*, character: UserCharacter) -> str:
@@ -83,6 +85,18 @@ def format_character_removed_message(*, result: RemoveUserCharacterResult, targe
     if target_user_id is not None:
         return f"Removed character **{escaped_name}** from <@{target_user_id}>."
     return f"Removed character **{escaped_name}**."
+
+
+def format_character_who_message(*, result: CharacterOwnerLookupResult) -> str:
+    """Formats the plain-text character owner lookup reply with a non-pinging masked profile link."""
+    # Leave escape_brackets=False so line-leading block markdown (#, >, -) and links are escaped.
+    escaped_name = escape_discord_text(text=result.character.name)
+    profile_link = format_user_profile_link(
+        user_id=result.user_id,
+        display_name=result.display_name,
+        suppress_embeds=True,
+    )
+    return f"{escaped_name} is {profile_link}"
 
 
 def format_character_registered_message(*, target_user_id: int | None = None) -> str:
@@ -417,6 +431,8 @@ def format_user_characters_error_message(*, error: UserCharactersError, target_u
                 return "Please provide a character name to remove (Usage: `characters remove <character_name>`)."
             if ctx.action == "view":
                 return "Please provide a character name to view (Usage: `characters view <character_name>`)."
+            if ctx.action == "who":
+                return "Please provide a character name to look up (Usage: `who <character_name>`)."
             return "Character name cannot be empty."
         case UserCharactersErrorCode.NAME_TOO_LONG:
             max_len = ctx.limit if ctx.limit is not None else USER_CHARACTER_NAME_MAX_LENGTH
@@ -449,6 +465,8 @@ def format_user_characters_error_message(*, error: UserCharactersError, target_u
             if ctx.name:
                 return f"You don't have a registered character named **{escape_discord_text(text=ctx.name)}**."
             return "Could not find that registered character."
+        case UserCharactersErrorCode.CHARACTER_NOT_REGISTERED:
+            return CHARACTER_NOT_REGISTERED_MESSAGE
         case UserCharactersErrorCode.MEMBER_NOT_FOUND:
             if ctx.user_id:
                 return f"Could not find server member <@{ctx.user_id}>."

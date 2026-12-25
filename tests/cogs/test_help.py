@@ -111,6 +111,7 @@ async def test_process_commands_dispatches_help_for_non_admin_user():
         "@grouchibot party [p]",
         "@grouchibot settings",
         "@grouchibot characters [chars]",
+        "@grouchibot who <character_name>",
         "@grouchibot availability [avail]",
         "@grouchibot help",
     ]
