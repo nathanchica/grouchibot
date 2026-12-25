@@ -36,7 +36,6 @@ from data.rotation_v2.validators import (
     CloseFillRequestInput,
     DeleteOptOutsInput,
     GetBlocksInput,
-    GetRotationInput,
     RecordOptOutsInput,
     ResolveCheckinInput,
     RotationBlockWrite,
@@ -87,7 +86,6 @@ from services.rotation_v2.grid import (
 from services.rotation_v2.playtime import (
     close_playtime_session_in_uow,
     start_playtime_session_in_uow,
-    trace_session_continuity,
 )
 from services.rotation_v2.scheduling import (
     PreloadedRotationCandidates,
@@ -96,6 +94,9 @@ from services.rotation_v2.scheduling import (
     read_preload_inputs_in_uow,
 )
 from services.rotation_v2.shift_helpers import (
+    close_stale_session_at_continuity_end_in_uow,
+    find_earliest_stint_end,
+    resolve_conflict_alias_in_uow,
     revert_returning_tail_to_unconfirmed_in_uow,
     scoped_preload_candidates,
     walk_contiguous_user_shift_blocks,
@@ -184,97 +185,6 @@ def _compute_max_claimable_blocks(
         if effective_preceding + count + following <= MAX_SHIFT_BLOCKS:
             max_claimable = count
     return max_claimable, starts_new_stint
-
-
-def _find_earliest_stint_end(
-    *,
-    slot_map: Mapping[datetime, RotationBlockRecord],
-    user_id: int,
-    claim_start_utc: datetime,
-    claim_end_utc: datetime,
-    horizon_end_utc: datetime,
-) -> datetime:
-    """Finds the next `PLAYTIME_BOUNDARY` timestamp after a newly started claim."""
-    cursor = claim_end_utc
-    while cursor < horizon_end_utc:
-        next_block = slot_map.get(cursor)
-        if (
-            next_block is None
-            or next_block.user_id != user_id
-            or next_block.state is RotationBlockState.UNCONFIRMED
-            or next_block.starts_new_stint
-        ):
-            break
-        cursor += BLOCK_STEP
-    return max(claim_start_utc + BLOCK_STEP, cursor)
-
-
-async def _resolve_conflict_alias_in_uow(
-    *,
-    uow: RotationUnitOfWork,
-    server_id: int,
-    locked_rotation: RotationRecord,
-    conflict_rotation_id: UUID | None,
-) -> str | None:
-    """Looks up the conflicting rotation's alias for user-facing error context."""
-    if conflict_rotation_id is None:
-        return None
-    if conflict_rotation_id == locked_rotation.id:
-        return locked_rotation.alias
-    other = await uow.rotations.get(GetRotationInput(server_id=server_id, rotation_id=conflict_rotation_id))
-    return other.alias if other is not None else None
-
-
-async def _close_stale_session_at_continuity_end_in_uow(
-    *,
-    uow: RotationUnitOfWork,
-    server_id: int,
-    rotation_id: UUID,
-    session: RotationPlaytimeSessionRecord,
-    slot_map: Mapping[datetime, RotationBlockRecord],
-    lookback_start: datetime,
-    current_block: datetime,
-    now_utc: datetime,
-) -> RotationPlaytimeSessionRecord:
-    """Closes a stale un-reconciled session at its true continuity end so handoffs never over-credit."""
-    if session.slot_id is None:
-        return await close_playtime_session_in_uow(
-            uow=uow,
-            session=session,
-            ended_at=min(now_utc, current_block),
-            end_reason=RotationPlaytimeEndReason.SHIFT_ENDED,
-        )
-    session_floor = floor_30m(ts=ensure_utc_datetime(session.started_at))
-    trace_map = slot_map
-    if session_floor < lookback_start or not slot_map:
-        fetch_start = min(session_floor, current_block)
-        if fetch_start < current_block:
-            session_blocks = await uow.schedule.get_blocks(
-                GetBlocksInput(
-                    rotation_id=rotation_id,
-                    server_id=server_id,
-                    start_utc=fetch_start,
-                    end_utc=current_block,
-                    slot_id=session.slot_id,
-                )
-            )
-            trace_map = {
-                **{ensure_utc_datetime(block.block_start_utc): block for block in session_blocks},
-                **slot_map,
-            }
-    trace_keys = {(session.slot_id, tick): block for tick, block in trace_map.items()}
-    natural_end, _ = trace_session_continuity(
-        blocks_by_key=trace_keys,
-        session=session,
-        current_block=current_block,
-        now_utc=now_utc,
-    )
-    return await close_playtime_session_in_uow(
-        uow=uow,
-        session=session,
-        ended_at=natural_end,
-        end_reason=RotationPlaytimeEndReason.SHIFT_ENDED,
-    )
 
 
 async def _claim_needs_remainder_preload_in_uow(
@@ -844,7 +754,7 @@ async def claim_slot_gap(
         )
         if user_conflicts:
             first_conflict = user_conflicts[0]
-            conflict_alias = await _resolve_conflict_alias_in_uow(
+            conflict_alias = await resolve_conflict_alias_in_uow(
                 uow=uow,
                 server_id=server_id,
                 locked_rotation=locked,
@@ -912,7 +822,7 @@ async def claim_slot_gap(
                             end_reason=RotationPlaytimeEndReason.CLAIMED_HANDOFF,
                         )
                     else:
-                        await _close_stale_session_at_continuity_end_in_uow(
+                        await close_stale_session_at_continuity_end_in_uow(
                             uow=uow,
                             server_id=server_id,
                             rotation_id=locked.id,
@@ -923,7 +833,7 @@ async def claim_slot_gap(
                             now_utc=now,
                         )
                 elif active_session.user_id == actor.user_id:
-                    await _close_stale_session_at_continuity_end_in_uow(
+                    await close_stale_session_at_continuity_end_in_uow(
                         uow=uow,
                         server_id=server_id,
                         rotation_id=locked.id,
@@ -957,7 +867,7 @@ async def claim_slot_gap(
             )
         except RotationBlockConflictError as err:
             if err.conflict_kind is RotationExclusivityConflictKind.SERVER_USER:
-                conflict_alias = await _resolve_conflict_alias_in_uow(
+                conflict_alias = await resolve_conflict_alias_in_uow(
                     uow=uow,
                     server_id=server_id,
                     locked_rotation=locked,
@@ -1038,11 +948,11 @@ async def claim_slot_gap(
                         rotation_id=locked.id,
                     )
                 )
-            stint_end = _find_earliest_stint_end(
+            stint_end = find_earliest_stint_end(
                 slot_map=slot_map,
                 user_id=actor.user_id,
-                claim_start_utc=claim_start_utc,
-                claim_end_utc=claim_end_utc,
+                stint_start_utc=claim_start_utc,
+                stint_end_utc=claim_end_utc,
                 horizon_end_utc=horizon_end,
             )
             wake_effects.append(

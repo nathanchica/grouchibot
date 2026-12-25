@@ -296,7 +296,7 @@ def _append_earlier_wake(
         effect_groups.append((candidate,))
 
 
-async def _reconcile_partial_holder_fills_in_uow(
+async def reconcile_partial_holder_fills_in_uow(
     *,
     uow: RotationUnitOfWork,
     server_id: int,
@@ -681,7 +681,7 @@ async def vacate_blocks_in_uow(
     all_fill_excluded_user_ids = spec.excluded_user_ids | spec.fill_excluded_user_ids
     opened_fills_list: list[OpenedFillRequest] = []
     effect_groups: list[Sequence[NonChannelPostCommitEffect]] = []
-    shrunken_fills, shrunken_wakes = await _reconcile_partial_holder_fills_in_uow(
+    shrunken_fills, shrunken_wakes = await reconcile_partial_holder_fills_in_uow(
         uow=uow,
         server_id=server_id,
         locked_rotation=locked_rotation,

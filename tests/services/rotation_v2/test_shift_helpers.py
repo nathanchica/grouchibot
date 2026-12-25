@@ -28,6 +28,7 @@ from services.rotation_v2.shift_helpers import (
     parse_claim_duration_blocks,
     parse_cover_duration,
     parse_rotation_when,
+    parse_shift_duration_blocks,
     require_slot_meta_in_uow,
     revert_returning_tail_to_unconfirmed_in_uow,
     walk_contiguous_user_shift_blocks,
@@ -197,6 +198,28 @@ def test_parse_claim_duration_blocks_floors_partial_overhang():
     with pytest.raises(RotationV2ServiceError) as exc_long:
         parse_claim_duration_blocks(raw_duration="18h 30m")
     assert exc_long.value.code is RotationV2ErrorCode.SHIFT_DURATION_EXCEEDED
+
+
+def test_parse_shift_duration_blocks_default_roundup_until_and_rejects_all():
+    assert parse_shift_duration_blocks(raw_duration=None, start_block_utc=_utc(8, 0)) == 1
+    assert parse_shift_duration_blocks(raw_duration="  ", start_block_utc=_utc(8, 0), default_blocks=2) == 2
+    assert parse_shift_duration_blocks(raw_duration="31m", start_block_utc=_utc(8, 0)) == 2
+    assert parse_shift_duration_blocks(raw_duration="1h", start_block_utc=_utc(8, 0)) == 2
+    assert parse_shift_duration_blocks(raw_duration="until 9:15", start_block_utc=_utc(8, 0), timezone="UTC") == 3
+
+    with pytest.raises(RotationV2ServiceError) as exc_all:
+        parse_shift_duration_blocks(raw_duration="all", start_block_utc=_utc(8, 0))
+    assert exc_all.value.code is RotationV2ErrorCode.INVALID_DURATION
+    assert exc_all.value.context.duration_reason is RotationDurationErrorReason.UNPARSEABLE
+
+    with pytest.raises(RotationV2ServiceError) as exc_long:
+        parse_shift_duration_blocks(raw_duration="19h", start_block_utc=_utc(8, 0))
+    assert exc_long.value.code is RotationV2ErrorCode.SHIFT_DURATION_EXCEEDED
+
+    with pytest.raises(ValueError, match="default_blocks"):
+        parse_shift_duration_blocks(raw_duration=None, start_block_utc=_utc(8, 0), default_blocks=0)
+    with pytest.raises(ValueError, match="default_blocks"):
+        parse_shift_duration_blocks(raw_duration=None, start_block_utc=_utc(8, 0), default_blocks=37)
 
 
 def test_walk_contiguous_user_shift_blocks_respects_state_and_new_stint():

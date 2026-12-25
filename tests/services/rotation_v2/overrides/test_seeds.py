@@ -1,4 +1,4 @@
-"""Unit tests for `services.rotation_v2.overrides`."""
+"""Unit tests for `services.rotation_v2.overrides.seeds`."""
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -18,12 +18,12 @@ from data.rotation_v2.types import (
     RotationTeamRecord,
     UserRotationMembershipRef,
 )
-from services.rotation_v2 import overrides as overrides_mod
 from services.rotation_v2.common import RotationActor, RotationRef
 from services.rotation_v2.constants import DEFAULT_SEED_BLOCK_COUNT
 from services.rotation_v2.eligibility import MemberEligibilityResult, RotationEligibilityFailure
 from services.rotation_v2.errors import RotationV2ErrorCode, RotationV2ServiceError
-from services.rotation_v2.overrides import clear_slot_seed, set_slot_seed
+from services.rotation_v2.overrides import seeds as seeds_mod
+from services.rotation_v2.overrides.seeds import clear_slot_seed, set_slot_seed
 from tests.services.rotation_v2.service_helpers import guard_post_commit
 
 NOW = datetime(2026, 12, 22, 6, 0, 0, tzinfo=UTC)
@@ -168,7 +168,7 @@ async def test_set_and_clear_slot_seed(monkeypatch: pytest.MonkeyPatch):
 
     # Unauthorized caller fails before eligibility lookup.
     elig_mock = AsyncMock()
-    monkeypatch.setattr(overrides_mod, "load_member_eligibility", elig_mock)
+    monkeypatch.setattr(seeds_mod, "load_member_eligibility", elig_mock)
     unauth_uow = _make_uow(rotation=stopped, teams=(t1,), slots=(s1,), memberships=(_membership(stopped.id),))
     with pytest.raises(RotationV2ServiceError) as exc:
         await set_slot_seed(
