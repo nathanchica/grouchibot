@@ -416,6 +416,7 @@ async def open_imminent_open_fills_in_uow(
     requested_by_user_id: int | None = None,
     excluded_user_ids_by_slot: Mapping[UUID, Collection[int]] | None = None,
     carry_pinged_fills: Sequence[RotationFillRequestRecord] = (),
+    unsent_ping_user_ids_by_fill: Mapping[UUID, Collection[int]] | None = None,
     membership: ServerMembershipSnapshot | None = None,
     candidate_loader: SchedulingCandidateLoaderProtocol | None = None,
     preloaded_candidates: LoadedSchedulingCandidates | None = None,
@@ -437,6 +438,13 @@ async def open_imminent_open_fills_in_uow(
             for uid in frozen_uids:
                 validate_positive_snowflake(value=uid, field_name="excluded_user_id")
             normalized_excluded_by_slot[slot_id] = frozen_uids
+    normalized_unsent_by_fill: dict[UUID, frozenset[int]] = {}
+    if unsent_ping_user_ids_by_fill:
+        for fill_id, raw_uids in unsent_ping_user_ids_by_fill.items():
+            frozen_uids = frozenset(raw_uids)
+            for uid in frozen_uids:
+                validate_positive_snowflake(value=uid, field_name="unsent_ping_user_id")
+            normalized_unsent_by_fill[fill_id] = frozen_uids
     if locked_rotation.server_id != server_id:
         raise ValueError(
             f"locked_rotation ({locked_rotation.server_id}, {locked_rotation.id}) does not match server ({server_id})"
@@ -569,6 +577,8 @@ async def open_imminent_open_fills_in_uow(
 
             # Carry over already-pinged users from overlapping OPEN fills (including any just closed
             # by a partial claim) that share the same target block so players are not re-pinged immediately.
+            # Exclude pings that have not been dispatched to Discord yet (e.g. from an earlier eviction in
+            # the same batch) so the superseding fill ranks a single fresh batch of up to 10.
             carried_pinged: list[int] = []
             for stale_fill in (*overlapping_open, *carried_open_fills_by_slot.get(slot.id, ())):
                 if (
@@ -576,7 +586,8 @@ async def open_imminent_open_fills_in_uow(
                     and ensure_utc_datetime(stale_fill.gap_end_utc) > gap.start_utc
                     and ensure_utc_datetime(stale_fill.current_target_block_utc) == target_block
                 ):
-                    carried_pinged.extend(stale_fill.pinged_user_ids)
+                    unsent_for_fill = normalized_unsent_by_fill.get(stale_fill.id, frozenset())
+                    carried_pinged.extend(uid for uid in stale_fill.pinged_user_ids if uid not in unsent_for_fill)
             carry_pinged_ordered = tuple(dict.fromkeys(carried_pinged))
             carry_pinged_set = frozenset(carry_pinged_ordered)
 

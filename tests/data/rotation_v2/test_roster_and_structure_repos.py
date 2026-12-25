@@ -138,6 +138,7 @@ async def test_roster_repo_list_user_memberships_union_all():
                 server_id=100,
                 id=rot_id,
                 status=RotationStatus.RUNNING,
+                started_at=utc(6, 0),
                 is_roster_member=True,
                 has_active_or_future_blocks=True,
             )
@@ -147,10 +148,71 @@ async def test_roster_repo_list_user_memberships_union_all():
     assert len(refs) == 1
     assert refs[0].is_roster_member is True
     assert refs[0].has_active_or_future_blocks is True
+    assert refs[0].started_at == utc(6, 0)
     sql, params = compile_pg(session.execute.await_args.args[0])
     assert "UNION ALL" in sql
     assert "bool_or(" in sql
+    assert "NULLS LAST" in sql
     assert utc(7, 0) in params.values()
+
+
+async def test_roster_repo_list_server_roster_members():
+    session = make_mock_session()
+    repo = SqlAlchemyRotationRosterRepository(session)
+    rot_id = uuid4()
+    session.execute.return_value = make_result(
+        all_rows=[
+            SimpleNamespace(
+                id=rot_id,
+                user_id=20,
+                status=RotationStatus.RUNNING,
+                started_at=utc(6, 0),
+            ),
+            SimpleNamespace(
+                id=rot_id,
+                user_id=21,
+                status=RotationStatus.STOPPED,
+                started_at=None,
+            ),
+        ]
+    )
+    refs = await repo.list_server_roster_members(server_id=100)
+    assert len(refs) == 2
+    assert refs[0].rotation_id == rot_id
+    assert refs[0].user_id == 20
+    assert refs[0].status is RotationStatus.RUNNING
+    assert refs[0].started_at == utc(6, 0)
+    assert refs[1].user_id == 21
+    assert refs[1].started_at is None
+    sql, _ = compile_pg(session.execute.await_args.args[0])
+    assert "JOIN rotation_members" in sql
+    assert "NULLS LAST" in sql
+
+    with pytest.raises(ValueError, match="server_id"):
+        await repo.list_server_roster_members(server_id=0)
+
+
+async def test_roster_repo_list_server_running_block_holders():
+    session = make_mock_session()
+    repo = SqlAlchemyRotationRosterRepository(session)
+    rot_id = uuid4()
+    session.execute.return_value = make_result(
+        all_rows=[
+            SimpleNamespace(rotation_id=rot_id, user_id=10),
+            SimpleNamespace(rotation_id=rot_id, user_id=30),
+        ]
+    )
+    pairs = await repo.list_server_running_block_holders(server_id=100, curr_time=utc(6, 17))
+    assert pairs == ((rot_id, 10), (rot_id, 30))
+    sql, params = compile_pg(session.execute.await_args.args[0])
+    assert "DISTINCT" in sql
+    assert "JOIN rotations" in sql
+    assert "rotations.status =" in sql
+    assert "rotation_blocks.block_start_utc >=" in sql
+    assert utc(6, 0) in params.values()
+
+    with pytest.raises(ValueError, match="server_id"):
+        await repo.list_server_running_block_holders(server_id=0, curr_time=utc(6, 0))
 
 
 async def test_structure_repo_teams_slots_autocomplete_and_errors():

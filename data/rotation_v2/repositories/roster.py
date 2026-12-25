@@ -11,11 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.errors import is_foreign_key_violation
 from data.common.pagination import compute_page_bounds
-from data.common.validators import ensure_utc_datetime
+from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
+from data.rotation_v2.constants import RotationStatus
 from data.rotation_v2.errors import RotationNotFoundError
 from data.rotation_v2.grid import floor_30m
 from data.rotation_v2.models import Rotation, RotationBlock, RotationLeader, RotationMember
 from data.rotation_v2.repositories.common import (
+    ensure_optional_utc,
     require_rotation_in_server,
     to_leader_record,
     to_member_record,
@@ -25,6 +27,7 @@ from data.rotation_v2.types import (
     RotationLeaderRecord,
     RotationMemberRecord,
     RotationMembersPage,
+    ServerRotationMemberRef,
     UserRotationMembershipRef,
 )
 from data.rotation_v2.validators import ListRotationMembersInput, RosterUsersInput
@@ -295,12 +298,17 @@ class SqlAlchemyRotationRosterRepository:
             Rotation.server_id,
             Rotation.id,
             Rotation.status,
+            Rotation.started_at,
             aggregated.c.is_roster_member,
             aggregated.c.has_active_or_future_blocks,
         ).join(aggregated, aggregated.c.rotation_id == Rotation.id)
         if server_id is not None:
             statement = statement.where(Rotation.server_id == server_id)
-        statement = statement.order_by(Rotation.server_id.asc(), Rotation.id.asc())
+        statement = statement.order_by(
+            Rotation.server_id.asc(),
+            Rotation.started_at.asc().nulls_last(),
+            Rotation.id.asc(),
+        )
 
         rows = (await self._session.execute(statement)).all()
         return tuple(
@@ -310,6 +318,70 @@ class SqlAlchemyRotationRosterRepository:
                 status=row.status,
                 is_roster_member=bool(row.is_roster_member),
                 has_active_or_future_blocks=bool(row.has_active_or_future_blocks),
+                started_at=ensure_optional_utc(row.started_at),
             )
             for row in rows
         )
+
+    async def list_server_roster_members(
+        self,
+        *,
+        server_id: int,
+    ) -> tuple[ServerRotationMemberRef, ...]:
+        """Lists all roster members across rotations in `server_id` ordered by rotation start time."""
+        validate_positive_snowflake(value=server_id, field_name="server_id")
+        statement = (
+            select(
+                Rotation.id,
+                RotationMember.user_id,
+                Rotation.status,
+                Rotation.started_at,
+            )
+            .join(RotationMember, RotationMember.rotation_id == Rotation.id)
+            .where(Rotation.server_id == server_id)
+            .order_by(
+                Rotation.started_at.asc().nulls_last(),
+                Rotation.id.asc(),
+                RotationMember.user_id.asc(),
+            )
+        )
+        rows = (await self._session.execute(statement)).all()
+        return tuple(
+            ServerRotationMemberRef(
+                rotation_id=row.id,
+                user_id=int(row.user_id),
+                status=row.status,
+                started_at=ensure_optional_utc(row.started_at),
+            )
+            for row in rows
+        )
+
+    async def list_server_running_block_holders(
+        self,
+        *,
+        server_id: int,
+        curr_time: datetime,
+    ) -> tuple[tuple[UUID, int], ...]:
+        """Lists distinct `(rotation_id, user_id)` pairs holding active/future blocks on running rotations."""
+        validate_positive_snowflake(value=server_id, field_name="server_id")
+        active_block_start = floor_30m(ts=ensure_utc_datetime(curr_time))
+        statement = (
+            select(
+                RotationBlock.rotation_id,
+                RotationBlock.user_id,
+            )
+            .distinct()
+            .join(Rotation, Rotation.id == RotationBlock.rotation_id)
+            .where(
+                RotationBlock.server_id == server_id,
+                RotationBlock.block_start_utc >= active_block_start,
+                Rotation.server_id == server_id,
+                Rotation.status == RotationStatus.RUNNING,
+            )
+            .order_by(
+                RotationBlock.rotation_id.asc(),
+                RotationBlock.user_id.asc(),
+            )
+        )
+        rows = (await self._session.execute(statement)).all()
+        return tuple((row.rotation_id, int(row.user_id)) for row in rows)
