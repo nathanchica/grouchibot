@@ -681,14 +681,16 @@ async def test_compute_guild_daily_levelups_skips_prior_query_when_no_today_rows
     assert empty_diff.pages == ()
     prior_mock.assert_not_awaited()
 
-    # 2. Balanced pagination boundary checks with 30-row 2-column card capacity.
+    # 2. Fill-first sequential pagination boundary checks with 30-row 2-column card capacity.
     for count, expected_page_sizes in (
         (15, [15]),
         (16, [16]),
         (30, [30]),
-        (31, [16, 15]),
-        (48, [24, 24]),
-        (61, [21, 20, 20]),
+        (31, [30, 1]),
+        (48, [30, 18]),
+        (57, [30, 27]),
+        (60, [30, 30]),
+        (61, [30, 30, 1]),
     ):
         rows = [
             _make_user_character(char_id=idx, user_id=1, name=f"Char{idx:02d}", created_at=curr_time)
@@ -712,6 +714,7 @@ async def test_compute_guild_daily_levelups_skips_prior_query_when_no_today_rows
         )
         assert diff.total_count == count
         assert [len(page) for page in diff.pages] == expected_page_sizes
+        assert tuple(row for page in diff.pages for row in page) == diff.rows
 
 
 async def test_post_guild_daily_levelups_incomplete_config_and_zero_levelups(
@@ -840,7 +843,7 @@ async def test_post_guild_daily_levelups_single_and_multipage_embeds_and_attachm
         posted_at=curr_time,
     )
 
-    # 2. Multi-page balanced split (48 rows -> [24, 24]) stacks both 2-column cards in 1 message.
+    # 2. Multi-page sequential split (48 rows -> [30, 18]) stacks both 2-column cards in 1 message.
     channel.send.reset_mock()
     create_post_mock.reset_mock()
     rows_48 = [
@@ -1618,7 +1621,7 @@ async def test_build_daily_levelup_preview_sample_and_live_diff_without_db_write
     assert sample_custom.is_sample is True
     assert sample_custom.embed.description == "Congrats guild <:star:1>!"
 
-    # 3. Real multi-page balanced level-ups (31 -> [16, 15]) both render as 2-column cards, with header only on page 1.
+    # 3. Real multi-page sequential level-ups (31 -> [30, 1]) both render as 2-column cards, with header only on page 1.
     render_calls.clear()
     members = {idx: _make_member(user_id=idx, display_name=f"Member{idx:02d}", role_ids=(333,)) for idx in range(1, 32)}
     rows = [
@@ -1649,7 +1652,7 @@ async def test_build_daily_levelup_preview_sample_and_live_diff_without_db_write
     assert len(live_preview.rows) == 31
     assert live_preview.page_count == 2
     assert [columns for _, columns in render_calls] == [2, 2]
-    assert [len(call_rows) for call_rows, _ in render_calls] == [16, 15]
+    assert [len(call_rows) for call_rows, _ in render_calls] == [30, 1]
     expected_live_footer = f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-15 00:00 UTC)"
     assert live_preview.pages[0].embed.title == DAILY_LEVELUP_EMBED_TITLE
     assert live_preview.pages[0].embed.description == f"Congrats guild <:star:1>!\n\n{expected_live_footer}"

@@ -36,7 +36,7 @@ Each daily post uses your server's **Embed Color** (set in `@grouchibot config e
   - `Discord Name (Character Name)` (very long Discord display names shorten with `...` so the character name stays readable)
   - `Old Level -> New Level`
 
-If **1 to 15 characters** level up in one day, **grouchibot** sends a single 1-column card without a page counter. For **16 to 30 characters**, it switches to a single compact **2-column card**. For **more than 30 characters**, it splits the list evenly into **balanced 2-column cards** (up to 30 entries per card) and stacks them together in a single Discord message (`Page 1/2`, `Page 2/2`, and so on, up to 10 cards / 300 entries per message) with the greeting and source footer shown once on the first card.
+If **1 to 15 characters** level up in one day, **grouchibot** sends a single 1-column card without a page counter. For **16 to 30 characters**, it switches to a single compact **2-column card**. For **more than 30 characters**, it fills each **2-column card** up to 30 entries before continuing onto the next card and stacks them together in a single Discord message (`Page 1/2`, `Page 2/2`, and so on, up to 10 cards / 300 entries per message) with the greeting and source footer shown once on the first card.
 
 ---
 

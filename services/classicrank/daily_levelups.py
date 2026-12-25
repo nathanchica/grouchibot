@@ -401,22 +401,14 @@ def _paginate_levelup_rows(
     rows: Sequence[DailyLevelUpRow],
     page_size: int = DAILY_LEVELUP_PAGE_SIZE,
 ) -> tuple[tuple[DailyLevelUpRow, ...], ...]:
-    """Splits level-up rows into evenly balanced pages with at most `page_size` rows per card."""
+    """Splits level-up rows sequentially, filling each card up to `page_size` rows before starting the next card."""
     if page_size <= 0:
         raise ValueError("page_size must be positive")
     if not rows:
         return ()
 
-    # Distribute rows evenly across the fewest pages so the final card is never a tiny orphan.
-    page_count = math.ceil(len(rows) / page_size)
-    base_size, remainder = divmod(len(rows), page_count)
-    pages: list[tuple[DailyLevelUpRow, ...]] = []
-    offset = 0
-    for page_index in range(page_count):
-        size = base_size + (1 if page_index < remainder else 0)
-        pages.append(tuple(rows[offset : offset + size]))
-        offset += size
-    return tuple(pages)
+    # Fill each card to capacity before overflowing onto the next page so earlier cards stay full.
+    return tuple(tuple(rows[offset : offset + page_size]) for offset in range(0, len(rows), page_size))
 
 
 async def compute_guild_daily_levelups(
@@ -570,7 +562,7 @@ async def _render_daily_levelup_pages(
     """Renders PNG attachments and embeds for all announcement pages before sending any message."""
     total_pages = len(pages)
     total_rows = sum(len(page_rows) for page_rows in pages)
-    # Choose one column mode for the whole announcement so balanced splits (e.g., 16 + 15) share card width.
+    # Choose one column mode for the whole announcement so all stacked pages share card width (e.g., 30 + 1).
     columns: Literal[1, 2] = 2 if total_rows > DAILY_LEVELUP_SINGLE_COL_MAX_ROWS else 1
     rendered: list[RenderedLevelupPage] = []
 
