@@ -318,6 +318,17 @@ class UserRotationMembershipRef:
     status: RotationStatus
     is_roster_member: bool
     has_active_or_future_blocks: bool
+    started_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ServerRotationMemberRef:
+    """Server-scoped reference to a rotation roster member for guild-wide reconciliation."""
+
+    rotation_id: UUID
+    user_id: int
+    status: RotationStatus
+    started_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

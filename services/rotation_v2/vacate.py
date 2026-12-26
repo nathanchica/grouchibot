@@ -1,8 +1,9 @@
 """Unified block vacation, cleanup, and follow-up scheduling services for rotation v2."""
 
-from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from types import MappingProxyType
 from typing import Final
 from uuid import UUID
 
@@ -72,6 +73,10 @@ from utils.validation import is_enum_member
 _CHECKIN_LEAD_DELTA: Final[timedelta] = timedelta(minutes=CHECKIN_LEAD_MINUTES)
 
 
+def _empty_unsent_pings_map() -> Mapping[UUID, frozenset[int]]:
+    return MappingProxyType({})
+
+
 @dataclass(frozen=True, slots=True)
 class _ShrunkenHolderFillPlan:
     original_fill: RotationFillRequestRecord
@@ -95,6 +100,7 @@ class VacateBlocksSpec:
     excluded_user_ids: frozenset[int] = frozenset()
     # Users excluded only from immediate fill pings (not rotation-wide auto-scheduling).
     fill_excluded_user_ids: frozenset[int] = frozenset()
+    unsent_ping_user_ids_by_fill: Mapping[UUID, Collection[int]] = field(default_factory=_empty_unsent_pings_map)
     reschedule_future: bool = True
     open_imminent_fills: bool = True
 
@@ -119,11 +125,19 @@ class VacateBlocksSpec:
         frozen_fill_excluded = frozenset(self.fill_excluded_user_ids)
         for uid in frozen_fill_excluded:
             validate_positive_snowflake(value=uid, field_name="fill_excluded_user_id")
+        frozen_unsent_pings: dict[UUID, frozenset[int]] = {}
+        for fill_id, raw_uids in self.unsent_ping_user_ids_by_fill.items():
+            frozen_uids = frozenset(raw_uids)
+            for uid in frozen_uids:
+                validate_positive_snowflake(value=uid, field_name="unsent_ping_user_id")
+            if frozen_uids:
+                frozen_unsent_pings[fill_id] = frozen_uids
         if self.open_imminent_fills and self.fill_reason is None:
             raise ValueError("fill_reason is required when open_imminent_fills is True")
         object.__setattr__(self, "blocks_to_vacate", tuple(self.blocks_to_vacate))
         object.__setattr__(self, "excluded_user_ids", frozen_excluded)
         object.__setattr__(self, "fill_excluded_user_ids", frozen_fill_excluded)
+        object.__setattr__(self, "unsent_ping_user_ids_by_fill", MappingProxyType(frozen_unsent_pings))
         object.__setattr__(self, "now_utc", ensure_utc_datetime(self.now_utc))
 
 
@@ -750,6 +764,7 @@ async def vacate_blocks_in_uow(
             now_utc=now,
             requested_by_user_id=spec.requested_by_user_id,
             excluded_user_ids_by_slot=excluded_by_slot,
+            unsent_ping_user_ids_by_fill=spec.unsent_ping_user_ids_by_fill,
             membership=membership,
             candidate_loader=candidate_loader,
             preloaded_candidates=preloaded_candidates,

@@ -1,6 +1,6 @@
 """Rotation v2 roster membership orchestration (join, add, leave, remove, and system eviction)."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
@@ -200,9 +200,14 @@ async def _run_member_departure(
     candidate_loader: SchedulingCandidateLoaderProtocol | None,
     use_cache: bool,
     operation_name: str,
+    additional_excluded_user_ids: Collection[int] = (),
+    reschedule_future: bool = True,
+    open_imminent_fills: bool = True,
+    unsent_ping_user_ids_by_fill: Mapping[UUID, frozenset[int]] | None = None,
 ) -> RemoveMemberResult | None:
     """Shared 3-phase departure flow for leave, remove, guild leave, and restriction eviction."""
     vacate_reason, playtime_end_reason, fill_reason = _departure_transition_reasons(reason=reason)
+    all_excluded_user_ids = frozenset({target_user_id, *additional_excluded_user_ids})
 
     # Phase 1: Authorize/validate upfront and gather preload inputs excluding the departing user.
     async def _precheck(uow: RotationUnitOfWork) -> RotationPreloadInputs | None:
@@ -255,6 +260,10 @@ async def _run_member_departure(
         if loaded.status is not RotationStatus.RUNNING:
             return None
 
+        # Skip full-roster preload when caller explicitly disabled both refills and imminent fill pings.
+        if not reschedule_future and not open_imminent_fills:
+            return None
+
         # Skip full-roster preload/projection when the departing user holds no blocks to vacate.
         # Phase 3 still cleans up roster/priorities/seeds/orphan sessions and falls back to loading
         # candidates if a block was concurrently assigned between Phase 1 and Phase 3.
@@ -290,9 +299,11 @@ async def _run_member_departure(
         )
         if preload_inputs is None:
             return None
-        # Exclude the departing player from preload while keeping roster_loaded=True so Phase 3
-        # reconciles remaining members (even if empty) purely in-memory under the lock.
-        filtered_members = tuple(member for member in preload_inputs.members if member.user_id != target_user_id)
+        # Exclude the departing player and any peer batch-excluded users from preload while keeping
+        # roster_loaded=True so Phase 3 reconciles remaining members purely in-memory under the lock.
+        filtered_members = tuple(
+            member for member in preload_inputs.members if member.user_id not in all_excluded_user_ids
+        )
         return replace(preload_inputs, members=filtered_members)
 
     preload_inputs = await run_uow_with_retry(
@@ -423,13 +434,14 @@ async def _run_member_departure(
                         now_utc=now,
                         opt_out_reason=None,
                         playtime_end_reason=playtime_end_reason,
-                        fill_reason=fill_reason,
+                        fill_reason=fill_reason if open_imminent_fills else None,
                         requested_by_user_id=requested_by_user_id,
-                        # Exclude the departing user even on preload fallback (critical for RESTRICTED,
-                        # whose roster row remains in place).
-                        excluded_user_ids=frozenset({target_user_id}),
-                        reschedule_future=True,
-                        open_imminent_fills=True,
+                        # Exclude the departing user and any peer batch-excluded users even on preload
+                        # fallback (critical for RESTRICTED, whose roster row remains in place).
+                        excluded_user_ids=all_excluded_user_ids,
+                        unsent_ping_user_ids_by_fill=unsent_ping_user_ids_by_fill or MappingProxyType({}),
+                        reschedule_future=reschedule_future,
+                        open_imminent_fills=open_imminent_fills,
                     ),
                     membership=membership,
                     candidate_loader=candidate_loader,
@@ -989,6 +1001,10 @@ async def evict_member_from_rotation(
     rotation: RotationRef,
     user_id: int,
     reason: RotationMemberRemoveReason,
+    additional_excluded_user_ids: Collection[int] = (),
+    reschedule_future: bool = True,
+    open_imminent_fills: bool = True,
+    unsent_ping_user_ids_by_fill: Mapping[UUID, Collection[int]] | None = None,
     now_utc: datetime | None = None,
     membership: ServerMembershipSnapshot | None = None,
     dispatcher: RotationEffectDispatcher | None = None,
@@ -999,6 +1015,17 @@ async def evict_member_from_rotation(
     """System eviction for `GUILD_LEFT` (removes roster row) or `RESTRICTED` (keeps roster row)."""
     build_get_rotation_input(server_id=server_id, ref=rotation)
     validate_positive_snowflake(value=user_id, field_name="user_id")
+    validated_additional_excluded = frozenset(additional_excluded_user_ids)
+    for uid in validated_additional_excluded:
+        validate_positive_snowflake(value=uid, field_name="additional_excluded_user_id")
+    validated_unsent_pings: dict[UUID, frozenset[int]] = {}
+    if unsent_ping_user_ids_by_fill:
+        for fill_id, raw_uids in unsent_ping_user_ids_by_fill.items():
+            frozen_uids = frozenset(raw_uids)
+            for uid in frozen_uids:
+                validate_positive_snowflake(value=uid, field_name="unsent_ping_user_id")
+            if frozen_uids:
+                validated_unsent_pings[fill_id] = frozen_uids
     validate_membership_server(server_id=server_id, membership=membership)
     if not is_enum_member(reason, RotationMemberRemoveReason) or reason not in (
         RotationMemberRemoveReason.GUILD_LEFT,
@@ -1024,4 +1051,8 @@ async def evict_member_from_rotation(
         candidate_loader=candidate_loader,
         use_cache=use_cache,
         operation_name="rotation_v2.evict_member",
+        additional_excluded_user_ids=validated_additional_excluded,
+        reschedule_future=reschedule_future,
+        open_imminent_fills=open_imminent_fills,
+        unsent_ping_user_ids_by_fill=MappingProxyType(validated_unsent_pings),
     )

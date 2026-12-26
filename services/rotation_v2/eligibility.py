@@ -106,6 +106,7 @@ class MemberEligibilityResult:
     timezone: str | None = None
     primary_character_name: str | None = None
     primary_character_level: int | None = None
+    blocked_role_check_skipped: bool = False
 
     @property
     def is_eligible(self) -> bool:
@@ -331,6 +332,12 @@ def evaluate_member_eligibility_from_snapshots(
         if uid in timeout_set:
             failures.append(RotationEligibilityFailure.TIMED_OUT)
 
+        # Flag per user when blocked roles exist and this user's roles could not be verified.
+        user_blocked_role_check_skipped = bool(
+            blocked_roles
+            and (membership is None or (not membership.is_complete and uid not in membership.member_role_ids_by_user))
+        )
+
         results[uid] = MemberEligibilityResult(
             user_id=uid,
             failures=tuple(failures),
@@ -339,6 +346,7 @@ def evaluate_member_eligibility_from_snapshots(
             primary_character_level=(
                 character_levels_by_user.get(uid) if character_levels_by_user is not None else None
             ),
+            blocked_role_check_skipped=user_blocked_role_check_skipped,
         )
 
     return results
@@ -514,6 +522,10 @@ async def load_scheduling_candidates(
     character_names_to_lookup: dict[int, str] = {}
     for uid, result in eligibility_by_user.items():
         if not result.is_eligible or result.timezone is None:
+            continue
+        # When an incomplete membership snapshot was provided, skip members whose blocked roles
+        # could not be verified so they are never auto-scheduled.
+        if membership is not None and result.blocked_role_check_skipped:
             continue
         entry = availability_entries_by_user.get(uid)
         if entry is None:

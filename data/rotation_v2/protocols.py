@@ -35,6 +35,7 @@ from data.rotation_v2.types import (
     RotationTeamAutocompleteEntry,
     RotationTeamRecord,
     RunningRotationRef,
+    ServerRotationMemberRef,
     UserRotationMembershipRef,
 )
 from data.rotation_v2.validators import (
@@ -164,6 +165,19 @@ class RotationRosterRepository(Protocol):
         curr_time: datetime,
         server_id: int | None = None,
     ) -> tuple[UserRotationMembershipRef, ...]: ...
+
+    async def list_server_roster_members(
+        self,
+        *,
+        server_id: int,
+    ) -> tuple[ServerRotationMemberRef, ...]: ...
+
+    async def list_server_running_block_holders(
+        self,
+        *,
+        server_id: int,
+        curr_time: datetime,
+    ) -> tuple[tuple[UUID, int], ...]: ...
 
 
 class RotationStructureRepository(Protocol):

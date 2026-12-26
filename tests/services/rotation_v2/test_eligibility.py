@@ -151,6 +151,7 @@ def test_evaluate_member_eligibility_covers_all_rules_and_overrides():
 
     assert results[1].is_eligible is True
     assert results[1].primary_character_level == 120
+    assert results[1].blocked_role_check_skipped is False
     assert results[2].failures == (RotationEligibilityFailure.MISSING_TIMEZONE,)
     assert results[2].has_soft_failure is True
     assert results[2].has_hard_restriction is False
@@ -165,7 +166,35 @@ def test_evaluate_member_eligibility_covers_all_rules_and_overrides():
     assert results[7].is_eligible is True
     assert results[8].failures == (RotationEligibilityFailure.NOT_IN_SERVER,)
 
-    # Incomplete membership snapshots never flag absent users as departed.
+    # Missing membership snapshot with configured blocked roles must flag blocked_role_check_skipped.
+    skipped_res = evaluate_member_eligibility_from_snapshots(
+        server_id=100,
+        user_ids=(1,),
+        availability_entries_by_user=availability_entries,
+        first_characters_by_user=first_chars,
+        active_timeout_user_ids=(),
+        blocked_role_ids=(999,),
+        now_utc=now,
+        membership=None,
+    )
+    assert skipped_res[1].is_eligible is True
+    assert skipped_res[1].blocked_role_check_skipped is True
+
+    # Missing membership snapshot without configured blocked roles does not flag a skipped check.
+    no_roles_res = evaluate_member_eligibility_from_snapshots(
+        server_id=100,
+        user_ids=(1,),
+        availability_entries_by_user=availability_entries,
+        first_characters_by_user=first_chars,
+        active_timeout_user_ids=(),
+        blocked_role_ids=(),
+        now_utc=now,
+        membership=None,
+    )
+    assert no_roles_res[1].blocked_role_check_skipped is False
+
+    # Incomplete membership snapshots never flag absent users as departed, and mark per-user
+    # blocked_role_check_skipped when blocked roles are configured.
     partial_membership = ServerMembershipSnapshot(server_id=100, is_complete=False, member_role_ids_by_user={})
     partial_res = evaluate_member_eligibility_from_snapshots(
         server_id=100,
@@ -178,6 +207,32 @@ def test_evaluate_member_eligibility_covers_all_rules_and_overrides():
         membership=partial_membership,
     )
     assert partial_res[8].is_eligible is True
+    assert partial_res[8].blocked_role_check_skipped is False
+
+    partial_with_roles = ServerMembershipSnapshot(
+        server_id=100,
+        is_complete=False,
+        member_role_ids_by_user={
+            1: frozenset(),
+            5: frozenset({999}),
+        },
+    )
+    partial_roles_res = evaluate_member_eligibility_from_snapshots(
+        server_id=100,
+        user_ids=(1, 5, 8),
+        availability_entries_by_user=availability_entries,
+        first_characters_by_user=first_chars,
+        active_timeout_user_ids=(),
+        blocked_role_ids=(999,),
+        now_utc=now,
+        membership=partial_with_roles,
+    )
+    assert partial_roles_res[1].is_eligible is True
+    assert partial_roles_res[1].blocked_role_check_skipped is False
+    assert partial_roles_res[5].failures == (RotationEligibilityFailure.BLOCKED_ROLE,)
+    assert partial_roles_res[5].blocked_role_check_skipped is False
+    assert partial_roles_res[8].is_eligible is True
+    assert partial_roles_res[8].blocked_role_check_skipped is True
 
     with pytest.raises(ValueError, match=r"membership\.server_id"):
         evaluate_member_eligibility_from_snapshots(
@@ -658,3 +713,45 @@ async def test_load_scheduling_candidates_dst_spring_forward_and_fall_back(
             start_utc=datetime(2026, 11, 1, 5, 0, tzinfo=UTC), end_utc=datetime(2026, 11, 1, 8, 0, tzinfo=UTC)
         )
     )
+
+
+async def test_load_scheduling_candidates_skips_unverified_absent_members_on_incomplete_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    rot_id = uuid4()
+    now = _utc(6, 0)
+    members = (
+        RotationMemberRecord(rotation_id=rot_id, user_id=1, joined_at=_utc(0, 0), sort_order=1),
+        RotationMemberRecord(rotation_id=rot_id, user_id=2, joined_at=_utc(0, 5), sort_order=2),
+    )
+    weekly = (WeeklyAvailabilityWindow(day_of_week=1, start_minute=420, end_minute=540),)
+    entries = [_entry(user_id=1, weekly_windows=weekly), _entry(user_id=2, weekly_windows=weekly)]
+    chars = {1: _char(user_id=1, name="PresentClean"), 2: _char(user_id=2, name="AbsentUnverified")}
+    config = ServerConfig(
+        server_id=100,
+        embed_color=DEFAULT_EMBED_COLOR,
+        roles=[ServerConfigRole(server_id=100, role_id=999, role_type="blocked", sort_order=0)],
+    )
+    monkeypatch.setattr(eligibility_mod, "get_users_availability", AsyncMock(return_value=entries))
+    monkeypatch.setattr(eligibility_mod, "get_first_user_characters", AsyncMock(return_value=chars))
+    monkeypatch.setattr(eligibility_mod, "get_user_timeouts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(eligibility_mod, "get_server_config", AsyncMock(return_value=config))
+    monkeypatch.setattr(eligibility_mod, "load_cached_classicrank_characters", AsyncMock(return_value={}))
+
+    incomplete_membership = ServerMembershipSnapshot(
+        server_id=100,
+        is_complete=False,
+        member_role_ids_by_user={1: frozenset()},
+    )
+    loaded = await load_scheduling_candidates(
+        server_id=100,
+        members=members,
+        opt_outs=(),
+        window_start_utc=_utc(7, 0),
+        availability_end_utc=_utc(10, 0),
+        now_utc=now,
+        membership=incomplete_membership,
+    )
+    assert loaded.eligibility_by_user[1].blocked_role_check_skipped is False
+    assert loaded.eligibility_by_user[2].blocked_role_check_skipped is True
+    assert [candidate.user_id for candidate in loaded.candidates] == [1]

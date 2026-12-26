@@ -199,7 +199,10 @@ def _make_uow(
                 ),
             )
             self.checkins = SimpleNamespace(list_active_for_rotation=AsyncMock(return_value=()))
-            self.fills = SimpleNamespace(list_active_for_rotation=AsyncMock(return_value=()))
+            self.fills = SimpleNamespace(
+                list_active_for_rotation=AsyncMock(return_value=()),
+                create=AsyncMock(),
+            )
 
         async def __aenter__(self):
             for repo in (
@@ -923,3 +926,151 @@ async def test_join_and_add_members_skip_preload_when_roster_not_loaded(monkeypa
     loader.assert_not_awaited()
     assert fill_mock.await_args is not None
     assert fill_mock.await_args.kwargs["preloaded_candidates"] is None
+
+
+async def test_evict_member_respects_additional_excluded_user_ids():
+    rot = _rotation(status=RotationStatus.RUNNING)
+    team = _team(rot.id)
+    slot = _slot(rot.id, team.id)
+    member_1 = _member(rot.id, 2)
+    member_2 = _member(rot.id, 3)
+    member_3 = _member(rot.id, 4)
+    future_block = RotationBlockRecord(
+        slot_id=slot.id,
+        block_start_utc=_utc(8, 0),
+        rotation_id=rot.id,
+        server_id=100,
+        user_id=2,
+        source=RotationBlockSource.AUTO,
+        state=RotationBlockState.UNCONFIRMED,
+        starts_new_stint=False,
+        created_at=_utc(5, 0),
+        updated_at=_utc(5, 0),
+    )
+    uow = _make_uow(
+        rotation=rot,
+        members=(member_1, member_2, member_3),
+        teams=(team,),
+        slots=(slot,),
+        blocks=(future_block,),
+    )
+    uow.schedule.get_scheduling_snapshot.return_value = RotationSchedulingSnapshot(
+        rotation=rot,
+        teams=(team,),
+        slots=(slot,),
+        members=(member_1, member_2, member_3),
+        rotation_blocks=(),
+    )
+    captured_member_ids: list[list[int]] = []
+
+    async def _loader(**kwargs: Any) -> LoadedSchedulingCandidates:
+        captured_member_ids.append([m.user_id for m in kwargs["members"]])
+        return LoadedSchedulingCandidates(
+            candidates=(
+                EngineCandidateSpec(
+                    user_id=4,
+                    joined_at=_utc(5, 0),
+                    sort_order=4,
+                    available_blocks=frozenset({_utc(8, 0)}),
+                ),
+            ),
+            eligibility_by_user={4: MemberEligibilityResult(user_id=4)},
+            ineligible_user_ids=frozenset(),
+            window_start_utc=kwargs["window_start_utc"],
+            availability_end_utc=kwargs["availability_end_utc"],
+        )
+
+    res = await evict_member_from_rotation(
+        server_id=100,
+        rotation=RotationRef.by_id(rot.id),
+        user_id=2,
+        reason=RotationMemberRemoveReason.RESTRICTED,
+        additional_excluded_user_ids=(3,),
+        now_utc=_utc(6, 10),
+        uow_factory=lambda: uow,
+        candidate_loader=_loader,
+    )
+    assert res is not None
+    # Preload must omit both the evicted user (2) and peer excluded user (3).
+    assert captured_member_ids == [[4]]
+    upsert_payload = uow.schedule.upsert_blocks.await_args.args[0]
+    assert [b.user_id for b in upsert_payload.blocks] == [4]
+
+    with pytest.raises(ValueError, match="additional_excluded_user_id"):
+        await evict_member_from_rotation(
+            server_id=100,
+            rotation=RotationRef.by_id(rot.id),
+            user_id=2,
+            reason=RotationMemberRemoveReason.RESTRICTED,
+            additional_excluded_user_ids=(0,),
+            now_utc=_utc(6, 10),
+            uow_factory=lambda: uow,
+        )
+
+
+async def test_evict_member_can_skip_refills_and_validates_unsent_pings():
+    rot = _rotation(status=RotationStatus.RUNNING)
+    team = _team(rot.id)
+    slot = _slot(rot.id, team.id)
+    member_1 = _member(rot.id, 2)
+    imminent_block = RotationBlockRecord(
+        slot_id=slot.id,
+        block_start_utc=_utc(6, 0),
+        rotation_id=rot.id,
+        server_id=100,
+        user_id=2,
+        source=RotationBlockSource.AUTO,
+        state=RotationBlockState.CONFIRMED,
+        starts_new_stint=False,
+        created_at=_utc(5, 0),
+        updated_at=_utc(5, 0),
+    )
+    future_block = RotationBlockRecord(
+        slot_id=slot.id,
+        block_start_utc=_utc(8, 0),
+        rotation_id=rot.id,
+        server_id=100,
+        user_id=2,
+        source=RotationBlockSource.AUTO,
+        state=RotationBlockState.UNCONFIRMED,
+        starts_new_stint=False,
+        created_at=_utc(5, 0),
+        updated_at=_utc(5, 0),
+    )
+    uow = _make_uow(
+        rotation=rot,
+        members=(member_1,),
+        teams=(team,),
+        slots=(slot,),
+        blocks=(imminent_block, future_block),
+    )
+    loader = AsyncMock()
+    res = await evict_member_from_rotation(
+        server_id=100,
+        rotation=RotationRef.by_id(rot.id),
+        user_id=2,
+        reason=RotationMemberRemoveReason.GUILD_LEFT,
+        reschedule_future=False,
+        open_imminent_fills=False,
+        now_utc=_utc(6, 10),
+        uow_factory=lambda: uow,
+        candidate_loader=loader,
+    )
+    assert res is not None
+    assert len(res.vacated_blocks) == 2
+    assert res.fill_result is None
+    assert res.opened_fills == ()
+    loader.assert_not_awaited()
+    uow.schedule.upsert_blocks.assert_not_awaited()
+    uow.fills.create.assert_not_awaited()
+
+    with pytest.raises(ValueError, match="unsent_ping_user_id"):
+        await evict_member_from_rotation(
+            server_id=100,
+            rotation=RotationRef.by_id(rot.id),
+            user_id=2,
+            reason=RotationMemberRemoveReason.GUILD_LEFT,
+            unsent_ping_user_ids_by_fill={uuid4(): (0,)},
+            now_utc=_utc(6, 10),
+            uow_factory=lambda: uow,
+        )
