@@ -31,7 +31,7 @@ from data.rotation_v2.types import (
     RotationSlotRecord,
     RotationTeamRecord,
 )
-from services.rotation_v2.effects import RotationEffectDispatcher, SchedulerWakeEffect
+from services.rotation_v2.effects import RotationEffectDispatcher, SchedulerWakeEffect, StickyBoardEffect
 from services.rotation_v2.playtime import (
     close_playtime_session_in_uow,
     reconcile_playtime_boundaries,
@@ -305,6 +305,8 @@ async def test_reconcile_playtime_boundaries_promotes_seamless_continuation_and_
         )
         in res.effects
     )
+    # Continuation-only promotions keep the existing session open and do not refresh the sticky board.
+    assert not any(isinstance(effect, StickyBoardEffect) for effect in res.effects)
 
 
 async def test_reconcile_playtime_boundaries_close_before_start_and_stint_reset():
@@ -348,6 +350,14 @@ async def test_reconcile_playtime_boundaries_close_before_start_and_stint_reset(
     assert len(res.started_sessions) == 2
     first_start_idx = next(i for i, item in enumerate(call_order) if item.startswith("start:"))
     assert all(item.startswith("close:") for item in call_order[:first_start_idx])
+    assert (
+        StickyBoardEffect(
+            server_id=100,
+            channel_id=rot.channel_id,
+            rotation_id=rot.id,
+        )
+        in res.effects
+    )
 
 
 async def test_reconcile_playtime_boundaries_defers_cross_rotation_user_conflict():
@@ -392,6 +402,14 @@ async def test_reconcile_playtime_boundaries_defers_cross_rotation_user_conflict
     assert len(res.started_sessions) == 1
     assert res.started_sessions[0].slot_id == slot_b.id
     assert any(w.wake_at_utc == _utc(7, 0) and w.wake_kind is RotationWakeKind.PLAYTIME_BOUNDARY for w in wakes)
+    assert (
+        StickyBoardEffect(
+            server_id=100,
+            channel_id=rot.channel_id,
+            rotation_id=rot.id,
+        )
+        in res.effects
+    )
 
 
 async def test_reconcile_playtime_boundaries_dispatches_retry_wake_when_all_slots_defer():
@@ -430,6 +448,7 @@ async def test_reconcile_playtime_boundaries_dispatches_retry_wake_when_all_slot
             rotation_id=rot.id,
         )
     ]
+    assert not any(isinstance(effect, StickyBoardEffect) for effect in res.effects)
 
 
 async def test_reconcile_playtime_boundaries_natural_end_does_not_cross_gap_or_stint_reset():
@@ -541,6 +560,14 @@ async def test_reconcile_playtime_boundaries_does_not_promote_across_broken_gap(
     assert len(res.closed_sessions) == 1
     assert res.closed_sessions[0].ended_at == _utc(6, 30)
     assert res.started_sessions == ()
+    assert (
+        StickyBoardEffect(
+            server_id=100,
+            channel_id=rot.channel_id,
+            rotation_id=rot.id,
+        )
+        in res.effects
+    )
 
 
 async def test_reconcile_playtime_boundaries_reads_past_24h_before_pruning():
@@ -575,3 +602,56 @@ async def test_reconcile_playtime_boundaries_validates_now_utc_upfront_on_stoppe
             locked_rotation=stopped,
             now_utc="2026-12-22T06:00:00Z",  # type: ignore[arg-type]
         )
+
+
+async def test_reconcile_playtime_boundaries_populates_effect_result_on_committed_and_deferred_paths():
+    # Committed path: failing sticky_handler is surfaced on result.effect_result.
+    rot = _rotation()
+    team = _team(rot.id)
+    slot_a = _slot(rot.id, team.id, "Top", 1)
+    blocks = (_block(rot.id, slot_a.id, 1, _utc(7, 0), state=RotationBlockState.CONFIRMED),)
+    committed_uow = _make_uow(rotation=rot, blocks=blocks)
+    committed_dispatcher = RotationEffectDispatcher(
+        channel_cache=RotationChannelCache(uow_factory=lambda: committed_uow),
+        sticky_store=StickyBoardStore(),
+        sticky_handler=AsyncMock(side_effect=RuntimeError("discord sticky failure")),
+    )
+    committed_res = await reconcile_playtime_boundaries(
+        server_id=100,
+        rotation_id=rot.id,
+        now_utc=_utc(7, 0),
+        dispatcher=committed_dispatcher,
+        uow_factory=lambda: committed_uow,
+    )
+    assert committed_res is not None
+    assert committed_res.has_changes is True
+    assert committed_res.effect_result is not None
+    assert committed_res.effect_result.ok is False
+    assert len(committed_res.effect_result.failures) == 1
+    assert isinstance(committed_res.effect_result.failures[0].effect, StickyBoardEffect)
+
+    # All-slots-deferred path: failing wake_handler is surfaced on result.effect_result.
+    deferred_uow = _make_uow(rotation=rot, blocks=blocks)
+    deferred_uow.playtime.start_session.side_effect = RotationPlaytimeSessionConflictError(
+        conflict_kind=RotationExclusivityConflictKind.SERVER_USER,
+        slot_id=slot_a.id,
+        user_id=1,
+    )
+    deferred_dispatcher = RotationEffectDispatcher(
+        channel_cache=RotationChannelCache(uow_factory=lambda: deferred_uow),
+        sticky_store=StickyBoardStore(),
+        wake_handler=AsyncMock(side_effect=RuntimeError("wake dispatch failure")),
+    )
+    deferred_res = await reconcile_playtime_boundaries(
+        server_id=100,
+        rotation_id=rot.id,
+        now_utc=_utc(7, 0),
+        dispatcher=deferred_dispatcher,
+        uow_factory=lambda: deferred_uow,
+    )
+    assert deferred_res is not None
+    assert deferred_res.has_changes is False
+    assert deferred_res.effect_result is not None
+    assert deferred_res.effect_result.ok is False
+    assert len(deferred_res.effect_result.failures) == 1
+    assert isinstance(deferred_res.effect_result.failures[0].effect, SchedulerWakeEffect)

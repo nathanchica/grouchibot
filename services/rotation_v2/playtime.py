@@ -1,7 +1,7 @@
 """Playtime session lifecycle and boundary reconciliation services for rotation v2."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from uuid import UUID
 
@@ -34,9 +34,11 @@ from data.rotation_v2.validators import (
 )
 from services.rotation_v2.common import run_uow_with_post_commit_effects
 from services.rotation_v2.effects import (
+    EffectDispatchResult,
     NonChannelPostCommitEffect,
     RotationEffectDispatcher,
     SchedulerWakeEffect,
+    StickyBoardEffect,
     merge_post_commit_effects,
 )
 from services.rotation_v2.grid import resolve_utc_now
@@ -54,6 +56,7 @@ class PlaytimeBoundaryResult:
     started_sessions: tuple[RotationPlaytimeSessionRecord, ...] = ()
     deferred_user_conflict_slot_ids: tuple[UUID, ...] = ()
     effects: tuple[NonChannelPostCommitEffect, ...] = ()
+    effect_result: EffectDispatchResult | None = None
 
     @property
     def has_changes(self) -> bool:
@@ -360,8 +363,9 @@ async def reconcile_playtime_boundaries_in_uow(
         started_sessions.append(started)
         remaining_active_slot_ids.add(block.slot_id)
 
-    # Phase 4: Emit the earliest next PLAYTIME_BOUNDARY wake for promoted or newly started stints.
-    wake_effects: list[NonChannelPostCommitEffect] = []
+    # Phase 4: Emit the earliest next PLAYTIME_BOUNDARY wake for promoted or newly started stints,
+    # and refresh the sticky board whenever a session closes or opens.
+    effects: list[NonChannelPostCommitEffect] = []
     earliest_stint_end: datetime | None = None
     slots_to_track = promoted_slot_ids | {
         session.slot_id for session in started_sessions if session.slot_id is not None
@@ -380,7 +384,7 @@ async def reconcile_playtime_boundaries_in_uow(
         if earliest_stint_end is None or stint_end < earliest_stint_end:
             earliest_stint_end = stint_end
     if earliest_stint_end is not None:
-        wake_effects.append(
+        effects.append(
             SchedulerWakeEffect(
                 wake_kind=RotationWakeKind.PLAYTIME_BOUNDARY,
                 wake_at_utc=earliest_stint_end,
@@ -388,10 +392,19 @@ async def reconcile_playtime_boundaries_in_uow(
             )
         )
     if deferred_conflict_slot_ids:
-        wake_effects.append(
+        effects.append(
             SchedulerWakeEffect(
                 wake_kind=RotationWakeKind.PLAYTIME_BOUNDARY,
                 wake_at_utc=now,
+                rotation_id=locked_rotation.id,
+            )
+        )
+    # Continuation-only promotions do not change OPEN/Needs Cover gaps; only session edges do.
+    if closed_sessions or started_sessions:
+        effects.append(
+            StickyBoardEffect(
+                server_id=server_id,
+                channel_id=locked_rotation.channel_id,
                 rotation_id=locked_rotation.id,
             )
         )
@@ -404,7 +417,7 @@ async def reconcile_playtime_boundaries_in_uow(
         closed_sessions=tuple(closed_sessions),
         started_sessions=tuple(started_sessions),
         deferred_user_conflict_slot_ids=tuple(deferred_conflict_slot_ids),
-        effects=merge_post_commit_effects(wake_effects),
+        effects=merge_post_commit_effects(effects),
     )
 
 
@@ -437,20 +450,16 @@ async def reconcile_playtime_boundaries(
             return result, result.effects
         return result, ()
 
-    result, _ = await run_uow_with_post_commit_effects(
+    result, effect_result = await run_uow_with_post_commit_effects(
         operation=_operation,
         dispatcher=dispatcher,
         uow_factory=uow_factory,
         operation_name="rotation_v2.reconcile_playtime_boundaries",
     )
+    if result is None:
+        return None
     # When every starting slot hit a cross-rotation user conflict, nothing committed inside the UoW,
     # so dispatch the retry wake directly outside the uncommitted-effects guard.
-    if (
-        result is not None
-        and not result.has_changes
-        and result.deferred_user_conflict_slot_ids
-        and result.effects
-        and dispatcher is not None
-    ):
-        await dispatcher.dispatch(result.effects, include_channel_effects=False)
-    return result
+    if not result.has_changes and result.deferred_user_conflict_slot_ids and result.effects and dispatcher is not None:
+        effect_result = await dispatcher.dispatch(result.effects, include_channel_effects=False)
+    return replace(result, effect_result=effect_result)

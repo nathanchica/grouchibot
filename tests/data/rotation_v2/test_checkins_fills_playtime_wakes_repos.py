@@ -681,9 +681,16 @@ async def test_wake_repo_union_all_offsets_tiebreak_and_prune():
         pruned.deleted_opt_outs_count,
         pruned.deleted_playtime_sessions_count,
     ) == (1, 2, 3, 4, 5)
+    blocks_sql, _ = compile_pg(session.execute.await_args_list[0].args[0])
     checkins_sql, _ = compile_pg(session.execute.await_args_list[1].args[0])
     fills_sql, _ = compile_pg(session.execute.await_args_list[2].args[0])
     sessions_sql, _ = compile_pg(session.execute.await_args_list[4].args[0])
+    assert "NOT (EXISTS (" in blocks_sql
+    assert "rotation_playtime_sessions.ended_at IS NULL" in blocks_sql
+    assert "rotation_playtime_sessions.slot_id = rotation_blocks.slot_id" in blocks_sql
+    assert "rotation_playtime_sessions.user_id = rotation_blocks.user_id" in blocks_sql
+    assert "rotation_blocks.block_start_utc + " in blocks_sql
+    assert " > rotation_playtime_sessions.started_at" in blocks_sql
     assert "rotation_checkins.status !=" in checkins_sql
     assert "rotation_fill_requests.status !=" in fills_sql
     assert "rotation_playtime_sessions.ended_at IS NOT NULL" in sessions_sql

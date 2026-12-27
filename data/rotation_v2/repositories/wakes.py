@@ -13,6 +13,7 @@ from sqlalchemy.orm import aliased
 from data.common.models import UTCDateTime
 from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.constants import (
+    WAKE_KIND_PRIORITY,
     RotationBlockState,
     RotationCheckinStatus,
     RotationFillStatus,
@@ -33,16 +34,6 @@ from data.rotation_v2.validators import PruneHistoryInput
 
 DEFAULT_CHECKIN_LEAD: Final[timedelta] = timedelta(minutes=15)
 DEFAULT_HORIZON_REPLENISH_THRESHOLD: Final[timedelta] = timedelta(hours=18)
-
-_WAKE_KIND_PRIORITY: Final[dict[RotationWakeKind, int]] = {
-    RotationWakeKind.PLAYTIME_BOUNDARY: 0,
-    RotationWakeKind.FILL_EXPIRE: 1,
-    RotationWakeKind.CHECKIN_DEADLINE: 2,
-    RotationWakeKind.FILL_BLOCK_ROLLOVER: 3,
-    RotationWakeKind.FILL_PING_DUE: 4,
-    RotationWakeKind.CHECKIN_DUE: 5,
-    RotationWakeKind.HORIZON_REPLENISH: 6,
-}
 
 
 class SqlAlchemyRotationSchedulerWakeRepository:
@@ -443,7 +434,7 @@ class SqlAlchemyRotationSchedulerWakeRepository:
             candidates,
             key=lambda item: (
                 item.wake_at_utc,
-                _WAKE_KIND_PRIORITY[item.wake_kind],
+                WAKE_KIND_PRIORITY[item.wake_kind],
                 str(item.rotation_id or ""),
                 str(item.target_id or ""),
             ),
@@ -451,9 +442,26 @@ class SqlAlchemyRotationSchedulerWakeRepository:
 
     async def prune_history(self, payload: PruneHistoryInput) -> RotationPruneResult:
         """Deletes expired historical rows across blocks, check-ins, fills, opt-outs, and sessions."""
+        block_interval = literal(BLOCK_STEP, postgresql.INTERVAL())
+        # Keep blocks at or after an open playtime session's floored start so outages longer than
+        # the retention window do not erase blocks needed by startup continuity reconciliation.
+        needed_for_active_session = exists(
+            select(literal(1))
+            .select_from(RotationPlaytimeSession)
+            .where(
+                RotationPlaytimeSession.ended_at.is_(None),
+                RotationPlaytimeSession.slot_id.is_not(None),
+                RotationPlaytimeSession.slot_id == RotationBlock.slot_id,
+                RotationPlaytimeSession.user_id == RotationBlock.user_id,
+                RotationBlock.block_start_utc + block_interval > RotationPlaytimeSession.started_at,
+            )
+        )
         blocks_result = await self._session.execute(
             delete(RotationBlock)
-            .where(RotationBlock.block_start_utc < payload.blocks_before_utc)
+            .where(
+                RotationBlock.block_start_utc < payload.blocks_before_utc,
+                ~needed_for_active_session,
+            )
             .execution_options(synchronize_session=False)
         )
         checkins_result = await self._session.execute(
