@@ -21,10 +21,12 @@ from data.rotation_v2.errors import (
     RotationExclusivityConflictKind,
     RotationFillConflictKind,
     RotationFillRequestConflictError,
+    RotationNotFoundError,
     RotationPlaytimeSessionConflictError,
 )
 from data.rotation_v2.grid import BLOCK_STEP, floor_30m
 from data.rotation_v2.types import (
+    NextWakeDescriptor,
     RotationBlockRecord,
     RotationCheckinRecord,
     RotationFillRequestRecord,
@@ -32,6 +34,7 @@ from data.rotation_v2.types import (
     RotationMemberRecord,
     RotationOptOutRecord,
     RotationPlaytimeSessionRecord,
+    RotationPruneResult,
     RotationRecord,
     RotationSchedulingSnapshot,
     RotationSlotRecord,
@@ -307,6 +310,8 @@ def build_shift_uow_factory(
     fills: list[RotationFillRequestRecord] | None = None,
     sessions: list[RotationPlaytimeSessionRecord] | None = None,
     opt_outs: list[RotationOptOutRecord] | None = None,
+    next_wake: NextWakeDescriptor | None = None,
+    prune_result: RotationPruneResult | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Creates an in-memory transactional fake UoW with post-commit guards across all shift repositories."""
     state: dict[str, Any] = {
@@ -320,6 +325,8 @@ def build_shift_uow_factory(
         "opt_outs": {(o.rotation_id, o.user_id, o.block_start_utc): o for o in (opt_outs or [])},
         "members": list(members),
         "slots": list(slots),
+        "next_wake": next_wake,
+        "prune_result": prune_result,
         "commits": 0,
         "rollbacks": 0,
         "lock_calls": 0,
@@ -523,16 +530,20 @@ def build_shift_uow_factory(
             return tuple(sorted(pairs))
 
         async def _list_running(*, server_id: int | None = None) -> tuple[RunningRotationRef, ...]:
-            rot = state["rotation"]
-            if (
-                rot is None
-                or rot.status is not RotationStatus.RUNNING
-                or rot.horizon_end_utc is None
-                or rot.started_at is None
-                or (server_id is not None and rot.server_id != server_id)
-            ):
-                return ()
-            return (
+            candidates: list[RotationRecord] = []
+            if state["rotation"] is not None:
+                candidates.append(state["rotation"])
+            candidates.extend(state["other_rotations"].values())
+            running = [
+                rot
+                for rot in candidates
+                if rot.status is RotationStatus.RUNNING
+                and rot.horizon_end_utc is not None
+                and rot.started_at is not None
+                and (server_id is None or rot.server_id == server_id)
+            ]
+            running.sort(key=lambda rot: (rot.started_at or utc_at(0, 0), rot.id))
+            return tuple(
                 RunningRotationRef(
                     rotation_id=rot.id,
                     server_id=rot.server_id,
@@ -541,7 +552,9 @@ def build_shift_uow_factory(
                     horizon_end_utc=rot.horizon_end_utc,
                     sticky_message_id=rot.sticky_message_id,
                     started_at=rot.started_at,
-                ),
+                )
+                for rot in running
+                if rot.horizon_end_utc is not None and rot.started_at is not None
             )
 
         async def _remove_member(*, server_id: int, rotation_id: UUID, user_id: int) -> bool:
@@ -695,7 +708,7 @@ def build_shift_uow_factory(
                 candidates.append(state["rotation"])
             candidates.extend(state["other_rotations"].values())
             for candidate in candidates:
-                if candidate.server_id != payload.server_id:
+                if payload.server_id is not None and candidate.server_id != payload.server_id:
                     continue
                 if payload.rotation_id is not None and candidate.id != payload.rotation_id:
                     continue
@@ -706,9 +719,34 @@ def build_shift_uow_factory(
                 return candidate
             return None
 
-        async def _lock_rotation(**_kw: Any) -> RotationRecord | None:
+        async def _lock_rotation(*, server_id: int, rotation_id: UUID) -> RotationRecord | None:
             state["lock_calls"] += 1
-            return state["rotation"]
+            primary = state["rotation"]
+            if primary is not None and primary.server_id == server_id and primary.id == rotation_id:
+                return primary
+            other = state["other_rotations"].get(rotation_id)
+            if other is not None and other.server_id == server_id:
+                return other
+            return None
+
+        async def _set_sticky_message_id(
+            *,
+            server_id: int,
+            rotation_id: UUID,
+            sticky_message_id: int | None,
+            curr_time: datetime,
+        ) -> RotationRecord:
+            primary = state["rotation"]
+            if primary is not None and primary.server_id == server_id and primary.id == rotation_id:
+                updated = replace(primary, sticky_message_id=sticky_message_id, updated_at=curr_time)
+                state["rotation"] = updated
+                return updated
+            other = state["other_rotations"].get(rotation_id)
+            if other is not None and other.server_id == server_id:
+                updated = replace(other, sticky_message_id=sticky_message_id, updated_at=curr_time)
+                state["other_rotations"][rotation_id] = updated
+                return updated
+            raise RotationNotFoundError(rotation_id=rotation_id)
 
         async def _start_session(payload: Any) -> RotationPlaytimeSessionRecord:
             for existing in state["sessions"].values():
@@ -767,6 +805,84 @@ def build_shift_uow_factory(
             del server_id
             return tuple(team for team in (*teams, *other_teams) if team.rotation_id == rotation_id)
 
+        async def _list_slots(
+            *,
+            server_id: int,
+            rotation_id: UUID,
+            team_id: UUID | None = None,
+        ) -> tuple[RotationSlotRecord, ...]:
+            del server_id
+            return tuple(
+                slot
+                for slot in (*state["slots"], *other_slots)
+                if slot.rotation_id == rotation_id and (team_id is None or slot.team_id == team_id)
+            )
+
+        async def _get_next_wake(*, as_of_utc: datetime) -> NextWakeDescriptor | None:
+            del as_of_utc
+            return state["next_wake"]
+
+        async def _prune_history(payload: Any) -> RotationPruneResult:
+            state["last_prune_payload"] = payload
+            if state["prune_result"] is not None:
+                return state["prune_result"]
+
+            active_sessions = [
+                sess for sess in state["sessions"].values() if sess.ended_at is None and sess.slot_id is not None
+            ]
+            block_keys_to_delete = [
+                key
+                for key, block in state["blocks"].items()
+                if block.block_start_utc < payload.blocks_before_utc
+                and not any(
+                    sess.slot_id == block.slot_id
+                    and sess.user_id == block.user_id
+                    and block.block_start_utc + BLOCK_STEP > sess.started_at
+                    for sess in active_sessions
+                )
+            ]
+            for key in block_keys_to_delete:
+                del state["blocks"][key]
+
+            checkin_ids_to_delete = [
+                cid
+                for cid, checkin in state["checkins"].items()
+                if checkin.status is not RotationCheckinStatus.PINGED
+                and checkin.shift_end_utc < payload.checkins_before_utc
+            ]
+            for cid in checkin_ids_to_delete:
+                del state["checkins"][cid]
+
+            fill_ids_to_delete = [
+                fid
+                for fid, fill in state["fills"].items()
+                if fill.status is not RotationFillStatus.ACTIVE and fill.gap_end_utc < payload.fills_before_utc
+            ]
+            for fid in fill_ids_to_delete:
+                del state["fills"][fid]
+
+            opt_out_keys_to_delete = [
+                key for key, opt in state["opt_outs"].items() if opt.block_start_utc < payload.opt_outs_before_utc
+            ]
+            for key in opt_out_keys_to_delete:
+                del state["opt_outs"][key]
+
+            session_ids_to_delete = [
+                sid
+                for sid, sess in state["sessions"].items()
+                if sess.ended_at is not None and sess.ended_at < payload.playtime_sessions_before_utc
+            ]
+            for sid in session_ids_to_delete:
+                del state["sessions"][sid]
+
+            return RotationPruneResult(
+                deleted_blocks_count=len(block_keys_to_delete),
+                deleted_checkins_count=len(checkin_ids_to_delete),
+                deleted_fill_requests_count=len(fill_ids_to_delete),
+                deleted_opt_outs_count=len(opt_out_keys_to_delete),
+                deleted_playtime_sessions_count=len(session_ids_to_delete),
+            )
+
         async def _get_slot(
             *,
             server_id: int,
@@ -796,6 +912,11 @@ def build_shift_uow_factory(
                     lambda: committed,
                     AsyncMock(side_effect=_set_horizon),
                 ),
+                set_sticky_message_id=guard_post_commit(
+                    "rotations.set_sticky_message_id",
+                    lambda: committed,
+                    AsyncMock(side_effect=_set_sticky_message_id),
+                ),
                 list_running=guard_post_commit(
                     "rotations.list_running",
                     lambda: committed,
@@ -811,7 +932,7 @@ def build_shift_uow_factory(
                 list_slots=guard_post_commit(
                     "structure.list_slots",
                     lambda: committed,
-                    AsyncMock(side_effect=lambda **_kw: tuple(state["slots"])),
+                    AsyncMock(side_effect=_list_slots),
                 ),
                 get_slot=guard_post_commit(
                     "structure.get_slot",
@@ -976,6 +1097,18 @@ def build_shift_uow_factory(
                     "playtime.close_session",
                     lambda: committed,
                     AsyncMock(side_effect=_close_session),
+                ),
+            ),
+            wakes=SimpleNamespace(
+                get_next_wake=guard_post_commit(
+                    "wakes.get_next_wake",
+                    lambda: committed,
+                    AsyncMock(side_effect=_get_next_wake),
+                ),
+                prune_history=guard_post_commit(
+                    "wakes.prune_history",
+                    lambda: committed,
+                    AsyncMock(side_effect=_prune_history),
                 ),
             ),
             commit=_commit,

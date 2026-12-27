@@ -1,6 +1,8 @@
 """Schema, storage, and query constants/enums for the rotation v2 data layer."""
 
+from collections.abc import Mapping
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Final
 
 ROTATION_NAME_MAX_LENGTH: Final[int] = 50
@@ -117,3 +119,16 @@ class RotationWakeKind(StrEnum):
     FILL_EXPIRE = "fill_expire"
     HORIZON_REPLENISH = "horizon_replenish"
     PLAYTIME_BOUNDARY = "playtime_boundary"
+
+
+WAKE_KIND_PRIORITY: Final[Mapping[RotationWakeKind, int]] = MappingProxyType(
+    {
+        RotationWakeKind.PLAYTIME_BOUNDARY: 0,
+        RotationWakeKind.FILL_EXPIRE: 1,
+        RotationWakeKind.CHECKIN_DEADLINE: 2,
+        RotationWakeKind.FILL_BLOCK_ROLLOVER: 3,
+        RotationWakeKind.FILL_PING_DUE: 4,
+        RotationWakeKind.CHECKIN_DUE: 5,
+        RotationWakeKind.HORIZON_REPLENISH: 6,
+    }
+)

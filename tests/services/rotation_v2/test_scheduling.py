@@ -1281,3 +1281,75 @@ async def test_read_preload_inputs_include_current_block():
     assert imminent_inputs.preload_start == _utc(6, 0)
     assert imminent_inputs.roster_loaded is True
     assert imminent_inputs.members == (member,)
+
+
+async def test_fill_open_blocks_populates_effect_result_on_dispatch_failure():
+    rot = _rotation(horizon_end_utc=_utc(18, 0))
+    team = RotationTeamRecord(
+        id=uuid4(), rotation_id=rot.id, name="Team 1", sort_order=1, created_at=_utc(0, 0), updated_at=_utc(0, 0)
+    )
+    slot = RotationSlotRecord(
+        id=uuid4(),
+        rotation_id=rot.id,
+        team_id=team.id,
+        name="Top",
+        sort_order=1,
+        seeded_user_id=None,
+        seeded_block_count=None,
+        priority_user_ids=(),
+        created_at=_utc(0, 0),
+        updated_at=_utc(0, 0),
+    )
+    member_1 = RotationMemberRecord(rotation_id=rot.id, user_id=1, joined_at=_utc(0, 0), sort_order=1)
+
+    preload_uow = _make_fake_uow(
+        rotation=rot,
+        snapshot=RotationSchedulingSnapshot(rotation=rot, teams=(team,), slots=(slot,), members=(member_1,)),
+    )
+    preload_uow.structure.count_slots.return_value = 1
+    preload_uow.roster.list_all_members.return_value = (member_1,)
+    write_uow = _make_fake_uow(
+        rotation=rot,
+        snapshot=RotationSchedulingSnapshot(rotation=rot, teams=(team,), slots=(slot,), members=(member_1,)),
+    )
+    write_uow.schedule.upsert_blocks.return_value = (
+        _block(rotation_id=rot.id, slot_id=slot.id, start_utc=_utc(7, 0), user_id=1),
+    )
+    uows = iter([preload_uow, write_uow])
+
+    async def _loader(**kwargs: Any) -> LoadedSchedulingCandidates:
+        return LoadedSchedulingCandidates(
+            candidates=(
+                EngineCandidateSpec(
+                    user_id=1,
+                    joined_at=_utc(0, 0),
+                    sort_order=1,
+                    available_blocks=frozenset({_utc(7, 0)}),
+                ),
+            ),
+            eligibility_by_user={1: MemberEligibilityResult(user_id=1)},
+            ineligible_user_ids=frozenset(),
+            window_start_utc=kwargs["window_start_utc"],
+            availability_end_utc=kwargs["availability_end_utc"],
+        )
+
+    dispatcher = RotationEffectDispatcher(
+        channel_cache=RotationChannelCache(),
+        sticky_store=StickyBoardStore(),
+        sticky_handler=AsyncMock(side_effect=RuntimeError("discord sticky failure")),
+    )
+
+    res = await fill_open_blocks_for_rotation(
+        server_id=100,
+        rotation_id=rot.id,
+        now_utc=_utc(6, 30),
+        extend_horizon=True,
+        dispatcher=dispatcher,
+        uow_factory=lambda: next(uows),
+        candidate_loader=_loader,
+    )
+    assert res is not None
+    assert res.effect_result is not None
+    assert res.effect_result.ok is False
+    assert len(res.effect_result.failures) == 1
+    assert isinstance(res.effect_result.failures[0].effect, StickyBoardEffect)

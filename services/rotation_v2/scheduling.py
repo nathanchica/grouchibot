@@ -41,6 +41,7 @@ from services.rotation_v2.constants import (
     SCHEDULE_HORIZON_MIN_HOURS,
 )
 from services.rotation_v2.effects import (
+    EffectDispatchResult,
     NonChannelPostCommitEffect,
     RotationEffectDispatcher,
     SchedulerWakeEffect,
@@ -110,6 +111,7 @@ class ScheduleFillResult:
     horizon_end_utc: datetime
     horizon_extended: bool = False
     effects: tuple[NonChannelPostCommitEffect, ...] = ()
+    effect_result: EffectDispatchResult | None = None
 
     @property
     def assigned_count(self) -> int:
@@ -404,9 +406,21 @@ async def _run_standalone_schedule_fill(
         operation_name=operation_name,
     )
     result = outcome.value
-    if result is not None and outcome.committed and result.effects and dispatcher is not None:
-        await dispatcher.dispatch(result.effects, include_channel_effects=False)
-    return result
+    if result is None:
+        return None
+    effect_result: EffectDispatchResult | None = None
+    if outcome.committed and result.effects and dispatcher is not None:
+        effect_result = await dispatcher.dispatch(result.effects, include_channel_effects=False)
+    elif not outcome.committed and outcome.had_ambiguous_commit and result.effects:
+        # Match run_uow_with_post_commit_effects: report skipped effects when an earlier
+        # retry attempt may have committed.
+        logger.warning(
+            "Skipping %d post-commit rotation v2 effect(s) for %s after ambiguous retry return",
+            len(result.effects),
+            operation_name,
+        )
+        effect_result = EffectDispatchResult(skipped_effects=len(result.effects))
+    return replace(result, effect_result=effect_result)
 
 
 async def resolve_candidates_for_snapshot(
