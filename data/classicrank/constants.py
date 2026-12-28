@@ -14,6 +14,16 @@ CLASSICRANK_URL_MAX_LENGTH: Final[int] = 2048
 
 CLASSICRANK_UPSERT_BATCH_SIZE: Final[int] = 500
 
+# Canonical job families returned by ClassicRank character snapshots.
+CLASSICRANK_JOB_FAMILIES: Final[tuple[str, ...]] = (
+    "Beginner",
+    "Bowman",
+    "Magician",
+    "Pirate",
+    "Thief",
+    "Warrior",
+)
+
 
 class ClassicRankGuildSnapshotKind(StrEnum):
     """Distinguishes shared daily snapshots from per-server registration baseline snapshots."""

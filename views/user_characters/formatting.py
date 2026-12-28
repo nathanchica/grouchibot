@@ -217,14 +217,39 @@ def build_user_characters_list_embed(
     return embed
 
 
-def format_server_characters_filtered_header(*, base_header: str, role_id: int | None = None) -> str:
-    """Appends an active role filter subtext line to a server characters list heading."""
-    if role_id is None:
+def _normalize_job_family_label(*, job_family: str | None) -> str | None:
+    if job_family is None:
+        return None
+    normalized = normalize_single_line(text=job_family)
+    if normalized is None:
+        return None
+    return escape_discord_text(text=normalized, escape_brackets=True)
+
+
+def format_server_characters_filtered_header(
+    *,
+    base_header: str,
+    role_id: int | None = None,
+    job_family: str | None = None,
+) -> str:
+    """Appends active role and/or job family filter subtext to a server characters list heading."""
+    parts: list[str] = []
+    if role_id is not None:
+        parts.append(f"Role: <@&{role_id}>")
+    escaped_job = _normalize_job_family_label(job_family=job_family)
+    if escaped_job is not None:
+        parts.append(f"Job: {escaped_job}")
+    if not parts:
         return base_header
-    return f"{base_header}\n-# Role: <@&{role_id}>"
+    return f"{base_header}\n-# {' • '.join(parts)}"
 
 
-def format_server_characters_list_header(*, guild: discord.Guild | None, role_id: int | None = None) -> str:
+def format_server_characters_list_header(
+    *,
+    guild: discord.Guild | None,
+    role_id: int | None = None,
+    job_family: str | None = None,
+) -> str:
     """Formats the server characters list heading using the guild name, falling back to `Server Characters`."""
     raw_name = getattr(guild, "name", None) if guild is not None else None
     normalized = normalize_single_line(text=raw_name) if isinstance(raw_name, str) else None
@@ -237,14 +262,27 @@ def format_server_characters_list_header(*, guild: discord.Guild | None, role_id
             escape_brackets=True,
         )
         base_header = f"## {escaped}" if escaped else SERVER_CHARACTERS_LIST_TITLE
-    return format_server_characters_filtered_header(base_header=base_header, role_id=role_id)
+    return format_server_characters_filtered_header(
+        base_header=base_header,
+        role_id=role_id,
+        job_family=job_family,
+    )
 
 
-def format_server_characters_empty_text(*, role_id: int | None = None) -> str:
-    """Formats the empty-state message for the server characters list with an optional role filter."""
-    if role_id is None:
+def format_server_characters_empty_text(
+    *,
+    role_id: int | None = None,
+    job_family: str | None = None,
+) -> str:
+    """Formats the empty-state message for the server characters list with optional role and job filters."""
+    escaped_job = _normalize_job_family_label(job_family=job_family)
+    if role_id is None and escaped_job is None:
         return SERVER_CHARACTERS_EMPTY_MESSAGE
-    return f"No registered characters were found for members with <@&{role_id}>."
+    if role_id is not None and escaped_job is None:
+        return f"No registered characters were found for members with <@&{role_id}>."
+    if role_id is None and escaped_job is not None:
+        return f"No registered **{escaped_job}** characters were found in this server."
+    return f"No registered **{escaped_job}** characters were found for members with <@&{role_id}>."
 
 
 def build_server_characters_roster_entries(
@@ -259,6 +297,7 @@ def build_server_characters_roster_entries(
             character_name=entry.character_name,
             character_job=entry.character_job,
             character_level=entry.character_level,
+            character_job_family=entry.character_job_family,
         )
         for entry in snapshot.entries
     ]

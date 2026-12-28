@@ -70,6 +70,11 @@ class ServerCharacterEntry:
         return self.classicrank_character.job if self.classicrank_character is not None else None
 
     @property
+    def character_job_family(self) -> str | None:
+        """Returns the cached ClassicRank job family, or None when uncached or unset."""
+        return self.classicrank_character.family if self.classicrank_character is not None else None
+
+    @property
     def character_level(self) -> int | None:
         """Returns the cached ClassicRank level, or None when uncached."""
         return self.classicrank_character.level if self.classicrank_character is not None else None

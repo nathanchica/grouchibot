@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
+from data.classicrank.constants import CLASSICRANK_JOB_FAMILIES
 from data.classicrank.types import ClassicRankCharacter
 from data.user_characters.models import UserCharacter
 from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
@@ -28,7 +29,9 @@ from views.user_characters.formatting import (
     format_server_characters_empty_text,
 )
 from views.user_characters.list_view import (
+    SERVER_CHARACTERS_JOB_SELECT_PLACEHOLDER,
     SERVER_CHARACTERS_ROLE_SELECT_PLACEHOLDER,
+    ServerCharactersJobSelect,
     ServerCharactersListView,
     ServerCharactersRoleSelect,
     build_server_characters_list_view,
@@ -149,7 +152,7 @@ async def test_build_server_characters_list_view_empty_single_and_paginated() ->
             page_size=MAX_ROSTER_SELECT_OPTIONS + 1,
         )
 
-    # Single-page non-empty view has role filter above character select, no pagination buttons, and stays active.
+    # Single-page non-empty view has role filter, job filter, and character select; no pagination buttons.
     single_msg = MagicMock(spec=discord.Message, id=777, edit=AsyncMock())
     single_view = build_server_characters_list_view(
         view_ctx=view_ctx,
@@ -164,12 +167,22 @@ async def test_build_server_characters_list_view_empty_single_and_paginated() ->
         assert single_view.role_select.min_values == 0
         assert single_view.role_select.max_values == 1
         assert single_view.role_select.disabled is False
+        assert isinstance(single_view.job_select, ServerCharactersJobSelect)
+        assert single_view.job_select.placeholder == SERVER_CHARACTERS_JOB_SELECT_PLACEHOLDER
+        assert single_view.job_select.min_values == 0
+        assert single_view.job_select.max_values == 1
+        assert single_view.job_select.required is False
+        assert single_view.job_select.disabled is False
+        assert [opt.label for opt in single_view.job_select.options] == list(CLASSICRANK_JOB_FAMILIES)
+        assert [opt.value for opt in single_view.job_select.options] == list(CLASSICRANK_JOB_FAMILIES)
+        assert all(opt.default is False for opt in single_view.job_select.options)
         assert single_view.character_select is not None
         assert single_view.character_select.disabled is False
         single_rows = _collect_action_rows(single_view.container)
-        assert len(single_rows) == 2
+        assert len(single_rows) == 3
         assert list(single_rows[0].children) == [single_view.role_select]
-        assert list(single_rows[1].children) == [single_view.character_select]
+        assert list(single_rows[1].children) == [single_view.job_select]
+        assert list(single_rows[2].children) == [single_view.character_select]
         assert [opt.label for opt in single_view.character_select.options] == [
             "#1 Char1 • Hero Lv. 199",
             "#2 Char2 • Hero Lv. 198",
@@ -179,6 +192,7 @@ async def test_build_server_characters_list_view_empty_single_and_paginated() ->
 
         await single_view.on_timeout()
         assert single_view.role_select.disabled is True
+        assert single_view.job_select.disabled is True
         assert single_view.character_select.disabled is True
         single_msg.edit.assert_awaited_once()
     finally:
@@ -246,11 +260,12 @@ async def test_build_server_characters_list_view_empty_single_and_paginated() ->
         assert populated_view.is_finished() is False
         assert populated_view.character_select is not None
         rows = _collect_action_rows(populated_view.container)
-        assert len(rows) == 3
-        # Role filter sits above the character select dropdown, with pagination controls at the bottom.
+        assert len(rows) == 4
+        # Role filter, job filter, character select dropdown, then pagination controls at the bottom.
         assert list(rows[0].children) == [populated_view.role_select]
-        assert list(rows[1].children) == [populated_view.character_select]
-        assert list(rows[2].children) == [populated_view.prev_button, populated_view.next_button]
+        assert list(rows[1].children) == [populated_view.job_select]
+        assert list(rows[2].children) == [populated_view.character_select]
+        assert list(rows[3].children) == [populated_view.prev_button, populated_view.next_button]
 
         page0_text = _collect_text(populated_view.container)
         assert "## \\[Windia\\]\\* Guild" in page0_text
@@ -306,6 +321,7 @@ async def test_build_server_characters_list_view_empty_single_and_paginated() ->
         entries=worst_entries,
     )
     try:
+        assert worst_view.total_count == 15
         assert worst_view.content_length() < 4000
         # Also stays under 4000 characters with a role filter subtext line applied.
         worst_guild = SimpleNamespace(
@@ -317,9 +333,46 @@ async def test_build_server_characters_list_view_empty_single_and_paginated() ->
             role=_make_role(role_id=999_999_999_999_999_999),  # type: ignore[arg-type]
             guild=worst_guild,  # type: ignore[arg-type]
         )
+        assert worst_view.total_count == 15
         assert worst_view.content_length() < 4000
     finally:
         worst_view.stop()
+
+    # Full 15-entry worst-case page with both role and job filters active.
+    worst_job_entries = tuple(
+        CharacterRosterEntry(
+            user_id=100_000_000_000_000_000 + i,
+            display_name="*" * 32,
+            character_name="*" * 25,
+            character_job="*" * 80,
+            character_level=200,
+            character_job_family="Magician",
+        )
+        for i in range(15)
+    )
+    worst_job_guild = SimpleNamespace(
+        id=111,
+        get_member=lambda _uid: SimpleNamespace(roles=[SimpleNamespace(id=999_999_999_999_999_999)]),
+        get_role=lambda rid: SimpleNamespace(id=rid),
+    )
+    worst_job_view = ServerCharactersListView(
+        view_ctx=view_ctx,
+        header_text=f"## {'*' * 100}",
+        entries=worst_job_entries,
+    )
+    try:
+        worst_job_view.set_role_filter(
+            role=_make_role(role_id=999_999_999_999_999_999),  # type: ignore[arg-type]
+            guild=worst_job_guild,  # type: ignore[arg-type]
+        )
+        worst_job_view.set_job_filter(
+            job_family="Magician",
+            guild=worst_job_guild,  # type: ignore[arg-type]
+        )
+        assert worst_job_view.total_count == 15
+        assert worst_job_view.content_length() < 4000
+    finally:
+        worst_job_view.stop()
 
 
 def _assert_reset_edit(*, edit_mock: AsyncMock, view: ServerCharactersListView) -> None:
@@ -474,10 +527,11 @@ async def test_server_characters_list_view_select_callback_and_guards(
             await select.callback(send_fail_inter)  # type: ignore[arg-type]
         _assert_reset_edit(edit_mock=list_msg.edit, view=view)
 
-        # Timeout disables role select, character select, and pagination buttons.
+        # Timeout disables role select, job select, character select, and pagination buttons.
         list_msg.edit.reset_mock()
         await view.on_timeout()
         assert view.role_select.disabled is True
+        assert view.job_select.disabled is True
         assert select.disabled is True
         assert view.prev_button.disabled is True
         assert view.next_button.disabled is True
@@ -623,9 +677,10 @@ async def test_server_characters_list_view_role_select_filtering_and_guards(
         assert "-# 2 characters" in filtered_text
         assert "\u2014" not in filtered_text
         rows = _collect_action_rows(view.container)
-        assert len(rows) == 2
+        assert len(rows) == 3
         assert list(rows[0].children) == [role_select]
-        assert list(rows[1].children) == [view.character_select]
+        assert list(rows[1].children) == [view.job_select]
+        assert list(rows[2].children) == [view.character_select]
         filter_inter.edit_original_response.assert_awaited_once()
         edit_kwargs = filter_inter.edit_original_response.await_args.kwargs
         assert edit_kwargs["view"] is view
@@ -663,7 +718,7 @@ async def test_server_characters_list_view_role_select_filtering_and_guards(
         assert role_select.default_values == []
         _assert_reset_edit(edit_mock=list_msg.edit, view=view)
 
-        # Role with 0 matching members shows empty filtered state and keeps only role_select active.
+        # Role with 0 matching members shows empty filtered state and keeps both filter dropdowns active.
         empty_role_inter = _make_interaction(user_id=222, guild=guild)
         role_select._values = [role_503]  # type: ignore[assignment]
         await role_select.callback(empty_role_inter)  # type: ignore[arg-type]
@@ -673,8 +728,9 @@ async def test_server_characters_list_view_role_select_filtering_and_guards(
         assert view.is_finished() is False
         assert view.character_select.has_options is False
         empty_rows = _collect_action_rows(view.container)
-        assert len(empty_rows) == 1
+        assert len(empty_rows) == 2
         assert list(empty_rows[0].children) == [role_select]
+        assert list(empty_rows[1].children) == [view.job_select]
         empty_filtered_text = _collect_text(view.container)
         assert "## Windia Guild\n-# Role: <@&503>" in empty_filtered_text
         assert format_server_characters_empty_text(role_id=503) in empty_filtered_text
@@ -689,7 +745,7 @@ async def test_server_characters_list_view_role_select_filtering_and_guards(
         assert role_select.default_values == []
         assert view.total_count == 4
         assert view.total_pages == 2
-        assert len(_collect_action_rows(view.container)) == 3
+        assert len(_collect_action_rows(view.container)) == 4
         restored_text = _collect_text(view.container)
         assert "## Windia Guild" in restored_text
         assert "-# Role:" not in restored_text
@@ -738,6 +794,399 @@ async def test_server_characters_list_view_role_select_filtering_and_guards(
         role_select._values = [active_roles[502]]  # type: ignore[assignment]
         await role_select.callback(race_inter)  # type: ignore[arg-type]
         assert view.selected_role_id is None
+        race_inter.edit_original_response.assert_not_awaited()
+    finally:
+        view.stop()
+
+
+async def test_server_characters_list_view_job_select_filtering_composition_and_guards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    entries = (
+        ServerCharacterEntry(
+            user_id=100,
+            display_name="Alice",
+            character=UserCharacter(id=1, user_id=100, name="BegMain", normalized_name="begmain", created_at=t0),
+            classicrank_character=ClassicRankCharacter(
+                world="windia",
+                name="BegMain",
+                display_name="BegMain",
+                level=10,
+                job="Beginner",
+                family="Beginner",
+                fame=1,
+            ),
+        ),
+        ServerCharacterEntry(
+            user_id=100,
+            display_name="Alice",
+            character=UserCharacter(id=2, user_id=100, name="SpearMain", normalized_name="spearmain", created_at=t0),
+            classicrank_character=ClassicRankCharacter(
+                world="windia",
+                name="SpearMain",
+                display_name="SpearMain",
+                level=180,
+                job="Hero",
+                family="  warrior  ",
+                fame=10,
+            ),
+        ),
+        ServerCharacterEntry(
+            user_id=200,
+            display_name="Bob",
+            character=UserCharacter(id=3, user_id=200, name="PriestMain", normalized_name="priestmain", created_at=t0),
+            classicrank_character=ClassicRankCharacter(
+                world="windia",
+                name="PriestMain",
+                display_name="PriestMain",
+                level=150,
+                job="PRIEST",
+                family="MAGICIAN",
+                fame=5,
+            ),
+        ),
+        ServerCharacterEntry(
+            user_id=200,
+            display_name="Bob",
+            character=UserCharacter(id=4, user_id=200, name="IceMage", normalized_name="icemage", created_at=t0),
+            classicrank_character=ClassicRankCharacter(
+                world="windia",
+                name="IceMage",
+                display_name="IceMage",
+                level=130,
+                job=None,
+                family="Magician",
+                fame=4,
+            ),
+        ),
+        ServerCharacterEntry(
+            user_id=200,
+            display_name="Bob",
+            character=UserCharacter(id=10, user_id=200, name="FireMage", normalized_name="firemage", created_at=t0),
+            classicrank_character=ClassicRankCharacter(
+                world="windia",
+                name="FireMage",
+                display_name="FireMage",
+                level=125,
+                job="Mage (Fire/Poison)",
+                family="Magician",
+                fame=4,
+            ),
+        ),
+        ServerCharacterEntry(
+            user_id=100,
+            display_name="Alice",
+            character=UserCharacter(id=5, user_id=100, name="BowMain", normalized_name="bowmain", created_at=t0),
+            classicrank_character=ClassicRankCharacter(
+                world="windia",
+                name="BowMain",
+                display_name="BowMain",
+                level=110,
+                job="Hunter",
+                family="Bowman",
+                fame=3,
+            ),
+        ),
+        ServerCharacterEntry(
+            user_id=200,
+            display_name="Bob",
+            character=UserCharacter(id=6, user_id=200, name="SinAlt", normalized_name="sinalt", created_at=t0),
+            classicrank_character=ClassicRankCharacter(
+                world="windia",
+                name="SinAlt",
+                display_name="SinAlt",
+                level=90,
+                job="Hermit",
+                family="Thief",
+                fame=2,
+            ),
+        ),
+        ServerCharacterEntry(
+            user_id=300,
+            display_name="Cara",
+            character=UserCharacter(id=7, user_id=300, name="BlankJob", normalized_name="blankjob", created_at=t0),
+            classicrank_character=ClassicRankCharacter(
+                world="windia",
+                name="BlankJob",
+                display_name="BlankJob",
+                level=50,
+                job="Cleric",
+                family="   ",
+                fame=0,
+            ),
+        ),
+        ServerCharacterEntry(
+            user_id=300,
+            display_name="Cara",
+            character=UserCharacter(id=8, user_id=300, name="Unscanned", normalized_name="unscanned", created_at=t0),
+            classicrank_character=None,
+        ),
+        ServerCharacterEntry(
+            user_id=300,
+            display_name="Cara",
+            character=UserCharacter(id=9, user_id=300, name="UnknownJob", normalized_name="unknownjob", created_at=t0),
+            classicrank_character=ClassicRankCharacter(
+                world="windia",
+                name="UnknownJob",
+                display_name="UnknownJob",
+                level=40,
+                job="Hunter",
+                family=None,
+                fame=0,
+            ),
+        ),
+        ServerCharacterEntry(
+            user_id=300,
+            display_name="Cara",
+            character=UserCharacter(
+                id=11,
+                user_id=300,
+                name="OtherFamily",
+                normalized_name="otherfamily",
+                created_at=t0,
+            ),
+            classicrank_character=ClassicRankCharacter(
+                world="windia",
+                name="OtherFamily",
+                display_name="OtherFamily",
+                level=35,
+                job="Dawn Warrior",
+                family="Cygnus",
+                fame=0,
+            ),
+        ),
+    )
+
+    members = {
+        100: SimpleNamespace(roles=[], _roles=discord.utils.SnowflakeList([501])),
+        200: SimpleNamespace(roles=[SimpleNamespace(id=502)]),
+        300: SimpleNamespace(roles=[SimpleNamespace(id=501)]),
+    }
+    active_roles = {501: _make_role(role_id=501), 502: _make_role(role_id=502)}
+    guild = SimpleNamespace(
+        id=111,
+        name="Windia Guild",
+        get_member=lambda uid: members.get(uid),
+        get_role=lambda rid: active_roles.get(rid),
+    )
+    list_msg = MagicMock(spec=discord.Message, id=1001, edit=AsyncMock())
+    view = build_server_characters_list_view(
+        view_ctx=ViewContext(author_id=222, embed_color=0x336699, guild=guild),  # type: ignore[arg-type]
+        snapshot=ServerCharactersSnapshot(server_id=111, entries=entries),
+        page_size=2,
+    )
+    view.message = list_msg
+
+    try:
+        role_select = view.role_select
+        job_select = view.job_select
+
+        # Non-caller rejected ephemerally before deferring.
+        other_inter = _make_interaction(user_id=999, guild=guild)
+        job_select._values = ["Warrior"]
+        await job_select.callback(other_inter)  # type: ignore[arg-type]
+        other_inter.response.send_message.assert_awaited_once_with(CALLER_ONLY_USER_CONTROL_ERROR, ephemeral=True)
+        other_inter.response.defer.assert_not_awaited()
+        assert view.selected_job_family is None
+
+        # Blocked role & timeout restrictions rejected via deferred ephemeral notice.
+        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=BlockedRoleRestriction()))
+        blocked_inter = _make_interaction(user_id=222, guild=guild)
+        job_select._values = ["Warrior"]
+        await job_select.callback(blocked_inter)  # type: ignore[arg-type]
+        blocked_inter.response.defer.assert_awaited_once_with()
+        blocked_inter.followup.send.assert_awaited_once_with(BOT_ACCESS_DENIED_ERROR, ephemeral=True)
+        assert view.selected_job_family is None
+
+        expires_at = datetime(2026, 12, 16, 18, 0, tzinfo=UTC) + timedelta(hours=2)
+        monkeypatch.setattr(
+            common_views,
+            "check_user_restriction",
+            AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
+        )
+        timeout_inter = _make_interaction(user_id=222, guild=guild)
+        job_select._values = ["Warrior"]
+        await job_select.callback(timeout_inter)  # type: ignore[arg-type]
+        timeout_inter.followup.send.assert_awaited_once_with(
+            format_timeout_notice(expires_at=expires_at),
+            ephemeral=True,
+        )
+        assert view.selected_job_family is None
+
+        # Filter by each family and verify exact matches (case-insensitive, trimmed, excludes blanks/unscanned/unknown).
+        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+        expected_by_family: dict[str, list[str]] = {
+            "Beginner": ["BegMain"],
+            "Bowman": ["BowMain"],
+            "Magician": ["PriestMain", "IceMage", "FireMage"],
+            "Pirate": [],
+            "Thief": ["SinAlt"],
+            "Warrior": ["SpearMain"],
+        }
+        assert set(expected_by_family) == set(CLASSICRANK_JOB_FAMILIES)
+        for family, expected_names in expected_by_family.items():
+            view.set_page(page=1)
+            inter = _make_interaction(user_id=222, guild=guild)
+            job_select._values = [family]
+            await job_select.callback(inter)  # type: ignore[arg-type]
+
+            assert view.selected_job_family == family
+            assert view.page == 0
+            assert [entry.character_name for entry in view.entries] == expected_names
+            assert [opt.value for opt in job_select.options if opt.default] == [family]
+            rendered = _collect_text(view.container)
+            assert f"## Windia Guild\n-# Job: {family}" in rendered
+            assert "\u2014" not in rendered
+            inter.edit_original_response.assert_awaited_once()
+            edit_kwargs = inter.edit_original_response.await_args.kwargs
+            assert edit_kwargs["view"] is view
+            assert edit_kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+            if not expected_names:
+                assert format_server_characters_empty_text(job_family=family) in rendered
+                assert view.character_select.has_options is False
+                assert CLASSICRANK_LIST_SOURCE_FOOTER not in rendered
+                assert "Page 1 of 1" not in rendered
+                empty_rows = _collect_action_rows(view.container)
+                assert len(empty_rows) == 2
+                assert list(empty_rows[0].children) == [role_select]
+                assert list(empty_rows[1].children) == [job_select]
+
+        # Compose role + job filters (AND semantics): role first, then job.
+        role_inter = _make_interaction(user_id=222, guild=guild)
+        role_select._values = [active_roles[501]]  # type: ignore[assignment]
+        await role_select.callback(role_inter)  # type: ignore[arg-type]
+        assert view.selected_role_id == 501
+        assert view.selected_job_family == "Warrior"
+        assert [entry.character_name for entry in view.entries] == ["SpearMain"]
+        assert "## Windia Guild\n-# Role: <@&501> • Job: Warrior" in _collect_text(view.container)
+
+        # Switching job while role 501 is active to Magician yields 0 matches (Magicians belong to role 502).
+        mag_inter = _make_interaction(user_id=222, guild=guild)
+        job_select._values = ["Magician"]
+        await job_select.callback(mag_inter)  # type: ignore[arg-type]
+        assert view.selected_role_id == 501
+        assert view.selected_job_family == "Magician"
+        assert view.total_count == 0
+        assert view.is_finished() is False
+        combined_empty_text = _collect_text(view.container)
+        assert "## Windia Guild\n-# Role: <@&501> • Job: Magician" in combined_empty_text
+        assert format_server_characters_empty_text(role_id=501, job_family="Magician") in combined_empty_text
+        assert len(_collect_action_rows(view.container)) == 2
+
+        # Clearing role keeps the active job filter intact and preserves multi-page pagination.
+        clear_role_inter = _make_interaction(user_id=222, guild=guild)
+        role_select._values = []
+        await role_select.callback(clear_role_inter)  # type: ignore[arg-type]
+        assert view.selected_role_id is None
+        assert view.selected_job_family == "Magician"
+        assert [entry.character_name for entry in view.entries] == ["PriestMain", "IceMage", "FireMage"]
+        assert view.total_pages == 2
+        assert "## Windia Guild\n-# Job: Magician" in _collect_text(view.container)
+        mag_rows = _collect_action_rows(view.container)
+        assert len(mag_rows) == 4
+        assert list(mag_rows[0].children) == [role_select]
+        assert list(mag_rows[1].children) == [job_select]
+        assert list(mag_rows[2].children) == [view.character_select]
+        assert list(mag_rows[3].children) == [view.prev_button, view.next_button]
+
+        # Turning pages while job-filtered keeps the active job default and header subtext.
+        view.set_page(page=1)
+        assert view.page == 1
+        assert [opt.value for opt in job_select.options if opt.default] == ["Magician"]
+        page2_text = _collect_text(view.container)
+        assert "## Windia Guild\n-# Job: Magician" in page2_text
+        assert "FireMage" in page2_text
+        assert "Page 2 of 2 • 3 characters" in page2_text
+
+        # Changing the job filter from page 2 resets back to page 0.
+        thief_inter = _make_interaction(user_id=222, guild=guild)
+        job_select._values = ["Thief"]
+        await job_select.callback(thief_inter)  # type: ignore[arg-type]
+        assert view.selected_job_family == "Thief"
+        assert view.page == 0
+        assert [entry.character_name for entry in view.entries] == ["SinAlt"]
+
+        # Restore Magician filter and turn to page 2 before re-applying role 502.
+        view.set_job_filter(job_family="Magician")
+        view.set_page(page=1)
+        assert view.page == 1
+
+        # Re-apply role 502 while Magician is active -> resets to page 0, keeps Magicians and defaults across reset.
+        role_502_inter = _make_interaction(user_id=222, guild=guild)
+        role_select._values = [active_roles[502]]  # type: ignore[assignment]
+        await role_select.callback(role_502_inter)  # type: ignore[arg-type]
+        assert view.page == 0
+        assert [entry.character_name for entry in view.entries] == ["PriestMain", "IceMage", "FireMage"]
+        assert [dv.id for dv in role_select.default_values] == [502]
+        assert [opt.value for opt in job_select.options if opt.default] == ["Magician"]
+
+        list_msg.edit.reset_mock()
+        await view.reset_selection()
+        assert [dv.id for dv in role_select.default_values] == [502]
+        assert [opt.value for opt in job_select.options if opt.default] == ["Magician"]
+        _assert_reset_edit(edit_mock=list_msg.edit, view=view)
+
+        # Direct sync_selected normalizes uncanonical inputs and clears defaults for unknown values.
+        job_select.sync_selected(job_family="  warrior  ")
+        assert [opt.value for opt in job_select.options if opt.default] == ["Warrior"]
+        job_select.sync_selected(job_family="invalid")
+        assert all(opt.default is False for opt in job_select.options)
+
+        # Direct set_job_filter normalizes whitespace/case and honors an explicit guild override for active role checks.
+        view.set_job_filter(job_family="  magician  ")
+        assert view.selected_job_family == "Magician"
+        assert [opt.value for opt in job_select.options if opt.default] == ["Magician"]
+        override_guild = SimpleNamespace(
+            id=111,
+            get_member=lambda uid: members.get(uid) if uid == 200 else None,
+            get_role=lambda _rid: None,
+        )
+        view.set_job_filter(job_family="  WARRIOR  ", guild=override_guild)  # type: ignore[arg-type]
+        assert view.selected_job_family == "Warrior"
+        assert view.selected_role_id == 502
+        assert role_select.default_values == []
+        assert view.total_count == 0
+        # Restore role default against the live guild and clear the job filter.
+        view.set_role_filter(role=active_roles[502], guild=guild)  # type: ignore[arg-type]
+
+        # Clearing job keeps the active role filter intact.
+        clear_job_inter = _make_interaction(user_id=222, guild=guild)
+        job_select._values = []
+        await job_select.callback(clear_job_inter)  # type: ignore[arg-type]
+        assert view.selected_role_id == 502
+        assert view.selected_job_family is None
+        assert all(opt.default is False for opt in job_select.options)
+        assert [entry.character_name for entry in view.entries] == ["PriestMain", "IceMage", "FireMage", "SinAlt"]
+        assert "## Windia Guild\n-# Role: <@&502>" in _collect_text(view.container)
+
+        # Clearing role too restores all entries and pagination.
+        clear_role_final = _make_interaction(user_id=222, guild=guild)
+        role_select._values = []
+        await role_select.callback(clear_role_final)  # type: ignore[arg-type]
+        assert view.selected_role_id is None
+        assert view.selected_job_family is None
+        assert view.total_count == len(entries)
+        assert view.total_pages == 6
+
+        # Unknown/invalid job family normalizes to unfiltered and still edits the message.
+        bad_job_inter = _make_interaction(user_id=222, guild=guild)
+        job_select._values = ["NotAJob"]
+        await job_select.callback(bad_job_inter)  # type: ignore[arg-type]
+        assert view.selected_job_family is None
+        assert all(opt.default is False for opt in job_select.options)
+        bad_job_inter.edit_original_response.assert_awaited_once()
+
+        # Timeout race during async authorization does not mutate selected_job_family or edit the disabled view.
+        async def _timeout_during_auth(*_args: object, **_kwargs: object) -> None:
+            view.disable_all()
+            return None
+
+        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(side_effect=_timeout_during_auth))
+        race_inter = _make_interaction(user_id=222, guild=guild)
+        job_select._values = ["Thief"]
+        await job_select.callback(race_inter)  # type: ignore[arg-type]
+        assert view.selected_job_family is None
         race_inter.edit_original_response.assert_not_awaited()
     finally:
         view.stop()

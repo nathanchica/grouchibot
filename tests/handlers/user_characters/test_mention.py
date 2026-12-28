@@ -41,6 +41,7 @@ from views.user_characters.formatting import (
     format_classicrank_error_message,
     format_user_characters_error_message,
 )
+from views.user_characters.list_view import ServerCharactersListView
 
 
 def _make_context(*, in_guild: bool = True, actor_id: int = 222) -> MagicMock:
@@ -278,7 +279,14 @@ async def test_handle_mention_characters_add_remove_and_list():
     assert is_mention_command_succeeded(context=list_server_context) is True
     assert "embed" not in list_server_context.reply.await_args.kwargs
     sent_roster_view = list_server_context.reply.await_args.kwargs["view"]
+    assert isinstance(sent_roster_view, ServerCharactersListView)
     assert isinstance(sent_roster_view, CharacterRosterView)
+    rows = [child for child in sent_roster_view.container.children if isinstance(child, discord.ui.ActionRow)]
+    assert len(rows) == 4
+    assert list(rows[0].children) == [sent_roster_view.role_select]
+    assert list(rows[1].children) == [sent_roster_view.job_select]
+    assert list(rows[2].children) == [sent_roster_view.character_select]
+    assert list(rows[3].children) == [sent_roster_view.prev_button, sent_roster_view.next_button]
     assert sent_roster_view.header_text == "## Windia Guild"
     assert sent_roster_view.message is list_server_context.reply.return_value
     assert sent_roster_view.total_pages == 2

@@ -54,6 +54,7 @@ from views.user_characters.formatting import (
     format_classicrank_error_message,
     format_user_characters_error_message,
 )
+from views.user_characters.list_view import ServerCharactersListView
 from views.user_characters.noreg_view import UnregisteredMembersListView
 
 
@@ -414,7 +415,14 @@ async def test_handle_slash_characters_list_cases():
     assert server_kwargs["wait"] is True
     assert "embed" not in server_kwargs
     roster_view = server_kwargs["view"]
+    assert isinstance(roster_view, ServerCharactersListView)
     assert isinstance(roster_view, CharacterRosterView)
+    rows = [child for child in roster_view.container.children if isinstance(child, discord.ui.ActionRow)]
+    assert len(rows) == 4
+    assert list(rows[0].children) == [roster_view.role_select]
+    assert list(rows[1].children) == [roster_view.job_select]
+    assert list(rows[2].children) == [roster_view.character_select]
+    assert list(rows[3].children) == [roster_view.prev_button, roster_view.next_button]
     assert roster_view.header_text == "## Windia Guild"
     assert roster_view.embed_color == EmbedColor.BLURPLE.hex_value
     assert roster_view.message is sent_msg
