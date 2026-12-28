@@ -1,10 +1,12 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Final
 
 import discord
 
+from data.classicrank.constants import CLASSICRANK_JOB_FAMILIES
 from services.user_characters.types import ServerCharactersSnapshot
 from utils.perms import has_role
+from utils.text import normalize_single_line
 from utils.validation import is_strict_int
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
@@ -26,6 +28,10 @@ from views.user_characters.formatting import (
 )
 
 SERVER_CHARACTERS_ROLE_SELECT_PLACEHOLDER: Final[str] = "Filter by role (clear for all)..."
+SERVER_CHARACTERS_JOB_SELECT_PLACEHOLDER: Final[str] = "Filter by job (clear for all)..."
+
+# Precompute lowercase lookup table so job-family normalization stays case-insensitive and fast.
+_CANONICAL_JOB_FAMILIES: Final[dict[str, str]] = {family.casefold(): family for family in CLASSICRANK_JOB_FAMILIES}
 
 
 def _normalize_selected_role_id(*, role: discord.Role | None, guild_id: int | None) -> int | None:
@@ -46,6 +52,16 @@ def _normalize_selected_role_id(*, role: discord.Role | None, guild_id: int | No
     if (callable(is_default_fn) and is_default_fn() is True) or (guild_id is not None and role_id == guild_id):
         return None
     return role_id
+
+
+def _normalize_selected_job_family(*, job_family: str | None) -> str | None:
+    """Returns the canonical job family name from `CLASSICRANK_JOB_FAMILIES`, or `None` when unfiltered."""
+    if not isinstance(job_family, str):
+        return None
+    normalized = normalize_single_line(text=job_family)
+    if normalized is None:
+        return None
+    return _CANONICAL_JOB_FAMILIES.get(normalized.casefold())
 
 
 def _filter_entries_by_role(
@@ -73,6 +89,31 @@ def _filter_entries_by_role(
         if matches:
             filtered.append(entry)
     return tuple(filtered)
+
+
+def _filter_entries_by_job_family(
+    *,
+    entries: Sequence[CharacterRosterEntry],
+    job_family: str,
+) -> tuple[CharacterRosterEntry, ...]:
+    """Filters roster entries to characters whose stored ClassicRank job family matches `job_family`."""
+    target_family = _normalize_selected_job_family(job_family=job_family)
+    if target_family is None:
+        return ()
+    target_key = target_family.casefold()
+
+    filtered: list[CharacterRosterEntry] = []
+    for entry in entries:
+        if entry.character_job_family is None:
+            continue
+        normalized_family = normalize_single_line(text=entry.character_job_family)
+        if normalized_family is not None and normalized_family.casefold() == target_key:
+            filtered.append(entry)
+    return tuple(filtered)
+
+
+def _build_job_family_select_options() -> list[discord.SelectOption]:
+    return [discord.SelectOption(label=family, value=family, default=False) for family in CLASSICRANK_JOB_FAMILIES]
 
 
 class ServerCharactersRoleSelect(discord.ui.RoleSelect["ServerCharactersListView"]):
@@ -106,29 +147,46 @@ class ServerCharactersRoleSelect(discord.ui.RoleSelect["ServerCharactersListView
 
         # Snapshot the selected role before yielding to async authorization.
         selected_role = self.values[0] if self.values else None
-        view._capture_message(interaction=interaction)
-
-        # Only the user who invoked the command can change the role filter on this roster card.
-        if not await defer_and_authorize_caller_interaction(
+        await view._handle_filter_interaction(
             interaction=interaction,
-            author_id=view.author_id,
-            caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
-        ):
+            apply_filter=lambda: view.set_role_filter(role=selected_role),
+        )
+
+
+class ServerCharactersJobSelect(discord.ui.Select["ServerCharactersListView"]):
+    """Caller-only single-select picker that filters the server characters list by ClassicRank job family."""
+
+    def __init__(self) -> None:
+        # Explicitly set required=False so clearing the selection works cleanly in discord.py 2.7+.
+        super().__init__(
+            placeholder=SERVER_CHARACTERS_JOB_SELECT_PLACEHOLDER,
+            min_values=0,
+            max_values=1,
+            required=False,
+            options=_build_job_family_select_options(),
+        )
+
+    def sync_selected(self, *, job_family: str | None) -> None:
+        """Marks the canonical active job family option as default (or clears all defaults when unfiltered)."""
+        canonical = _normalize_selected_job_family(job_family=job_family)
+        for option in self.options:
+            option.default = canonical is not None and option.value == canonical
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view = self.view
+        if view is None:
             return
 
-        # Serialize filter mutations and edits with on_timeout so a timeout always wins as the final message state.
-        async with view._page_lock:
-            if view._disabled or view.is_finished():
-                return
-
-            view.view_ctx = view.view_ctx.with_interaction(interaction=interaction)
-            view.set_role_filter(role=selected_role)
-            # Always edit the message even when @everyone normalizes to unfiltered so Discord clears the picker UI.
-            await edit_view_from_interaction(interaction=interaction, view=view)
+        # Snapshot the selected job family before yielding to async authorization.
+        selected_job_family = self.values[0] if self.values else None
+        await view._handle_filter_interaction(
+            interaction=interaction,
+            apply_filter=lambda: view.set_job_filter(job_family=selected_job_family),
+        )
 
 
 class ServerCharactersListView(CharacterRosterView):
-    """Paginated server character roster with role filter and character profile dropdowns."""
+    """Paginated server character roster with role filter, job family filter, and character profile dropdowns."""
 
     def __init__(
         self,
@@ -150,8 +208,10 @@ class ServerCharactersListView(CharacterRosterView):
         self._base_empty_text = empty_text
         self._all_entries: tuple[CharacterRosterEntry, ...] = tuple(entries)
         self.selected_role_id: int | None = None
+        self.selected_job_family: str | None = None
         self._role_sync_guild: discord.Guild | None = None
         self.role_select: ServerCharactersRoleSelect
+        self.job_select: ServerCharactersJobSelect
         self.character_select: CharacterRosterSelect
         super().__init__(
             view_ctx=view_ctx,
@@ -166,12 +226,13 @@ class ServerCharactersListView(CharacterRosterView):
             context_label="server characters list",
         )
 
-    def _has_role_filter_control(self) -> bool:
-        """Shows the role filter dropdown whenever the server has at least one registered character."""
+    def _has_filter_controls(self) -> bool:
+        """Shows the filter dropdowns whenever the server has at least one registered character."""
         return bool(self._all_entries)
 
     def _init_extra_controls(self) -> None:
         self.role_select = ServerCharactersRoleSelect()
+        self.job_select = ServerCharactersJobSelect()
         self.character_select = CharacterRosterSelect(
             on_capture_message=lambda interaction: self._capture_message(interaction=interaction),
             on_reset_selection=self.reset_selection,
@@ -183,6 +244,9 @@ class ServerCharactersListView(CharacterRosterView):
         sync_guild = self._role_sync_guild if self._role_sync_guild is not None else self.guild
         self.role_select.sync_selected(role_id=self.selected_role_id, guild=sync_guild)
 
+        self.job_select.disabled = self._disabled
+        self.job_select.sync_selected(job_family=self.selected_job_family)
+
         start, page_entries = self._active_page_slice()
         self.character_select.disabled = self._disabled
         self.character_select.sync_entries(
@@ -191,46 +255,80 @@ class ServerCharactersListView(CharacterRosterView):
         )
 
     def _has_interactive_controls(self) -> bool:
-        return (
-            self._has_role_filter_control() or self.character_select.has_options or super()._has_interactive_controls()
-        )
+        return self._has_filter_controls() or self.character_select.has_options or super()._has_interactive_controls()
 
     def _build_action_rows(self) -> list[discord.ui.ActionRow]:
         rows: list[discord.ui.ActionRow] = []
-        # Row order: role filter above the character profile lookup dropdown, pagination buttons at the bottom.
-        if self._has_role_filter_control():
+        # Row order: role filter, job family filter, character lookup dropdown, then pagination buttons.
+        if self._has_filter_controls():
             rows.append(discord.ui.ActionRow(self.role_select))
+            rows.append(discord.ui.ActionRow(self.job_select))
         if self.character_select.has_options:
             rows.append(discord.ui.ActionRow(self.character_select))
         rows.extend(super()._build_action_rows())
         return rows
 
-    def set_role_filter(self, *, role: discord.Role | None, guild: discord.Guild | None = None) -> None:
-        """Filters the active roster by `role` (clearing or `@everyone` restores all entries) and resets to page 1."""
+    async def _handle_filter_interaction(
+        self,
+        *,
+        interaction: discord.Interaction,
+        apply_filter: Callable[[], None],
+    ) -> None:
+        """Authorizes, serializes, applies a filter mutation, and refreshes the roster message."""
+        self._capture_message(interaction=interaction)
+
+        # Only the user who invoked the command can change filters on this roster card.
+        if not await defer_and_authorize_caller_interaction(
+            interaction=interaction,
+            author_id=self.author_id,
+            caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
+        ):
+            return
+
+        # Serialize filter mutations and edits with on_timeout so a timeout always wins as the final message state.
+        async with self._page_lock:
+            if self._disabled or self.is_finished():
+                return
+
+            self.view_ctx = self.view_ctx.with_interaction(interaction=interaction)
+            apply_filter()
+            # Always edit the message even if a selection normalizes to unfiltered so Discord clears the picker UI.
+            await edit_view_from_interaction(interaction=interaction, view=self)
+
+    def _apply_filters(self, *, guild: discord.Guild | None = None) -> None:
+        """Applies both active role and job family filters (AND semantics) and resets pagination to page 1."""
         resolved_guild = guild if guild is not None else self.guild
-        raw_guild_id = getattr(resolved_guild, "id", None)
-        guild_id = raw_guild_id if is_strict_int(raw_guild_id) else None
 
-        role_id = _normalize_selected_role_id(role=role, guild_id=guild_id)
-        self.selected_role_id = role_id
+        # Phase 1: Start from the full snapshot and narrow by each active filter.
+        filtered_entries: tuple[CharacterRosterEntry, ...] = self._all_entries
+        if self.selected_role_id is not None:
+            filtered_entries = _filter_entries_by_role(
+                entries=filtered_entries,
+                role_id=self.selected_role_id,
+                guild=resolved_guild,
+            )
+        if self.selected_job_family is not None:
+            filtered_entries = _filter_entries_by_job_family(
+                entries=filtered_entries,
+                job_family=self.selected_job_family,
+            )
 
-        if role_id is None:
-            filtered_entries = self._all_entries
+        # Phase 2: Build header and empty-state text matching the active filter combination.
+        if self.selected_role_id is None and self.selected_job_family is None:
             header_text = self._base_header_text
             empty_text = self._base_empty_text
         else:
-            filtered_entries = _filter_entries_by_role(
-                entries=self._all_entries,
-                role_id=role_id,
-                guild=resolved_guild,
-            )
             header_text = format_server_characters_filtered_header(
                 base_header=self._base_header_text,
-                role_id=role_id,
+                role_id=self.selected_role_id,
+                job_family=self.selected_job_family,
             )
-            empty_text = format_server_characters_empty_text(role_id=role_id)
+            empty_text = format_server_characters_empty_text(
+                role_id=self.selected_role_id,
+                job_family=self.selected_job_family,
+            )
 
-        # Temporarily bind resolved_guild so _sync_controls validates default_values against the same guild.
+        # Phase 3: Temporarily bind resolved_guild so _sync_controls validates role default_values safely.
         self._role_sync_guild = resolved_guild
         try:
             self.set_entries(
@@ -242,13 +340,27 @@ class ServerCharactersListView(CharacterRosterView):
         finally:
             self._role_sync_guild = None
 
+    def set_role_filter(self, *, role: discord.Role | None, guild: discord.Guild | None = None) -> None:
+        """Filters the active roster by `role` (clearing or `@everyone` clears the role filter) and resets to page 1."""
+        resolved_guild = guild if guild is not None else self.guild
+        raw_guild_id = getattr(resolved_guild, "id", None)
+        guild_id = raw_guild_id if is_strict_int(raw_guild_id) else None
+        self.selected_role_id = _normalize_selected_role_id(role=role, guild_id=guild_id)
+        self._apply_filters(guild=resolved_guild)
+
+    def set_job_filter(self, *, job_family: str | None, guild: discord.Guild | None = None) -> None:
+        """Filters the active roster by ClassicRank `job_family` (clearing restores all jobs) and resets to page 1."""
+        self.selected_job_family = _normalize_selected_job_family(job_family=job_family)
+        self._apply_filters(guild=guild)
+
     async def reset_selection(self) -> None:
-        """Clears the selected dropdown option on the list message without changing the active page."""
+        """Clears the selected character dropdown option on the list message without changing the active page."""
         async with self._page_lock:
             if self._disabled or self.is_finished():
                 return
-            # Re-sync the role picker so a deleted role does not fail the edit with a stale default ID.
+            # Re-sync both filter pickers so a deleted role or active job filter stays accurate on edit.
             self.role_select.sync_selected(role_id=self.selected_role_id, guild=self.guild)
+            self.job_select.sync_selected(job_family=self.selected_job_family)
             await self._safe_edit_view()
 
 

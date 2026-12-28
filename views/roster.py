@@ -45,6 +45,7 @@ class CharacterRosterEntry:
     character_job: str | None = None
     character_level: int | None = None
     badge: str | None = None
+    character_job_family: str | None = None
 
 
 class _RosterPaginationButton(discord.ui.Button["CharacterRosterView"]):

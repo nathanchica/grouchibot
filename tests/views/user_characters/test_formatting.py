@@ -702,6 +702,7 @@ def test_build_server_characters_roster_entries() -> None:
                     display_name="HeroMain",
                     level=180,
                     job="Hero",
+                    family="Warrior",
                     fame=10,
                 ),
             ),
@@ -722,6 +723,7 @@ def test_build_server_characters_roster_entries() -> None:
             character_name="HeroMain",
             character_job="Hero",
             character_level=180,
+            character_job_family="Warrior",
         ),
         CharacterRosterEntry(
             user_id=200,
@@ -729,6 +731,7 @@ def test_build_server_characters_roster_entries() -> None:
             character_name="Unscanned",
             character_job=None,
             character_level=None,
+            character_job_family=None,
         ),
     ]
 
@@ -761,14 +764,47 @@ def test_format_server_characters_list_header() -> None:
     assert filtered_header == "## Windia Guild\n-# Role: <@&500>"
     assert "\u2014" not in filtered_header
 
+    job_header = format_server_characters_list_header(
+        guild=SimpleNamespace(name="Windia Guild"),  # type: ignore[arg-type]
+        job_family="Magician",
+    )
+    assert job_header == "## Windia Guild\n-# Job: Magician"
+    assert "\u2014" not in job_header
+
+    combined_header = format_server_characters_list_header(
+        guild=SimpleNamespace(name="Windia Guild"),  # type: ignore[arg-type]
+        role_id=500,
+        job_family="Warrior",
+    )
+    assert combined_header == "## Windia Guild\n-# Role: <@&500> • Job: Warrior"
+    assert "\u2014" not in combined_header
+
     assert format_server_characters_filtered_header(base_header="## Custom") == "## Custom"
     assert (
         format_server_characters_filtered_header(base_header="## Custom", role_id=777) == "## Custom\n-# Role: <@&777>"
+    )
+    assert format_server_characters_filtered_header(base_header="## Custom", job_family="   ") == "## Custom"
+    assert (
+        format_server_characters_filtered_header(base_header="## Custom", job_family="[Thief]*\n@everyone")
+        == "## Custom\n-# Job: \\[Thief\\]\\* @\u200beveryone"
+    )
+    assert (
+        format_server_characters_filtered_header(base_header="## Custom", role_id=777, job_family="Thief")
+        == "## Custom\n-# Role: <@&777> • Job: Thief"
     )
     assert format_server_characters_empty_text() == SERVER_CHARACTERS_EMPTY_MESSAGE
     filtered_empty = format_server_characters_empty_text(role_id=777)
     assert filtered_empty == "No registered characters were found for members with <@&777>."
     assert "\u2014" not in filtered_empty
+    assert format_server_characters_empty_text(job_family="   ") == SERVER_CHARACTERS_EMPTY_MESSAGE
+    job_empty = format_server_characters_empty_text(job_family="Bowman")
+    assert job_empty == "No registered **Bowman** characters were found in this server."
+    assert "\u2014" not in job_empty
+    combined_empty = format_server_characters_empty_text(role_id=777, job_family="Bowman")
+    assert combined_empty == "No registered **Bowman** characters were found for members with <@&777>."
+    assert "\u2014" not in combined_empty
+    escaped_empty = format_server_characters_empty_text(job_family="[Pirate]*\n@here")
+    assert escaped_empty == "No registered **\\[Pirate\\]\\* @\u200bhere** characters were found in this server."
 
 
 def test_unregistered_members_formatting_helpers() -> None:

@@ -1271,6 +1271,7 @@ async def test_load_server_characters_filters_enriches_and_sorts(
             display_name="AliceHigh",
             level=150,
             job="Hero",
+            family="Warrior",
             fame=10,
             fetched_at=t0,
         ),
@@ -1281,6 +1282,7 @@ async def test_load_server_characters_filters_enriches_and_sorts(
             display_name="AliceLow",
             level=80,
             job="Bishop",
+            family="Magician",
             fame=5,
             fetched_at=t0,
         ),
@@ -1291,6 +1293,7 @@ async def test_load_server_characters_filters_enriches_and_sorts(
             display_name="BobTie",
             level=80,
             job="Night Lord",
+            family="Thief",
             fame=2,
             fetched_at=t0,
         ),
@@ -1301,6 +1304,7 @@ async def test_load_server_characters_filters_enriches_and_sorts(
             display_name="BobZero",
             level=0,
             job=None,
+            family="Beginner",
             fame=0,
             fetched_at=t0,
         ),
@@ -1313,13 +1317,20 @@ async def test_load_server_characters_filters_enriches_and_sorts(
 
     assert snap.server_id == 111
     assert [
-        (entry.display_name, entry.character_name, entry.character_job, entry.character_level) for entry in snap.entries
+        (
+            entry.display_name,
+            entry.character_name,
+            entry.character_job,
+            entry.character_job_family,
+            entry.character_level,
+        )
+        for entry in snap.entries
     ] == [
-        ("Alice", "AliceHigh", "Hero", 150),
-        ("Alice", "AliceLow", "Bishop", 80),
-        ("bob", "BobTie", "Night Lord", 80),
-        ("bob", "BobZero", None, 0),
-        ("Alice", "AliceUnscanned", None, None),
+        ("Alice", "AliceHigh", "Hero", "Warrior", 150),
+        ("Alice", "AliceLow", "Bishop", "Magician", 80),
+        ("bob", "BobTie", "Night Lord", "Thief", 80),
+        ("bob", "BobZero", None, "Beginner", 0),
+        ("Alice", "AliceUnscanned", None, None, None),
     ]
     assert isinstance(snap.entries[0], ServerCharacterEntry)
     # Only guild members' characters are passed to ClassicRank cache lookup (excludes bot and outsider).
