@@ -585,6 +585,17 @@ async def test_character_roster_view_pagination_guards_and_timeouts(
         await view.prev_button.callback(prev_inter)  # type: ignore[arg-type]
         assert view.page == 1
 
+        # Timeout race during async authorization does not flip pages or edit the disabled view.
+        async def _timeout_during_auth(*_args: object, **_kwargs: object) -> None:
+            view.disable_all()
+            return None
+
+        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(side_effect=_timeout_during_auth))
+        race_inter = _make_interaction(user_id=100)
+        await view.next_button.callback(race_inter)  # type: ignore[arg-type]
+        assert view.page == 1
+        race_inter.edit_original_response.assert_not_awaited()
+
         await view.on_timeout()
         assert view.prev_button.disabled is True
         assert view.next_button.disabled is True
@@ -606,3 +617,47 @@ async def test_character_roster_view_pagination_guards_and_timeouts(
         eph_inter.edit_original_response.assert_awaited_once()
     finally:
         eph_view.stop()
+
+
+def test_character_roster_view_set_entries_recomputes_pagination_and_text() -> None:
+    view_ctx = ViewContext(author_id=100, embed_color=0x112233)
+    view = CharacterRosterView(
+        view_ctx=view_ctx,
+        header_text="## Initial Header",
+        entries=_make_entries(count=6),
+        empty_text="Initial empty.",
+        page_size=2,
+    )
+    try:
+        assert view.total_count == 6
+        assert view.total_pages == 3
+        view.set_page(page=2)
+        assert view.page == 2
+
+        # Replacing with fewer entries clamps requested page and updates header text.
+        view.set_entries(
+            entries=_make_entries(count=3),
+            header_text="## Filtered Header",
+            page=5,
+        )
+        assert view.total_count == 3
+        assert view.total_pages == 2
+        assert view.page == 1
+        assert view.prev_button.disabled is False
+        assert view.next_button.disabled is True
+        filtered_text = _collect_text(view.container)
+        assert "## Filtered Header" in filtered_text
+        assert "Page 2 of 2 • 3 characters" in filtered_text
+        assert "Char3" in filtered_text
+
+        # Replacing with empty entries updates empty_text, resets to page 0, and hides pagination buttons.
+        view.set_entries(entries=(), empty_text="Filtered empty.")
+        assert view.total_count == 0
+        assert view.total_pages == 1
+        assert view.page == 0
+        assert _collect_action_buttons(view.container) == []
+        empty_text = _collect_text(view.container)
+        assert "## Filtered Header" in empty_text
+        assert "Filtered empty." in empty_text
+    finally:
+        view.stop()

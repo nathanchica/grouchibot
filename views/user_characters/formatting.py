@@ -217,19 +217,34 @@ def build_user_characters_list_embed(
     return embed
 
 
-def format_server_characters_list_header(*, guild: discord.Guild | None) -> str:
+def format_server_characters_filtered_header(*, base_header: str, role_id: int | None = None) -> str:
+    """Appends an active role filter subtext line to a server characters list heading."""
+    if role_id is None:
+        return base_header
+    return f"{base_header}\n-# Role: <@&{role_id}>"
+
+
+def format_server_characters_list_header(*, guild: discord.Guild | None, role_id: int | None = None) -> str:
     """Formats the server characters list heading using the guild name, falling back to `Server Characters`."""
     raw_name = getattr(guild, "name", None) if guild is not None else None
     normalized = normalize_single_line(text=raw_name) if isinstance(raw_name, str) else None
     if normalized is None:
-        return SERVER_CHARACTERS_LIST_TITLE
+        base_header = SERVER_CHARACTERS_LIST_TITLE
+    else:
+        escaped = format_bounded_discord_text(
+            text=normalized,
+            max_length=SERVER_CHARACTERS_HEADER_NAME_MAX_LENGTH,
+            escape_brackets=True,
+        )
+        base_header = f"## {escaped}" if escaped else SERVER_CHARACTERS_LIST_TITLE
+    return format_server_characters_filtered_header(base_header=base_header, role_id=role_id)
 
-    escaped = format_bounded_discord_text(
-        text=normalized,
-        max_length=SERVER_CHARACTERS_HEADER_NAME_MAX_LENGTH,
-        escape_brackets=True,
-    )
-    return f"## {escaped}" if escaped else SERVER_CHARACTERS_LIST_TITLE
+
+def format_server_characters_empty_text(*, role_id: int | None = None) -> str:
+    """Formats the empty-state message for the server characters list with an optional role filter."""
+    if role_id is None:
+        return SERVER_CHARACTERS_EMPTY_MESSAGE
+    return f"No registered characters were found for members with <@&{role_id}>."
 
 
 def build_server_characters_roster_entries(

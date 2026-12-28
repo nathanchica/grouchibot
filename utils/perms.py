@@ -3,6 +3,7 @@ from collections.abc import Iterable, Sequence
 import discord
 
 from utils.discord import is_thread_channel
+from utils.validation import is_strict_int
 
 
 def _materialize_role_ids(role_ids: Iterable[int | str]) -> set[str]:
@@ -34,6 +35,20 @@ def _user_has_role_id(*, user: object, role_id_set: set[str]) -> bool:
 def has_any_role(*, user: object, role_ids: Iterable[int | str]) -> bool:
     """Returns True if the user holds at least one of the given role IDs."""
     return _user_has_role_id(user=user, role_id_set=_materialize_role_ids(role_ids))
+
+
+def has_role(*, user: object, role_id: int) -> bool:
+    """Returns True if the user holds `role_id`, avoiding sorted `member.roles` allocation when possible."""
+    if not is_strict_int(role_id):
+        raise TypeError("role_id must be an int")
+    raw_roles = getattr(user, "_roles", None)
+    if isinstance(raw_roles, discord.utils.SnowflakeList):
+        if raw_roles.has(role_id):
+            return True
+        # Real discord.Member._roles omits the default @everyone role (id == guild.id).
+        guild_id = getattr(getattr(user, "guild", None), "id", None)
+        return is_strict_int(guild_id) and role_id == guild_id
+    return _user_has_role_id(user=user, role_id_set={str(role_id)})
 
 
 def is_role_blocked(*, user: object, blocked_role_ids: Iterable[int | str]) -> bool:

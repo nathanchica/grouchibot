@@ -8,6 +8,7 @@ from utils.perms import (
     has_any_role,
     has_member_role_data,
     has_moderate_members_permission,
+    has_role,
     is_role_blocked,
     is_server_admin,
 )
@@ -45,6 +46,31 @@ def test_has_any_role_rejects_string_or_bytes_iterable(bad_role_ids: str | bytes
 
     with pytest.raises(TypeError, match="iterable of role ID strings"):
         has_any_role(user=member, role_ids=bad_role_ids)
+
+
+def test_has_role_handles_roles_snowflakelist_missing_and_invalid_role_id() -> None:
+    member = _make_member(role_ids=[111, 222])
+    assert has_role(user=member, role_id=222) is True
+    assert has_role(user=member, role_id=333) is False
+
+    partial_member = SimpleNamespace(roles=[], _roles=discord.utils.SnowflakeList([444, 555]))
+    assert has_role(user=partial_member, role_id=555) is True
+    assert has_role(user=partial_member, role_id=999) is False
+
+    # Real discord.Member._roles omits @everyone (id == guild.id), so has_role matches guild.id.
+    guild_member = SimpleNamespace(
+        roles=[],
+        _roles=discord.utils.SnowflakeList([444]),
+        guild=SimpleNamespace(id=111),
+    )
+    assert has_role(user=guild_member, role_id=111) is True
+    assert has_role(user=guild_member, role_id=222) is False
+
+    assert has_role(user=SimpleNamespace(id=100), role_id=111) is False
+
+    for bad_role_id in ("111", True, False, None, 1.5):
+        with pytest.raises(TypeError, match="role_id must be an int"):
+            has_role(user=member, role_id=bad_role_id)  # type: ignore[arg-type]
 
 
 def test_has_moderate_members_permission_checks_strict_boolean_flags() -> None:
