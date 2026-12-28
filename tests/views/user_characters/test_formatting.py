@@ -40,6 +40,7 @@ from views.user_characters.formatting import (
     CHARACTER_NOT_REGISTERED_MESSAGE,
     CHARACTER_REGISTER_CONFIRM_PROMPT,
     MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH,
+    SERVER_CHARACTERS_EMPTY_MESSAGE,
     SERVER_CHARACTERS_HEADER_NAME_MAX_LENGTH,
     SERVER_CHARACTERS_LIST_TITLE,
     UNREGISTERED_MEMBERS_INCOMPLETE_NOTICE,
@@ -56,6 +57,8 @@ from views.user_characters.formatting import (
     format_character_view_header,
     format_character_who_message,
     format_classicrank_error_message,
+    format_server_characters_empty_text,
+    format_server_characters_filtered_header,
     format_server_characters_list_header,
     format_unregistered_member_row,
     format_unregistered_members_body,
@@ -750,6 +753,22 @@ def test_format_server_characters_list_header() -> None:
     long_name_part = long_header.removeprefix("## ")
     assert len(long_name_part) <= SERVER_CHARACTERS_HEADER_NAME_MAX_LENGTH
     assert long_name_part.endswith("…")
+
+    filtered_header = format_server_characters_list_header(
+        guild=SimpleNamespace(name="Windia Guild"),  # type: ignore[arg-type]
+        role_id=500,
+    )
+    assert filtered_header == "## Windia Guild\n-# Role: <@&500>"
+    assert "\u2014" not in filtered_header
+
+    assert format_server_characters_filtered_header(base_header="## Custom") == "## Custom"
+    assert (
+        format_server_characters_filtered_header(base_header="## Custom", role_id=777) == "## Custom\n-# Role: <@&777>"
+    )
+    assert format_server_characters_empty_text() == SERVER_CHARACTERS_EMPTY_MESSAGE
+    filtered_empty = format_server_characters_empty_text(role_id=777)
+    assert filtered_empty == "No registered characters were found for members with <@&777>."
+    assert "\u2014" not in filtered_empty
 
 
 def test_unregistered_members_formatting_helpers() -> None:

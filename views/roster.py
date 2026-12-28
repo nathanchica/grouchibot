@@ -1,3 +1,4 @@
+import asyncio
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -65,12 +66,17 @@ class _RosterPaginationButton(discord.ui.Button["CharacterRosterView"]):
         ):
             return
 
-        target_page = max(0, min(view.page + self.delta, view.total_pages - 1))
-        if target_page == view.page:
-            return
+        # Serialize page/filter mutations and edits with on_timeout so a timeout always wins as the final message state.
+        async with view._page_lock:
+            if view._disabled or view.is_finished():
+                return
 
-        view.set_page(page=target_page)
-        await edit_view_from_interaction(interaction=interaction, view=view)
+            target_page = max(0, min(view.page + self.delta, view.total_pages - 1))
+            if target_page == view.page:
+                return
+
+            view.set_page(page=target_page)
+            await edit_view_from_interaction(interaction=interaction, view=view)
 
 
 class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
@@ -116,6 +122,7 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
         self.page = 0
         self.message: discord.Message | None = None
         self._disabled = False
+        self._page_lock = asyncio.Lock()
 
         self.prev_button = _RosterPaginationButton(label="◀ Previous", delta=-1)
         self.next_button = _RosterPaginationButton(label="Next ▶", delta=1)
@@ -129,9 +136,11 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
 
     async def on_timeout(self) -> None:
         """Disables interactive controls and updates the message when the view times out."""
-        self.disable_all()
-        self.render_layout()
-        await self._safe_edit_view()
+        # Wait for any in-flight interaction edit to finish so the disabled render is always applied last.
+        async with self._page_lock:
+            self.disable_all()
+            self.render_layout()
+            await self._safe_edit_view()
 
     def _active_page_slice(self) -> tuple[int, tuple[CharacterRosterEntry, ...]]:
         start = self.page * self.page_size
@@ -171,6 +180,24 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
         if self.total_pages <= 1:
             return []
         return [discord.ui.ActionRow(self.prev_button, self.next_button)]
+
+    def set_entries(
+        self,
+        *,
+        entries: Sequence[CharacterRosterEntry],
+        header_text: str | None = None,
+        empty_text: str | None = None,
+        page: int = 0,
+    ) -> None:
+        """Replaces the active roster entries, recomputes pagination, syncs controls, and re-renders."""
+        self.entries = tuple(entries)
+        if header_text is not None:
+            self.header_text = header_text
+        if empty_text is not None:
+            self.empty_text = empty_text
+        self.total_count = len(self.entries)
+        self.total_pages = max(1, math.ceil(self.total_count / self.page_size))
+        self.set_page(page=page)
 
     def set_page(self, *, page: int) -> None:
         """Clamps and sets the zero-based page index, refreshes controls, and re-renders."""

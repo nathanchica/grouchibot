@@ -66,7 +66,7 @@ from services.user_characters.types import (
     UnregisteredServerMembersSnapshot,
     UserCharactersSnapshot,
 )
-from utils.perms import has_any_role
+from utils.perms import has_role
 from utils.user import is_bot_or_system_user, is_guild_chunked, lookup_guild_member, resolve_member_display_name
 from utils.validation import is_strict_int
 
@@ -420,14 +420,6 @@ async def _ensure_guild_members_chunked(*, guild: discord.Guild) -> bool:
     return True
 
 
-def _member_has_role(*, member: discord.Member, role_id: int) -> bool:
-    """Checks role membership without allocating a sorted `member.roles` list on real Discord members."""
-    raw_roles = getattr(member, "_roles", None)
-    if isinstance(raw_roles, discord.utils.SnowflakeList):
-        return raw_roles.has(role_id)
-    return has_any_role(user=member, role_ids=(role_id,))
-
-
 def _unregistered_server_member_sort_key(entry: UnregisteredServerMemberEntry) -> tuple[str, int]:
     """Sorts unregistered members alphabetically (case-insensitive) with user ID tie-breaker."""
     return (entry.display_name.casefold(), entry.user_id)
@@ -467,7 +459,7 @@ async def load_unregistered_server_members(
             continue
         if is_bot_or_system_user(member):
             continue
-        if effective_role is not None and not _member_has_role(member=member, role_id=effective_role.id):
+        if effective_role is not None and not has_role(user=member, role_id=effective_role.id):
             continue
         eligible_members[member.id] = resolve_member_display_name(member=member, user_id=member.id)
 
