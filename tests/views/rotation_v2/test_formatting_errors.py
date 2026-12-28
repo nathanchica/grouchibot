@@ -117,6 +117,12 @@ def test_key_user_requirements_error_copy():
     )
     assert "server admin" in admin_denied
 
+    drop_denied = format_rotation_v2_error_message(
+        error=RotationV2ServiceError.permission_denied(action="cover_drop", alias="boss")
+    )
+    assert "cover_drop" not in drop_denied
+    assert "drop another player's shift" in drop_denied
+
     assign_conflict = format_rotation_v2_error_message(
         error=RotationV2ServiceError.assign_user_conflict(
             user_id=42,

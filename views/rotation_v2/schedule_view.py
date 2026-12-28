@@ -1,5 +1,7 @@
 """Interactive Discord view for the rotation v2 12-hour team schedule timeline."""
 
+from __future__ import annotations
+
 import asyncio
 import logging
 from collections.abc import Mapping
@@ -9,6 +11,7 @@ from uuid import UUID
 import discord
 
 from data.rotation_v2.types import RotationTeamRecord
+from services.context import GuildContext
 from services.rotation_v2.common import RotationRef, TeamRef
 from services.rotation_v2.constants import MAX_ROTATION_TEAMS
 from services.rotation_v2.errors import RotationV2ErrorCode, RotationV2ServiceError
@@ -150,6 +153,94 @@ class _ScheduleTeamSelect(discord.ui.Select["RotationScheduleView"]):
         await view._reload_and_edit(interaction=interaction, target_team_id=selected_team_id)
 
 
+async def fetch_schedule_with_team_fallback(
+    *,
+    server_id: int,
+    rotation_id: UUID,
+    team_ref: TeamRef | None,
+    now_utc: datetime | None,
+) -> RotationScheduleViewResult:
+    """Loads the schedule for `team_ref`, retrying with the default team if `team_ref` was deleted."""
+    try:
+        return await get_rotation_schedule(
+            server_id=server_id,
+            rotation=RotationRef.by_id(rotation_id),
+            team=team_ref,
+            now_utc=now_utc,
+        )
+    except RotationV2ServiceError as err:
+        # Fall back to the rotation's default team if the previously selected team was deleted.
+        if err.code is RotationV2ErrorCode.TEAM_NOT_FOUND and team_ref is not None:
+            return await get_rotation_schedule(
+                server_id=server_id,
+                rotation=RotationRef.by_id(rotation_id),
+                team=None,
+                now_utc=now_utc,
+            )
+        raise
+
+
+async def send_ephemeral_schedule_view(
+    *,
+    interaction: discord.Interaction,
+    ctx: GuildContext,
+    schedule: RotationScheduleViewResult,
+    embed_color: int,
+    timezone: str | None,
+    existing_labels: Mapping[int, str] | None = None,
+) -> RotationScheduleView | None:
+    """Resolves player labels and replaces the deferred ephemeral response with a private schedule view."""
+    ephemeral_view: RotationScheduleView | None = None
+    # Replace the deferred ephemeral thinking response; on normal failures show an ephemeral error
+    # instead of leaving Discord stuck in a loading state, and reserve re-raising for cancellation.
+    try:
+        labels = await resolve_schedule_player_labels(
+            result=schedule,
+            guild=ctx.guild,
+            bot=ctx.bot,
+            existing=existing_labels,
+        )
+        ephemeral_view = RotationScheduleView(
+            view_ctx=ViewContext.from_interaction(
+                interaction=interaction,
+                embed_color=embed_color,
+                bot=ctx.bot,
+            ),
+            schedule=schedule,
+            player_labels=labels,
+            timezone=timezone,
+            is_public=False,
+            is_ephemeral=True,
+            interaction=interaction,
+        )
+        payload = await ephemeral_view.build_current_payload()
+        sent = await interaction.edit_original_response(
+            embed=payload.embed,
+            attachments=[payload.file] if payload.file is not None else [],
+            view=ephemeral_view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except Exception as err:
+        if ephemeral_view is not None:
+            ephemeral_view.stop()
+        logger.exception(
+            "Failed to render or send ephemeral schedule view for rotation %s in server %s",
+            schedule.rotation.id,
+            ctx.guild_id,
+        )
+        await edit_ephemeral_deferred_error(
+            interaction=interaction,
+            message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
+        )
+        return None
+    except BaseException:
+        if ephemeral_view is not None:
+            ephemeral_view.stop()
+        raise
+    ephemeral_view.message = sent
+    return ephemeral_view
+
+
 class RotationScheduleView(ViewContextMixin, discord.ui.View):
     """Interactive Discord view showing a 12-hour team schedule with refresh, team switching, and TZ preview."""
 
@@ -234,32 +325,6 @@ class RotationScheduleView(ViewContextMixin, discord.ui.View):
             logger.debug("Could not disable controls on deleted rotation schedule message")
         await send_ephemeral_notice(interaction=interaction, message=ROTATION_NO_LONGER_EXISTS_ERROR)
 
-    async def _fetch_schedule_with_team_fallback(
-        self,
-        *,
-        server_id: int,
-        team_ref: TeamRef | None,
-        now_utc: datetime | None,
-    ) -> RotationScheduleViewResult:
-        """Loads the schedule for `team_ref`, retrying with the default team if `team_ref` was deleted."""
-        try:
-            return await get_rotation_schedule(
-                server_id=server_id,
-                rotation=RotationRef.by_id(self.schedule.rotation.id),
-                team=team_ref,
-                now_utc=now_utc,
-            )
-        except RotationV2ServiceError as err:
-            # Fall back to the rotation's default team if the previously selected team was deleted.
-            if err.code is RotationV2ErrorCode.TEAM_NOT_FOUND and team_ref is not None:
-                return await get_rotation_schedule(
-                    server_id=server_id,
-                    rotation=RotationRef.by_id(self.schedule.rotation.id),
-                    team=None,
-                    now_utc=now_utc,
-                )
-            raise
-
     async def _send_personal_timezone_schedule(self, *, interaction: discord.Interaction) -> None:
         # _ViewInMyTimezoneButton defers with EPHEMERAL_THINKING, so every notice, error, and final
         # payload must replace the original deferred ephemeral response instead of sending a follow-up.
@@ -287,8 +352,9 @@ class RotationScheduleView(ViewContextMixin, discord.ui.View):
 
         team_ref = _resolve_selected_team_ref(schedule=self.schedule, target_team_id=None)
         try:
-            fresh = await self._fetch_schedule_with_team_fallback(
+            fresh = await fetch_schedule_with_team_fallback(
                 server_id=ctx.guild_id,
+                rotation_id=self.schedule.rotation.id,
                 team_ref=team_ref,
                 now_utc=ctx.curr_time,
             )
@@ -310,38 +376,14 @@ class RotationScheduleView(ViewContextMixin, discord.ui.View):
             )
             return
 
-        labels = await resolve_schedule_player_labels(
-            result=fresh,
-            guild=ctx.guild,
-            bot=ctx.bot,
-            existing=self.player_labels,
-        )
-        personal_view = RotationScheduleView(
-            view_ctx=ViewContext.from_interaction(
-                interaction=interaction,
-                embed_color=self.embed_color,
-                bot=ctx.bot,
-            ),
-            schedule=fresh,
-            player_labels=labels,
-            timezone=settings_snapshot.timezone_info.iana,
-            is_public=False,
-            is_ephemeral=True,
+        await send_ephemeral_schedule_view(
             interaction=interaction,
+            ctx=ctx,
+            schedule=fresh,
+            embed_color=self.embed_color,
+            timezone=settings_snapshot.timezone_info.iana,
+            existing_labels=self.player_labels,
         )
-        payload = await personal_view.build_current_payload()
-        # Replace the deferred ephemeral thinking response and stop the view if the edit fails.
-        try:
-            sent = await interaction.edit_original_response(
-                embed=payload.embed,
-                attachments=[payload.file] if payload.file is not None else [],
-                view=personal_view,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-        except Exception:
-            personal_view.stop()
-            raise
-        personal_view.message = sent
 
     async def _reload_and_edit(
         self,
@@ -356,8 +398,9 @@ class RotationScheduleView(ViewContextMixin, discord.ui.View):
             ctx = self.sync_guild_context(interaction=interaction)
             team_ref = _resolve_selected_team_ref(schedule=self.schedule, target_team_id=target_team_id)
             try:
-                fresh = await self._fetch_schedule_with_team_fallback(
+                fresh = await fetch_schedule_with_team_fallback(
                     server_id=ctx.guild_id,
+                    rotation_id=self.schedule.rotation.id,
                     team_ref=team_ref,
                     now_utc=ctx.curr_time,
                 )

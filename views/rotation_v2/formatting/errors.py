@@ -105,6 +105,7 @@ _ACTION_LABELS: Final[dict[str, str]] = {
     "start": "start",
     "stop": "stop",
     "cover": "request cover in",
+    "cover_drop": "drop another player's shift in",
     "view": "view",
     "schedule": "view the schedule for",
     "availability": "view availability in",
