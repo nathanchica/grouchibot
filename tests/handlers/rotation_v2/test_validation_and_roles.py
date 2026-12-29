@@ -1,5 +1,6 @@
 """Unit tests for `handlers.rotation_v2.validation` and `handlers.rotation_v2.roles`."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -282,6 +283,13 @@ async def test_role_sync_and_callback_adapters() -> None:
     assign_mock = AsyncMock(return_value=())
     set_role_mock = AsyncMock(return_value=new_rot)
 
+    def _make_uow_factory(record: object):
+        uow = MagicMock()
+        uow.rotations = SimpleNamespace(get=AsyncMock(return_value=record))
+        uow.__aenter__ = AsyncMock(return_value=uow)
+        uow.__aexit__ = AsyncMock(return_value=None)
+        return lambda: uow
+
     with (
         patch.object(roles_mod, "rename_party_role", new=rename_mock),
         patch.object(roles_mod, "delete_party_role", new=delete_mock),
@@ -299,10 +307,12 @@ async def test_role_sync_and_callback_adapters() -> None:
             alias_changed=True,
             effect_result=EffectDispatchResult(),
         )
-        assert await sync_edited_rotation_role(guild=guild, result=edit_res) == ()
-        assert await make_on_edited_role_sync()(interaction, edit_res) == ()
+        uow_factory = _make_uow_factory(new_rot)
+        assert await sync_edited_rotation_role(guild=guild, result=edit_res, uow_factory=uow_factory) == ()
+        assert await make_on_edited_role_sync(uow_factory=uow_factory)(interaction, edit_res) == ()
         assert rename_mock.await_args is not None
         assert rename_mock.await_args.kwargs["mentionable"] is False
+        assert rename_mock.await_args.kwargs["new_alias"] == "new"
 
         del_res = DeleteRotationResult(
             rotation=new_rot,
@@ -331,3 +341,211 @@ async def test_role_sync_and_callback_adapters() -> None:
         )
         assert await create_cb(interaction, create_res) == ()
         set_role_mock.assert_awaited_once()
+
+
+async def test_concurrent_role_renames_serialize_and_reload_persisted_alias() -> None:
+    rot_v1 = make_rotation(alias="alpha", role_id=300)
+    rot_v2 = make_rotation(rotation_id=rot_v1.id, alias="beta", role_id=300)
+    rot_v3 = make_rotation(rotation_id=rot_v1.id, alias="gamma", role_id=300)
+    guild = MagicMock(spec=discord.Guild)
+
+    edit_old = EditRotationResult(
+        previous=rot_v1,
+        rotation=rot_v2,
+        changed=True,
+        alias_changed=True,
+        effect_result=EffectDispatchResult(),
+    )
+    edit_new = EditRotationResult(
+        previous=rot_v2,
+        rotation=rot_v3,
+        changed=True,
+        alias_changed=True,
+        effect_result=EffectDispatchResult(),
+    )
+
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    in_flight = 0
+    max_in_flight = 0
+    applied_aliases: list[str] = []
+
+    async def _fake_rename(**kwargs: object) -> tuple[()]:
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        alias = str(kwargs["new_alias"])
+        if not first_started.is_set():
+            first_started.set()
+            await release_first.wait()
+        applied_aliases.append(alias)
+        in_flight -= 1
+        return ()
+
+    uow = MagicMock()
+    uow.rotations = SimpleNamespace(get=AsyncMock(return_value=rot_v3))
+    uow.__aenter__ = AsyncMock(return_value=uow)
+    uow.__aexit__ = AsyncMock(return_value=None)
+
+    with patch.object(roles_mod, "rename_party_role", side_effect=_fake_rename):
+        task_old = asyncio.create_task(sync_edited_rotation_role(guild=guild, result=edit_old, uow_factory=lambda: uow))
+        await first_started.wait()
+        task_new = asyncio.create_task(sync_edited_rotation_role(guild=guild, result=edit_new, uow_factory=lambda: uow))
+        await asyncio.sleep(0)
+        assert uow.rotations.get.await_count == 1
+        release_first.set()
+        results = await asyncio.gather(task_old, task_new)
+
+    assert results == [(), ()]
+    assert max_in_flight == 1
+    assert applied_aliases == ["gamma", "gamma"]
+    assert uow.rotations.get.await_count == 2
+
+
+async def test_sync_edited_rotation_role_handles_missing_role_and_reload_failure() -> None:
+    prev_rot = make_rotation(alias="old", role_id=None)
+    new_rot = make_rotation(rotation_id=prev_rot.id, alias="new", role_id=None)
+    persisted_with_role = make_rotation(rotation_id=prev_rot.id, alias="new", role_id=444)
+    guild = MagicMock(spec=discord.Guild)
+    edit_res = EditRotationResult(
+        previous=prev_rot,
+        rotation=new_rot,
+        changed=True,
+        alias_changed=True,
+        effect_result=EffectDispatchResult(),
+    )
+
+    def _uow_for(get_mock: AsyncMock):
+        uow = MagicMock()
+        uow.rotations = SimpleNamespace(get=get_mock)
+        uow.__aenter__ = AsyncMock(return_value=uow)
+        uow.__aexit__ = AsyncMock(return_value=None)
+        return lambda: uow
+
+    rename_mock = AsyncMock(return_value=())
+    with patch.object(roles_mod, "rename_party_role", new=rename_mock):
+        # Deleted rotation skips rename.
+        assert (
+            await sync_edited_rotation_role(
+                guild=guild,
+                result=edit_res,
+                uow_factory=_uow_for(AsyncMock(return_value=None)),
+            )
+            == ()
+        )
+        # Rotation without role_id skips rename.
+        assert (
+            await sync_edited_rotation_role(
+                guild=guild,
+                result=edit_res,
+                uow_factory=_uow_for(AsyncMock(return_value=new_rot)),
+            )
+            == ()
+        )
+        rename_mock.assert_not_awaited()
+
+        # DB reload error returns role_rename_failed without crashing.
+        assert await sync_edited_rotation_role(
+            guild=guild,
+            result=edit_res,
+            uow_factory=_uow_for(AsyncMock(side_effect=RuntimeError("db down"))),
+        ) == ("role_rename_failed",)
+        rename_mock.assert_not_awaited()
+
+        # Even if snapshot lacked role_id, reloaded record with role_id triggers rename.
+        assert (
+            await sync_edited_rotation_role(
+                guild=guild,
+                result=edit_res,
+                uow_factory=_uow_for(AsyncMock(return_value=persisted_with_role)),
+            )
+            == ()
+        )
+        rename_mock.assert_awaited_once()
+        assert rename_mock.await_args is not None
+        assert rename_mock.await_args.kwargs["role_id"] == 444
+
+
+async def test_delete_and_edit_role_sync_serialize_on_same_lock() -> None:
+    rot = make_rotation(alias="old", role_id=300)
+    edited = make_rotation(rotation_id=rot.id, alias="new", role_id=300)
+    guild = MagicMock(spec=discord.Guild)
+
+    delete_started = asyncio.Event()
+    release_delete = asyncio.Event()
+    deleted = False
+
+    async def _fake_delete(**_kwargs: object) -> tuple[()]:
+        nonlocal deleted
+        delete_started.set()
+        await release_delete.wait()
+        deleted = True
+        return ()
+
+    async def _fake_get(_payload: object):
+        return None if deleted else edited
+
+    uow = MagicMock()
+    uow.rotations = SimpleNamespace(get=AsyncMock(side_effect=_fake_get))
+    uow.__aenter__ = AsyncMock(return_value=uow)
+    uow.__aexit__ = AsyncMock(return_value=None)
+
+    rename_mock = AsyncMock(return_value=())
+    del_res = DeleteRotationResult(rotation=rot, closed_sessions=(), effect_result=EffectDispatchResult())
+    edit_res = EditRotationResult(
+        previous=rot,
+        rotation=edited,
+        changed=True,
+        alias_changed=True,
+        effect_result=EffectDispatchResult(),
+    )
+
+    with (
+        patch.object(roles_mod, "delete_party_role", side_effect=_fake_delete),
+        patch.object(roles_mod, "rename_party_role", new=rename_mock),
+    ):
+        delete_task = asyncio.create_task(cleanup_deleted_rotation_role(guild=guild, result=del_res))
+        await delete_started.wait()
+        edit_task = asyncio.create_task(
+            sync_edited_rotation_role(guild=guild, result=edit_res, uow_factory=lambda: uow)
+        )
+        await asyncio.sleep(0)
+        assert uow.rotations.get.await_count == 0
+        release_delete.set()
+        assert await asyncio.gather(delete_task, edit_task) == [(), ()]
+
+    rename_mock.assert_not_awaited()
+
+
+async def test_setup_created_rotation_role_reconciles_concurrent_alias_change() -> None:
+    created_rot = make_rotation(alias="old", role_id=None)
+    renamed_rot = make_rotation(rotation_id=created_rot.id, alias="new", role_id=555)
+    create_res = CreateRotationResult(
+        rotation=created_rot,
+        default_team=make_team(rotation_id=created_rot.id),
+        leader_ids=(1,),
+        effect_result=EffectDispatchResult(),
+    )
+    guild = MagicMock(spec=discord.Guild)
+    rename_mock = AsyncMock(return_value=("role_rename_failed",))
+
+    with (
+        patch.object(
+            roles_mod, "get_server_config", new=AsyncMock(return_value=SimpleNamespace(party_divider_role_id=None))
+        ),
+        patch.object(
+            roles_mod,
+            "create_party_role",
+            new=AsyncMock(return_value=PartyRoleCreateResult(role_id=555, warnings=("role_position_failed",))),
+        ),
+        patch.object(roles_mod, "set_rotation_role_id", new=AsyncMock(return_value=renamed_rot)),
+        patch.object(roles_mod, "rename_party_role", new=rename_mock),
+    ):
+        warnings = await setup_created_rotation_role(guild=guild, result=create_res)
+
+    assert warnings == ("role_position_failed", "role_rename_failed")
+    rename_mock.assert_awaited_once()
+    assert rename_mock.await_args is not None
+    assert rename_mock.await_args.kwargs["role_id"] == 555
+    assert rename_mock.await_args.kwargs["new_alias"] == "new"
+    assert rename_mock.await_args.kwargs["mentionable"] is False

@@ -38,6 +38,7 @@ from tests.handlers.rotation_v2.helpers import (
     make_slot,
     make_team,
 )
+from utils.discord import GuildChannelResolution, GuildChannelStatus
 from views.rotation_v2.schedule_image import RotationSchedulePayload
 
 
@@ -424,3 +425,223 @@ async def test_cold_cache_channel_safety_warms_cache_and_checks_child_threads() 
     assert stop_thread_mock.await_args is not None
     assert stop_thread_mock.await_args.kwargs["rotation"].rotation_id == thread_rot.id
     assert stop_thread_mock.await_args.kwargs["reason"] is RotationStopReason.MISSING_PERMISSIONS
+
+
+async def test_channel_update_reconciles_archived_child_threads_warm_cache() -> None:
+    bot = MagicMock()
+    bot.connect_db = True
+    runtime = MagicMock()
+    runtime.dispatcher = MagicMock()
+    runtime.delivery = MagicMock(delete_channel_messages=AsyncMock())
+
+    archived_child_rot = make_rotation(channel_id=401, status=RotationStatus.RUNNING)
+    other_parent_rot = make_rotation(channel_id=402, status=RotationStatus.RUNNING)
+    cached_text_rot = make_rotation(channel_id=403, status=RotationStatus.RUNNING)
+    forbidden_rot = make_rotation(channel_id=404, status=RotationStatus.RUNNING)
+    deleted_rot = make_rotation(channel_id=405, status=RotationStatus.RUNNING)
+    transient_rot = make_rotation(channel_id=406, status=RotationStatus.RUNNING)
+
+    cache = RotationChannelCache()
+    cache.put_server_bindings(
+        server_id=100,
+        bindings=(
+            make_binding(rotation=archived_child_rot),
+            make_binding(rotation=other_parent_rot),
+            make_binding(rotation=cached_text_rot),
+            make_binding(rotation=forbidden_rot),
+            make_binding(rotation=deleted_rot),
+            make_binding(rotation=transient_rot),
+        ),
+    )
+
+    cached_text_channel = SimpleNamespace(
+        id=403,
+        type=discord.ChannelType.text,
+        guild=SimpleNamespace(id=100),
+    )
+    guild = SimpleNamespace(
+        id=100,
+        me=MagicMock(),
+        get_channel_or_thread=lambda cid: cached_text_channel if cid == 403 else None,
+    )
+    parent_after = SimpleNamespace(
+        id=299,
+        guild=guild,
+        type=discord.ChannelType.text,
+        threads=(),
+        permissions_for=lambda _me: discord.Permissions(
+            view_channel=True,
+            send_messages=True,
+            send_messages_in_threads=False,
+        ),
+    )
+
+    resolutions = {
+        401: GuildChannelResolution(
+            channel_id=401,
+            status=GuildChannelStatus.OK,
+            channel=SimpleNamespace(
+                id=401,
+                type=discord.ChannelType.public_thread,
+                parent_id=299,
+                locked=False,
+                guild=guild,
+            ),
+        ),
+        402: GuildChannelResolution(
+            channel_id=402,
+            status=GuildChannelStatus.OK,
+            channel=SimpleNamespace(
+                id=402,
+                type=discord.ChannelType.public_thread,
+                parent_id=777,
+                locked=False,
+                guild=guild,
+            ),
+        ),
+        404: GuildChannelResolution(channel_id=404, status=GuildChannelStatus.FORBIDDEN),
+        405: GuildChannelResolution(channel_id=405, status=GuildChannelStatus.NOT_FOUND),
+        406: GuildChannelResolution(channel_id=406, status=GuildChannelStatus.TRANSIENT_ERROR),
+    }
+
+    async def _fake_resolve(*, channel_id: int, **_kwargs: object) -> GuildChannelResolution:
+        return resolutions[channel_id]
+
+    resolve_mock = AsyncMock(side_effect=_fake_resolve)
+    auto_stop_mock = AsyncMock(return_value=None)
+    with (
+        patch.object(lifecycle_mod, "resolve_guild_channel", new=resolve_mock),
+        patch.object(lifecycle_mod, "auto_stop_rotation", new=auto_stop_mock),
+    ):
+        await handle_rotation_v2_channel_update(
+            bot=bot,
+            before=parent_after,  # type: ignore[arg-type]
+            after=parent_after,  # type: ignore[arg-type]
+            runtime=runtime,
+            channel_cache=cache,
+        )
+
+    resolved_ids = [call.kwargs["channel_id"] for call in resolve_mock.await_args_list]
+    assert 403 not in resolved_ids
+    assert set(resolved_ids) == {401, 402, 404, 405, 406}
+
+    stopped = {call.kwargs["rotation"].rotation_id: call.kwargs["reason"] for call in auto_stop_mock.await_args_list}
+    assert stopped == {
+        archived_child_rot.id: RotationStopReason.MISSING_PERMISSIONS,
+        forbidden_rot.id: RotationStopReason.MISSING_PERMISSIONS,
+        deleted_rot.id: RotationStopReason.CHANNEL_DELETED,
+    }
+
+
+async def test_channel_update_cold_cache_archived_thread_and_healthy_fast_exit() -> None:
+    bot = MagicMock()
+    bot.connect_db = True
+    runtime = MagicMock()
+    runtime.dispatcher = MagicMock()
+    runtime.delivery = MagicMock(delete_channel_messages=AsyncMock())
+
+    # (a) Cold cache: healthy text channel and voice channel with send_messages_in_threads=False skip DB and REST.
+    empty_cache = RotationChannelCache()
+    uow_unused = MagicMock()
+    uow_unused.rotations = SimpleNamespace(list_channel_bindings=AsyncMock(return_value=()))
+    uow_unused.__aenter__ = AsyncMock(return_value=uow_unused)
+    uow_unused.__aexit__ = AsyncMock(return_value=None)
+
+    healthy_guild = SimpleNamespace(id=100, me=MagicMock(), get_channel_or_thread=lambda _cid: None)
+    healthy_text = SimpleNamespace(
+        id=299,
+        guild=healthy_guild,
+        type=discord.ChannelType.text,
+        threads=(),
+        permissions_for=lambda _me: discord.Permissions(
+            view_channel=True,
+            send_messages=True,
+            send_messages_in_threads=True,
+        ),
+    )
+    voice_ch = SimpleNamespace(
+        id=298,
+        guild=healthy_guild,
+        type=discord.ChannelType.voice,
+        threads=(),
+        permissions_for=lambda _me: discord.Permissions(
+            view_channel=True,
+            send_messages=True,
+            send_messages_in_threads=False,
+        ),
+    )
+    resolve_unused = AsyncMock()
+    with patch.object(lifecycle_mod, "resolve_guild_channel", new=resolve_unused):
+        await handle_rotation_v2_channel_update(
+            bot=bot,
+            before=healthy_text,  # type: ignore[arg-type]
+            after=healthy_text,  # type: ignore[arg-type]
+            runtime=runtime,
+            channel_cache=empty_cache,
+            uow_factory=lambda: uow_unused,
+        )
+        await handle_rotation_v2_channel_update(
+            bot=bot,
+            before=voice_ch,  # type: ignore[arg-type]
+            after=voice_ch,  # type: ignore[arg-type]
+            runtime=runtime,
+            channel_cache=empty_cache,
+            uow_factory=lambda: uow_unused,
+        )
+    uow_unused.rotations.list_channel_bindings.assert_not_awaited()
+    resolve_unused.assert_not_awaited()
+
+    # (b) Cold cache: losing only send_messages_in_threads warms cache once and stops archived child thread.
+    archived_rot = make_rotation(channel_id=501, status=RotationStatus.RUNNING)
+    cold_cache = RotationChannelCache()
+    uow_with_archived = MagicMock()
+    uow_with_archived.rotations = SimpleNamespace(
+        list_channel_bindings=AsyncMock(return_value=(make_binding(rotation=archived_rot),))
+    )
+    uow_with_archived.__aenter__ = AsyncMock(return_value=uow_with_archived)
+    uow_with_archived.__aexit__ = AsyncMock(return_value=None)
+
+    parent_after = SimpleNamespace(
+        id=299,
+        guild=healthy_guild,
+        type=discord.ChannelType.text,
+        threads=(),
+        permissions_for=lambda _me: discord.Permissions(
+            view_channel=True,
+            send_messages=True,
+            send_messages_in_threads=False,
+        ),
+    )
+    resolve_mock = AsyncMock(
+        return_value=GuildChannelResolution(
+            channel_id=501,
+            status=GuildChannelStatus.OK,
+            channel=SimpleNamespace(
+                id=501,
+                type=discord.ChannelType.public_thread,
+                parent_id=299,
+                locked=False,
+                guild=healthy_guild,
+            ),
+        )
+    )
+    auto_stop_mock = AsyncMock(return_value=None)
+    with (
+        patch.object(lifecycle_mod, "resolve_guild_channel", new=resolve_mock),
+        patch.object(lifecycle_mod, "auto_stop_rotation", new=auto_stop_mock),
+    ):
+        await handle_rotation_v2_channel_update(
+            bot=bot,
+            before=parent_after,  # type: ignore[arg-type]
+            after=parent_after,  # type: ignore[arg-type]
+            runtime=runtime,
+            channel_cache=cold_cache,
+            uow_factory=lambda: uow_with_archived,
+        )
+
+    uow_with_archived.rotations.list_channel_bindings.assert_awaited_once_with(server_id=100)
+    resolve_mock.assert_awaited_once()
+    auto_stop_mock.assert_awaited_once()
+    assert auto_stop_mock.await_args is not None
+    assert auto_stop_mock.await_args.kwargs["rotation"].rotation_id == archived_rot.id
+    assert auto_stop_mock.await_args.kwargs["reason"] is RotationStopReason.MISSING_PERMISSIONS
