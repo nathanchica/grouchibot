@@ -805,6 +805,9 @@ def build_shift_uow_factory(
             del server_id
             return tuple(team for team in (*teams, *other_teams) if team.rotation_id == rotation_id)
 
+        async def _count_teams(*, rotation_id: UUID) -> int:
+            return sum(1 for team in (*teams, *other_teams) if team.rotation_id == rotation_id)
+
         async def _list_slots(
             *,
             server_id: int,
@@ -928,6 +931,11 @@ def build_shift_uow_factory(
                     "structure.list_teams",
                     lambda: committed,
                     AsyncMock(side_effect=_list_teams),
+                ),
+                count_teams=guard_post_commit(
+                    "structure.count_teams",
+                    lambda: committed,
+                    AsyncMock(side_effect=_count_teams),
                 ),
                 list_slots=guard_post_commit(
                     "structure.list_slots",

@@ -1,5 +1,6 @@
 """Tests for `views/rotation_v2/schedule_view.py`."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -13,7 +14,7 @@ from utils.timezone import get_timezone_info
 from views.common import ViewContext
 from views.rotation_v2.formatting.common import ROTATION_NO_LONGER_EXISTS_ERROR
 from views.rotation_v2.formatting.errors import format_rotation_v2_error_message
-from views.rotation_v2.schedule_view import RotationScheduleView
+from views.rotation_v2.schedule_view import RotationScheduleView, send_ephemeral_schedule_view
 
 
 def _make_interaction(*, user_id: int = 1, guild_id: int = 100) -> MagicMock:
@@ -411,3 +412,102 @@ async def test_ephemeral_view_timeout_prefers_followup_message_with_original_res
     await fallback_view.on_timeout()
     assert fallback_view.refresh_button.disabled is True
     fallback_interaction.edit_original_response.assert_awaited_once_with(view=fallback_view)
+
+
+async def test_send_ephemeral_schedule_view_handles_render_edit_and_cancel_failures():
+    schedule = make_schedule_result(team_count=1)
+    created_views: list[RotationScheduleView] = []
+    original_init = RotationScheduleView.__init__
+
+    def _capture_init(self: RotationScheduleView, *args: object, **kwargs: object) -> None:
+        original_init(self, *args, **kwargs)
+        created_views.append(self)
+
+    # 1. Payload build failure stops the view, edits the deferred thinking response, and returns None.
+    build_interaction = _make_interaction(user_id=42)
+    build_ctx = ViewContext(author_id=42).with_interaction(interaction=build_interaction).to_guild_context()
+    with (
+        patch.object(RotationScheduleView, "__init__", _capture_init),
+        patch(
+            "views.rotation_v2.schedule_view.resolve_schedule_player_labels",
+            new=AsyncMock(return_value={10: "Alice"}),
+        ),
+        patch(
+            "views.rotation_v2.schedule_view.RotationScheduleView.build_current_payload",
+            new=AsyncMock(side_effect=RuntimeError("render failed")),
+        ),
+        patch("views.rotation_v2.schedule_view.edit_ephemeral_deferred_error", new=AsyncMock()) as mock_build_err,
+    ):
+        result = await send_ephemeral_schedule_view(
+            interaction=build_interaction,
+            ctx=build_ctx,
+            schedule=schedule,
+            embed_color=0x3498DB,
+            timezone="UTC",
+        )
+    assert result is None
+    assert len(created_views) == 1
+    assert created_views[0].is_finished() is True
+    mock_build_err.assert_awaited_once()
+    assert mock_build_err.await_args is not None
+    assert mock_build_err.await_args.kwargs["interaction"] is build_interaction
+
+    # 2. HTTP failure during edit_original_response stops the view, sends error notice, and returns None.
+    created_views.clear()
+    http_interaction = _make_interaction(user_id=42)
+    http_response = MagicMock()
+    http_response.status = 500
+    http_response.reason = "Internal Server Error"
+    http_interaction.edit_original_response = AsyncMock(side_effect=discord.HTTPException(http_response, "edit failed"))
+    http_ctx = ViewContext(author_id=42).with_interaction(interaction=http_interaction).to_guild_context()
+    with (
+        patch.object(RotationScheduleView, "__init__", _capture_init),
+        patch(
+            "views.rotation_v2.schedule_view.resolve_schedule_player_labels",
+            new=AsyncMock(return_value={10: "Alice"}),
+        ),
+        patch(
+            "views.rotation_v2.schedule_view.RotationScheduleView.build_current_payload",
+            new=AsyncMock(return_value=SimpleNamespace(embed=discord.Embed(title="S"), file=None)),
+        ),
+        patch("views.rotation_v2.schedule_view.edit_ephemeral_deferred_error", new=AsyncMock()) as mock_http_err,
+    ):
+        http_result = await send_ephemeral_schedule_view(
+            interaction=http_interaction,
+            ctx=http_ctx,
+            schedule=schedule,
+            embed_color=0x3498DB,
+            timezone="UTC",
+        )
+    assert http_result is None
+    assert len(created_views) == 1
+    assert created_views[0].is_finished() is True
+    mock_http_err.assert_awaited_once()
+
+    # 3. CancelledError stops the view and propagates without replacing the deferred response.
+    created_views.clear()
+    cancel_interaction = _make_interaction(user_id=42)
+    cancel_ctx = ViewContext(author_id=42).with_interaction(interaction=cancel_interaction).to_guild_context()
+    with (
+        patch.object(RotationScheduleView, "__init__", _capture_init),
+        patch(
+            "views.rotation_v2.schedule_view.resolve_schedule_player_labels",
+            new=AsyncMock(return_value={10: "Alice"}),
+        ),
+        patch(
+            "views.rotation_v2.schedule_view.RotationScheduleView.build_current_payload",
+            new=AsyncMock(side_effect=asyncio.CancelledError()),
+        ),
+        patch("views.rotation_v2.schedule_view.edit_ephemeral_deferred_error", new=AsyncMock()) as mock_cancel_err,
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await send_ephemeral_schedule_view(
+            interaction=cancel_interaction,
+            ctx=cancel_ctx,
+            schedule=schedule,
+            embed_color=0x3498DB,
+            timezone="UTC",
+        )
+    assert len(created_views) == 1
+    assert created_views[0].is_finished() is True
+    mock_cancel_err.assert_not_awaited()

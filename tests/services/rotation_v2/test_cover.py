@@ -18,7 +18,7 @@ from data.rotation_v2.constants import (
 from data.rotation_v2.types import RotationLeaderRecord, RotationMemberRecord
 from services.availability.errors import AvailabilityError, AvailabilityErrorCode
 from services.rotation_v2.common import RotationActor, RotationRef
-from services.rotation_v2.cover import CoverRequestMode, drop_cover, keep_cover, request_cover
+from services.rotation_v2.cover import CoverRequestMode, drop_cover, keep_cover, prepare_drop_cover, request_cover
 from services.rotation_v2.effects import RotationEffectDispatcher
 from services.rotation_v2.errors import RotationV2ErrorCode, RotationV2ServiceError
 from tests.services.rotation_v2.shift_fakes import (
@@ -779,3 +779,129 @@ async def test_request_cover_unassigned_start_reports_full_requested_end():
     assert exc.value.code is RotationV2ErrorCode.COVER_BLOCKS_NOT_ASSIGNED
     assert exc.value.context.start_utc == utc_at(8, 0)
     assert exc.value.context.end_utc == utc_at(10, 0)
+
+
+async def test_prepare_drop_cover_authorizes_holder_leader_admin_and_reports_teams():
+    rot = make_rotation()
+    team1 = make_team(rot.id, name="Team 1", sort_order=0)
+    team2 = make_team(rot.id, name="Team 2", sort_order=1)
+    slot = make_slot(rot.id, team1.id, name="Top")
+    fill = make_fill(
+        rot.id,
+        slot.id,
+        gap_start_utc=utc_at(6, 0),
+        gap_end_utc=utc_at(7, 0),
+        holder_user_id=10,
+        requested_by_user_id=10,
+    )
+    leader = RotationLeaderRecord(rotation_id=rot.id, user_id=20, promoted_at=utc_at(0, 0), sort_order=1)
+    factory, _ = build_shift_uow_factory(
+        rotation=rot,
+        teams=(team1, team2),
+        slots=(slot,),
+        leaders=(leader,),
+        fills=[fill],
+    )
+
+    for actor in (
+        RotationActor(user_id=10),
+        RotationActor(user_id=20),
+        RotationActor(user_id=99, is_server_admin=True),
+    ):
+        ctx = await prepare_drop_cover(
+            server_id=100,
+            actor=actor,
+            fill_request_id=fill.id,
+            now_utc=utc_at(6, 10),
+            uow_factory=factory,
+        )
+        assert ctx.rotation.id == rot.id
+        assert ctx.fill_request.id == fill.id
+        assert ctx.slot.id == slot.id
+        assert ctx.team_name == "Team 1"
+        assert ctx.has_multiple_teams is True
+
+    # Single-team rotation reports has_multiple_teams=False.
+    single_factory, _ = build_shift_uow_factory(
+        rotation=rot,
+        teams=(team1,),
+        slots=(slot,),
+        fills=[fill],
+    )
+    single_ctx = await prepare_drop_cover(
+        server_id=100,
+        actor=RotationActor(user_id=10),
+        fill_request_id=fill.id,
+        now_utc=utc_at(6, 10),
+        uow_factory=single_factory,
+    )
+    assert single_ctx.has_multiple_teams is False
+
+    # Unrelated roster member is denied before seeing the confirmation prompt.
+    with pytest.raises(RotationV2ServiceError) as exc_denied:
+        await prepare_drop_cover(
+            server_id=100,
+            actor=RotationActor(user_id=30),
+            fill_request_id=fill.id,
+            now_utc=utc_at(6, 10),
+            uow_factory=factory,
+        )
+    assert exc_denied.value.code is RotationV2ErrorCode.PERMISSION_DENIED
+
+
+async def test_prepare_drop_cover_rejects_open_missing_and_closed_fills():
+    rot = make_rotation()
+    team = make_team(rot.id)
+    slot = make_slot(rot.id, team.id)
+    open_fill = make_fill(
+        rot.id,
+        slot.id,
+        gap_start_utc=utc_at(6, 0),
+        gap_end_utc=utc_at(7, 0),
+        holder_user_id=None,
+        reason=RotationFillReason.ROTATION_STARTED,
+    )
+    closed_fill = make_fill(
+        rot.id,
+        slot.id,
+        gap_start_utc=utc_at(7, 0),
+        gap_end_utc=utc_at(8, 0),
+        holder_user_id=10,
+        status=RotationFillStatus.CANCELLED,
+    )
+    factory, _ = build_shift_uow_factory(
+        rotation=rot,
+        teams=(team,),
+        slots=(slot,),
+        fills=[open_fill, closed_fill],
+    )
+
+    with pytest.raises(RotationV2ServiceError) as exc_open:
+        await prepare_drop_cover(
+            server_id=100,
+            actor=RotationActor(user_id=10),
+            fill_request_id=open_fill.id,
+            now_utc=utc_at(6, 5),
+            uow_factory=factory,
+        )
+    assert exc_open.value.code is RotationV2ErrorCode.FILL_REQUEST_NOT_HOLDER_BACKED
+
+    with pytest.raises(RotationV2ServiceError) as exc_closed:
+        await prepare_drop_cover(
+            server_id=100,
+            actor=RotationActor(user_id=10),
+            fill_request_id=closed_fill.id,
+            now_utc=utc_at(7, 5),
+            uow_factory=factory,
+        )
+    assert exc_closed.value.code is RotationV2ErrorCode.FILL_REQUEST_ALREADY_CLOSED
+
+    with pytest.raises(RotationV2ServiceError) as exc_missing:
+        await prepare_drop_cover(
+            server_id=100,
+            actor=RotationActor(user_id=10),
+            fill_request_id=make_fill(rot.id, slot.id, gap_start_utc=utc_at(6, 0), gap_end_utc=utc_at(7, 0)).id,
+            now_utc=utc_at(6, 5),
+            uow_factory=factory,
+        )
+    assert exc_missing.value.code is RotationV2ErrorCode.FILL_REQUEST_NOT_FOUND

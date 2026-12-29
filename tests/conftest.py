@@ -16,6 +16,7 @@ from utils.experimentation import FeatureFlag
 from utils.metrics import set_metrics_collector
 from views.boom import clear_boom_overlay_cache
 from views.card_image import clear_card_font_caches
+from views.rotation_v2.common import clear_rotation_v2_view_runtime
 
 
 @pytest.fixture(autouse=True)
@@ -76,12 +77,14 @@ def _reset_restriction_caches() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _reset_rotation_v2_runtime_caches() -> Iterator[None]:
-    """Ensures rotation v2 default channel cache and sticky board store never leak across tests."""
+    """Ensures rotation v2 default channel cache, sticky board store, and view runtime never leak across tests."""
     clear_rotation_v2_channel_cache()
     clear_sticky_board_store()
+    clear_rotation_v2_view_runtime()
     yield
     clear_rotation_v2_channel_cache()
     clear_sticky_board_store()
+    clear_rotation_v2_view_runtime()
 
 
 @pytest.fixture(autouse=True)

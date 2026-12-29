@@ -126,6 +126,17 @@ class KeepCoverResult:
 
 
 @dataclass(frozen=True, slots=True)
+class DropCoverContext:
+    """Authorized active `Needs Cover` snapshot used to render the Drop confirmation prompt."""
+
+    rotation: RotationRecord
+    fill_request: RotationFillRequestRecord
+    slot: RotationSlotRecord
+    team_name: str
+    has_multiple_teams: bool
+
+
+@dataclass(frozen=True, slots=True)
 class DropCoverResult:
     """Outcome of dropping an active `Needs Cover` shift and opening/rescheduling its blocks."""
 
@@ -737,6 +748,58 @@ async def keep_cover(
         operation_name="rotation_v2.keep_cover",
     )
     return replace(result, effect_result=effect_result)
+
+
+async def prepare_drop_cover(
+    *,
+    server_id: int,
+    actor: RotationActor,
+    fill_request_id: UUID,
+    now_utc: datetime | None = None,
+    uow_factory: RotationUnitOfWorkFactory | None = None,
+) -> DropCoverContext:
+    """Authorizes a Drop request and loads display context before showing confirmation."""
+    validate_positive_snowflake(value=server_id, field_name="server_id")
+
+    async def _operation(uow: RotationUnitOfWork) -> DropCoverContext:
+        now = resolve_utc_now(curr_time=now_utc)
+        fill = await uow.fills.get(fill_request_id=fill_request_id)
+        if fill is None:
+            raise RotationV2ServiceError.fill_request_not_found(fill_request_id=fill_request_id)
+        rotation = await uow.rotations.get(GetRotationInput(server_id=server_id, rotation_id=fill.rotation_id))
+        if rotation is None:
+            raise RotationV2ServiceError.fill_request_not_found(fill_request_id=fill_request_id)
+        await _validate_active_holder_fill_for_actor_in_uow(
+            uow=uow,
+            rotation=rotation,
+            fill=fill,
+            actor=actor,
+            now_utc=now,
+            action="cover_drop",
+            holder_only=False,
+        )
+        team_name, slot = await require_slot_meta_in_uow(
+            uow=uow,
+            server_id=server_id,
+            rotation_id=rotation.id,
+            slot_id=fill.slot_id,
+            alias=rotation.alias,
+        )
+        team_count = await uow.structure.count_teams(rotation_id=rotation.id)
+        return DropCoverContext(
+            rotation=rotation,
+            fill_request=fill,
+            slot=slot,
+            team_name=team_name,
+            has_multiple_teams=(team_count > 1),
+        )
+
+    return await run_uow_with_retry(
+        _operation,
+        uow_factory=uow_factory,
+        idempotent=True,
+        operation_name="rotation_v2.prepare_drop_cover",
+    )
 
 
 async def drop_cover(
