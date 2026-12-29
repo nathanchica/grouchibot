@@ -7,11 +7,10 @@ from uuid import UUID
 
 import discord
 
-from data.party.constants import PartyKind
 from data.party.models import Party
 from data.party.mutations import delete_expired_party_members
 from data.party.queries import get_party
-from data.party.types import ExpiredPartyMembers, PartySummary
+from data.party.types import ExpiredPartyMembers
 from services.common import authorize_server_admin, resolve_now
 from services.context import GuildContext
 from services.errors import AdminPermissionError
@@ -29,20 +28,6 @@ from services.party.validation import validate_party_alias
 from utils.user import is_bot_or_system_user
 
 logger = logging.getLogger(__name__)
-
-
-def ensure_standard_party(
-    *,
-    party: Party | PartySummary,
-    action: str | None = None,
-) -> None:
-    """Rejects rotation rows when a `/party` command expects a standard party."""
-    if party.party_kind != PartyKind.STANDARD:
-        raise PartyError.rotation_party(
-            alias=party.alias,
-            action=action,
-            channel_id=party.channel_id,
-        )
 
 
 def normalize_party_lookup_args(*, party: PartyRef) -> tuple[UUID | None, str | None]:
@@ -162,7 +147,6 @@ async def _resolve_party_id(
     ctx: PartyActionContext,
     party: PartyRef,
     delete_expired_on_alias: bool = False,
-    action: str | None = None,
 ) -> tuple[UUID, str | None, Party | None]:
     match party:
         case PartyById(party_id=party_id):
@@ -178,7 +162,6 @@ async def _resolve_party_id(
             )
             if loaded is None:
                 raise PartyError.not_found(alias=normalized_alias)
-            ensure_standard_party(party=loaded, action=action)
             return loaded.id, normalized_alias, loaded
         case _:
             assert_never(party)
@@ -212,14 +195,12 @@ async def load_party(
     *,
     ctx: PartyActionContext,
     party: PartyRef,
-    action: str | None = None,
 ) -> Party:
     """Loads a party by ID or alias, lazily pruning expired temporary members if present."""
     party_oid, expected_alias, preloaded = await _resolve_party_id(
         ctx=ctx,
         party=party,
         delete_expired_on_alias=False,
-        action=action,
     )
     loaded = preloaded
     if loaded is None:
@@ -231,7 +212,6 @@ async def load_party(
         )
     if loaded is None:
         raise PartyError.not_found(alias=expected_alias, party_id=str(party_oid))
-    ensure_standard_party(party=loaded, action=action)
 
     current_now = resolve_now(curr_time=ctx.curr_time)
     if any(member.expires_at is not None and member.expires_at <= current_now for member in loaded.members):
@@ -271,7 +251,6 @@ async def _load_locked_party(
     expected_alias: str | None,
     curr_time: datetime,
     expired_out: list[ExpiredPartyMembers],
-    action: str | None = None,
 ) -> Party:
     loaded = await _fetch_party_by_id(
         ctx=ctx,
@@ -283,7 +262,6 @@ async def _load_locked_party(
     if loaded is None or (expected_alias is not None and loaded.alias != expected_alias):
         resolved_party_id = None if expected_alias is not None else str(party_oid)
         raise PartyError.not_found(alias=expected_alias, party_id=resolved_party_id)
-    ensure_standard_party(party=loaded, action=action)
     return loaded
 
 
@@ -319,14 +297,12 @@ async def acquire_locked_party(
     ctx: PartyActionContext,
     party: PartyRef,
     expired_warnings_out: list[PartyRoleWarningCode] | None = None,
-    action: str | None = None,
 ) -> AsyncIterator[tuple[UUID, str | None, Party, datetime]]:
     """Acquires the per-party lock, prunes expired members, and reconciles their roles after release."""
     party_oid, expected_alias, _ = await _resolve_party_id(
         ctx=ctx,
         party=party,
         delete_expired_on_alias=False,
-        action=action,
     )
     expired_out: list[ExpiredPartyMembers] = []
     raised = False
@@ -339,7 +315,6 @@ async def acquire_locked_party(
                 expected_alias=expected_alias,
                 curr_time=locked_now,
                 expired_out=expired_out,
-                action=action,
             )
             yield party_oid, expected_alias, loaded, locked_now
     except BaseException:
@@ -377,7 +352,6 @@ async def acquire_locked_parties(
     from_party: PartyRef,
     to_party: PartyRef,
     expired_warnings_out: list[PartyRoleWarningCode] | None = None,
-    action: str | None = None,
 ) -> AsyncIterator[tuple[Party, Party, datetime]]:
     """Acquires locks for two distinct parties in sorted ID order, prunes expired members, and reconciles roles."""
     _ensure_distinct_party_refs(from_party=from_party, to_party=to_party)
@@ -386,13 +360,11 @@ async def acquire_locked_parties(
         ctx=ctx,
         party=from_party,
         delete_expired_on_alias=False,
-        action=action,
     )
     to_oid, to_expected_alias, _ = await _resolve_party_id(
         ctx=ctx,
         party=to_party,
         delete_expired_on_alias=False,
-        action=action,
     )
     if from_oid == to_oid:
         if from_expected_alias is not None and to_expected_alias is not None:
@@ -414,7 +386,6 @@ async def acquire_locked_parties(
                 expected_alias=from_expected_alias,
                 curr_time=locked_now,
                 expired_out=expired_out,
-                action=action,
             )
             loaded_to = await _load_locked_party(
                 ctx=ctx,
@@ -422,7 +393,6 @@ async def acquire_locked_parties(
                 expected_alias=to_expected_alias,
                 curr_time=locked_now,
                 expired_out=expired_out,
-                action=action,
             )
             yield loaded_from, loaded_to, locked_now
     except BaseException:

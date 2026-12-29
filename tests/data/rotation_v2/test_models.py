@@ -1,4 +1,4 @@
-"""PostgreSQL DDL and ORM invariant tests for isolated rotation v2 models."""
+"""PostgreSQL DDL and ORM invariant tests for rotation v2 models registered on `Base`."""
 
 import ast
 from datetime import datetime
@@ -21,7 +21,6 @@ from data.rotation_v2.constants import (
     ROTATION_SLOT_NAME_MAX_LENGTH,
     ROTATION_TEAM_NAME_MAX_LENGTH,
 )
-from data.rotation_v2.models import RotationV2Base
 
 EXPECTED_V2_TABLES: frozenset[str] = frozenset(
     {
@@ -55,31 +54,27 @@ FORBIDDEN_IMPORT_ROOTS: frozenset[str] = frozenset(
 
 
 def _compile_table_ddl(table_name: str) -> str:
-    table = RotationV2Base.metadata.tables[table_name]
+    table = Base.metadata.tables[table_name]
     return str(CreateTable(table).compile(dialect=postgresql.dialect()))
 
 
 def _compile_index_ddls(table_name: str) -> dict[str, str]:
-    table = RotationV2Base.metadata.tables[table_name]
+    table = Base.metadata.tables[table_name]
     dialect = postgresql.dialect()
     return {idx.name: str(CreateIndex(idx).compile(dialect=dialect)) for idx in table.indexes if idx.name is not None}
 
 
-def test_rotation_v2_base_is_isolated_from_app_metadata():
-    assert RotationV2Base is not Base
-    assert RotationV2Base.metadata is not Base.metadata
-    assert set(RotationV2Base.metadata.tables.keys()) == EXPECTED_V2_TABLES
-    assert "rotation_blocks" not in Base.metadata.tables
-    assert "rotation_checkins" not in Base.metadata.tables
-    assert "rotation_playtime_sessions" not in Base.metadata.tables
-    assert "rotation_playtime_totals" not in Base.metadata.tables
+def test_rotation_v2_models_are_registered_on_app_metadata():
+    assert set(Base.metadata.tables.keys()) >= EXPECTED_V2_TABLES
+    assert "rotation_shifts" not in Base.metadata.tables
 
 
 def test_all_v2_models_compile_and_fit_postgres_identifier_limits():
     configure_mappers()
     dialect = postgresql.dialect()
 
-    for table in RotationV2Base.metadata.sorted_tables:
+    for table_name in sorted(EXPECTED_V2_TABLES):
+        table = Base.metadata.tables[table_name]
         assert len(table.name.encode("utf-8")) <= 63, f"Table {table.name!r} exceeds 63 bytes"
         for column in table.columns:
             assert len(column.name.encode("utf-8")) <= 63, f"Column {table.name}.{column.name} exceeds 63 bytes"
@@ -108,12 +103,12 @@ def test_v2_metadata_create_all_enforces_postgresql_15():
     old_pg = create_mock_engine("postgresql+psycopg://", _capture_ddl)
     old_pg.dialect.server_version_info = (14, 15)
     with pytest.raises(UnsupportedPostgreSQLVersionError, match="PostgreSQL 15 or newer is required"):
-        RotationV2Base.metadata.create_all(old_pg, checkfirst=False)
+        Base.metadata.create_all(old_pg, checkfirst=False)
     assert executed_ddl == []
 
     pg15 = create_mock_engine("postgresql+psycopg://", _capture_ddl)
     pg15.dialect.server_version_info = (15, 0)
-    RotationV2Base.metadata.create_all(pg15, checkfirst=False)
+    Base.metadata.create_all(pg15, checkfirst=False)
     assert any("CREATE TABLE rotation_playtime_sessions" in ddl for ddl in executed_ddl)
 
 
@@ -227,18 +222,34 @@ def test_v2_blocks_checkins_fills_opt_outs_and_playtime_ddl():
 
 def test_v2_relationships_use_lazy_raise_and_datetimes_use_utc():
     configure_mappers()
-    assert isinstance(RotationV2Base.type_annotation_map[datetime], UTCDateTime)
+    assert isinstance(Base.type_annotation_map[datetime], UTCDateTime)
 
+    v2_model_names = {
+        "Rotation",
+        "RotationLeader",
+        "RotationMember",
+        "RotationTeam",
+        "RotationSlot",
+        "RotationSlotPriority",
+        "RotationBlock",
+        "RotationCheckin",
+        "RotationFillRequest",
+        "RotationOptOut",
+        "RotationPlaytimeSession",
+        "RotationPlaytimeTotal",
+    }
     relationships = [
         (mapper.class_.__name__, rel.key, rel.lazy)
-        for mapper in RotationV2Base.registry.mappers
+        for mapper in Base.registry.mappers
+        if mapper.class_.__name__ in v2_model_names
         for rel in mapper.relationships
     ]
     assert len(relationships) == 10
     for model_name, rel_key, lazy_mode in relationships:
         assert lazy_mode == "raise", f"{model_name}.{rel_key} must use lazy='raise'"
 
-    for table in RotationV2Base.metadata.sorted_tables:
+    for table_name in sorted(EXPECTED_V2_TABLES):
+        table = Base.metadata.tables[table_name]
         for column in table.columns:
             if isinstance(column.type, DateTime | UTCDateTime):
                 assert isinstance(column.type, UTCDateTime), f"{table.name}.{column.name} must use UTCDateTime"

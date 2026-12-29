@@ -10,10 +10,8 @@ from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.classicrank.validators import normalize_classicrank_guild_name_key
 from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevelupRole
 from data.guild_roster_watch.models import ServerGuildRosterWatchConfig, ServerGuildRosterWatchGuild
-from data.party.constants import PartyAccess, PartyCategory, PartyKind, PartyMembershipType
+from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party, PartyLeader, PartyMember
-from data.rotation.constants import ROTATION_DEFAULT_TEAM_NAME, RotationStatus
-from data.rotation.models import Rotation, RotationSlot, RotationTeam
 from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 from data.server_config.models import ServerConfig, ServerConfigRole
 from data.timeout.models import UserTimeout
@@ -210,7 +208,6 @@ def make_party(
     alias: str = "tp",
     category: PartyCategory = PartyCategory.TRAINING,
     access: PartyAccess = PartyAccess.PUBLIC,
-    party_kind: PartyKind = PartyKind.STANDARD,
     description: str | None = None,
     role_id: int | None = None,
     channel_id: int | None = None,
@@ -249,131 +246,12 @@ def make_party(
         alias=alias,
         category=category,
         access=access,
-        party_kind=party_kind,
         description=description,
         role_id=role_id,
         channel_id=channel_id,
         created_by=created_by,
         leaders=leaders,
         members=resolved_members,
-        created_at=created_at,
-        updated_at=updated_at,
-    )
-
-
-def make_rotation_team(
-    *,
-    id: UUID | None = None,
-    rotation_id: UUID | None = None,
-    name: str = ROTATION_DEFAULT_TEAM_NAME,
-    sort_order: int = 1,
-    slots: tuple[RotationSlot, ...] | list[RotationSlot] = (),
-    created_at: datetime = _DEFAULT_CREATED_AT,
-    updated_at: datetime = _DEFAULT_CREATED_AT,
-) -> RotationTeam:
-    """Builds an in-memory `RotationTeam` ORM model."""
-    resolved_rotation_id = uuid4() if rotation_id is None else rotation_id
-    team_id = uuid4() if id is None else id
-    return RotationTeam(
-        id=team_id,
-        rotation_id=resolved_rotation_id,
-        name=name,
-        sort_order=sort_order,
-        slots=list(slots),
-        created_at=created_at,
-        updated_at=updated_at,
-    )
-
-
-def make_rotation_slot(
-    *,
-    id: UUID | None = None,
-    team_id: UUID | None = None,
-    name: str = "Main",
-    sort_order: int = 1,
-    seeded_user_id: int | None = None,
-    seeded_duration_seconds: int | None = None,
-    created_at: datetime = _DEFAULT_CREATED_AT,
-    updated_at: datetime = _DEFAULT_CREATED_AT,
-) -> RotationSlot:
-    """Builds an in-memory `RotationSlot` ORM model."""
-    resolved_team_id = uuid4() if team_id is None else team_id
-    slot_id = uuid4() if id is None else id
-    return RotationSlot(
-        id=slot_id,
-        team_id=resolved_team_id,
-        name=name,
-        sort_order=sort_order,
-        seeded_user_id=seeded_user_id,
-        seeded_duration_seconds=seeded_duration_seconds,
-        created_at=created_at,
-        updated_at=updated_at,
-    )
-
-
-def make_rotation(
-    *,
-    id: UUID | None = None,
-    server_id: int = 111,
-    name: str = "Test Rotation",
-    alias: str = "tr",
-    access: PartyAccess = PartyAccess.PUBLIC,
-    description: str | None = None,
-    role_id: int | None = None,
-    channel_id: int = 555,
-    created_by: int = 100,
-    leader_ids: tuple[int, ...] | list[int] = (),
-    members: tuple[PartyMember, ...] | list[PartyMember] = (),
-    status: RotationStatus = RotationStatus.STOPPED,
-    horizon_end_utc: datetime | None = None,
-    sticky_message_id: int | None = None,
-    started_at: datetime | None = None,
-    teams: tuple[RotationTeam, ...] | list[RotationTeam] | None = None,
-    created_at: datetime = _DEFAULT_CREATED_AT,
-    updated_at: datetime = _DEFAULT_CREATED_AT,
-) -> Rotation:
-    """Builds an in-memory `Rotation` ORM model paired with its backing `Party` and teams."""
-    rotation_id = uuid4() if id is None else id
-    party = make_party(
-        id=rotation_id,
-        server_id=server_id,
-        name=name,
-        alias=alias,
-        category=PartyCategory.TRAINING,
-        access=access,
-        party_kind=PartyKind.ROTATION,
-        description=description,
-        role_id=role_id,
-        channel_id=channel_id,
-        created_by=created_by,
-        leader_ids=leader_ids,
-        members=members,
-        created_at=created_at,
-        updated_at=updated_at,
-    )
-    resolved_teams = (
-        [
-            make_rotation_team(
-                rotation_id=rotation_id,
-                name=ROTATION_DEFAULT_TEAM_NAME,
-                sort_order=1,
-                created_at=created_at,
-                updated_at=updated_at,
-            )
-        ]
-        if teams is None
-        else list(teams)
-    )
-    return Rotation(
-        id=rotation_id,
-        server_id=server_id,
-        party_kind=PartyKind.ROTATION,
-        status=status,
-        horizon_end_utc=horizon_end_utc,
-        sticky_message_id=sticky_message_id,
-        started_at=started_at,
-        party=party,
-        teams=resolved_teams,
         created_at=created_at,
         updated_at=updated_at,
     )

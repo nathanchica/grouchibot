@@ -2,10 +2,14 @@
 
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from uuid import UUID
 
 import discord
 
 from data.rotation_v2.protocols import RotationUnitOfWorkFactory
+from data.rotation_v2.types import RotationRecord
+from data.rotation_v2.uow import run_uow_with_retry
+from data.rotation_v2.validators import GetRotationInput
 from data.server_config.queries import get_server_config
 from services.party.roles import (
     assign_party_role_to_members,
@@ -23,8 +27,10 @@ from services.rotation_v2.rotations import (
     EditRotationResult,
     set_rotation_role_id,
 )
+from utils.lock import KeyedAsyncLock
 
 logger = logging.getLogger(__name__)
+_role_meta_locks: KeyedAsyncLock[tuple[int, UUID]] = KeyedAsyncLock()
 
 
 async def _load_divider_role_id(*, server_id: int) -> int | None:
@@ -37,6 +43,27 @@ async def _load_divider_role_id(*, server_id: int) -> int | None:
     return config.party_divider_role_id
 
 
+async def _load_current_rotation(
+    *,
+    server_id: int,
+    rotation_id: UUID,
+    uow_factory: RotationUnitOfWorkFactory | None = None,
+) -> RotationRecord | None:
+    """Reloads the latest persisted rotation record so role syncs never apply stale aliases."""
+    return await run_uow_with_retry(
+        lambda uow: uow.rotations.get(GetRotationInput(server_id=server_id, rotation_id=rotation_id)),
+        uow_factory=uow_factory,
+        idempotent=True,
+        operation_name="rotation_v2.roles.load_current_rotation",
+    )
+
+
+def clear_rotation_role_meta_locks() -> None:
+    """Resets the per-rotation role metadata lock registry (used by test teardown)."""
+    global _role_meta_locks
+    _role_meta_locks = KeyedAsyncLock()
+
+
 async def setup_created_rotation_role(
     *,
     guild: discord.Guild | None,
@@ -47,61 +74,95 @@ async def setup_created_rotation_role(
     if guild is None:
         return ()
 
-    divider_role_id = await _load_divider_role_id(server_id=result.rotation.server_id)
-    create_res = await create_party_role(
-        guild=guild,
-        alias=result.rotation.alias,
-        divider_role_id=divider_role_id,
-        role_prefix=ROTATION_ROLE_NAME_PREFIX,
-        mentionable=False,
-        reason=f"Created rotation '{result.rotation.alias}'",
-    )
-    if create_res.role_id is None:
-        return create_res.warnings
-
-    # Persist the role ID immediately; roll back the Discord role if the rotation disappeared or the write failed.
-    try:
-        await set_rotation_role_id(
-            server_id=result.rotation.server_id,
-            rotation_id=result.rotation.id,
-            role_id=create_res.role_id,
-            uow_factory=uow_factory,
-        )
-    except Exception:
-        logger.warning(
-            "Failed to persist role %s for rotation %s in server %s; cleaning up orphan role",
-            create_res.role_id,
-            result.rotation.id,
-            result.rotation.server_id,
-            exc_info=True,
-        )
-        await delete_party_role(
+    # Serialize role setup with concurrent renames and deletes for the same rotation.
+    async with _role_meta_locks.acquire((result.rotation.server_id, result.rotation.id)):
+        divider_role_id = await _load_divider_role_id(server_id=result.rotation.server_id)
+        create_res = await create_party_role(
             guild=guild,
-            role_id=create_res.role_id,
-            role=create_res.role,
-            reason=f"Rollback orphan role for rotation '{result.rotation.alias}'",
+            alias=result.rotation.alias,
+            divider_role_id=divider_role_id,
+            role_prefix=ROTATION_ROLE_NAME_PREFIX,
+            mentionable=False,
+            reason=f"Created rotation '{result.rotation.alias}'",
         )
-        return (*create_res.warnings, "role_create_failed")
+        if create_res.role_id is None:
+            return create_res.warnings
 
-    return create_res.warnings
+        # Persist the role ID immediately; roll back the Discord role if the rotation disappeared or the write failed.
+        try:
+            persisted = await set_rotation_role_id(
+                server_id=result.rotation.server_id,
+                rotation_id=result.rotation.id,
+                role_id=create_res.role_id,
+                uow_factory=uow_factory,
+            )
+        except Exception:
+            logger.warning(
+                "Failed to persist role %s for rotation %s in server %s; cleaning up orphan role",
+                create_res.role_id,
+                result.rotation.id,
+                result.rotation.server_id,
+                exc_info=True,
+            )
+            await delete_party_role(
+                guild=guild,
+                role_id=create_res.role_id,
+                role=create_res.role,
+                reason=f"Rollback orphan role for rotation '{result.rotation.alias}'",
+            )
+            return (*create_res.warnings, "role_create_failed")
+
+        # If an alias edit committed while this role was being created, sync the role name before releasing the lock.
+        if persisted.alias != result.rotation.alias:
+            rename_warnings = await rename_party_role(
+                guild=guild,
+                role_id=create_res.role_id,
+                new_alias=persisted.alias,
+                role_prefix=ROTATION_ROLE_NAME_PREFIX,
+                mentionable=False,
+                reason=f"Rotation alias updated to '{persisted.alias}'",
+            )
+            return tuple(dict.fromkeys((*create_res.warnings, *rename_warnings)))
+
+        return create_res.warnings
 
 
 async def sync_edited_rotation_role(
     *,
     guild: discord.Guild | None,
     result: EditRotationResult,
+    uow_factory: RotationUnitOfWorkFactory | None = None,
 ) -> tuple[PartyRoleWarningCode, ...]:
-    """Renames the rotation's Discord role when its alias changed, keeping it non-mentionable."""
-    if guild is None or not result.alias_changed or result.rotation.role_id is None:
+    """Renames the rotation's Discord role to the latest persisted alias under a per-rotation lock."""
+    # Do not skip when result.rotation.role_id is None because role creation may commit before we acquire the lock.
+    if guild is None or not result.alias_changed:
         return ()
-    return await rename_party_role(
-        guild=guild,
-        role_id=result.rotation.role_id,
-        new_alias=result.rotation.alias,
-        role_prefix=ROTATION_ROLE_NAME_PREFIX,
-        mentionable=False,
-        reason=f"Rotation alias updated to '{result.rotation.alias}'",
-    )
+
+    async with _role_meta_locks.acquire((result.rotation.server_id, result.rotation.id)):
+        try:
+            current = await _load_current_rotation(
+                server_id=result.rotation.server_id,
+                rotation_id=result.rotation.id,
+                uow_factory=uow_factory,
+            )
+        except Exception:
+            logger.warning(
+                "Failed to reload rotation %s in server %s before role rename",
+                result.rotation.id,
+                result.rotation.server_id,
+                exc_info=True,
+            )
+            return ("role_rename_failed",)
+        if current is None or current.role_id is None:
+            return ()
+        return await rename_party_role(
+            guild=guild,
+            role_id=current.role_id,
+            new_alias=current.alias,
+            role_prefix=ROTATION_ROLE_NAME_PREFIX,
+            mentionable=False,
+            reason=f"Rotation alias updated to '{current.alias}'",
+        )
 
 
 async def cleanup_deleted_rotation_role(
@@ -109,14 +170,15 @@ async def cleanup_deleted_rotation_role(
     guild: discord.Guild | None,
     result: DeleteRotationResult,
 ) -> tuple[PartyRoleWarningCode, ...]:
-    """Deletes the Discord role owned by a deleted rotation."""
+    """Deletes the Discord role owned by a deleted rotation under the per-rotation lock."""
     if guild is None or result.rotation.role_id is None:
         return ()
-    return await delete_party_role(
-        guild=guild,
-        role_id=result.rotation.role_id,
-        reason=f"Rotation '{result.rotation.alias}' deleted",
-    )
+    async with _role_meta_locks.acquire((result.rotation.server_id, result.rotation.id)):
+        return await delete_party_role(
+            guild=guild,
+            role_id=result.rotation.role_id,
+            reason=f"Rotation '{result.rotation.alias}' deleted",
+        )
 
 
 async def assign_rotation_role_for_users(
@@ -178,16 +240,21 @@ def make_on_created_role_setup(
     return _callback
 
 
-def make_on_edited_role_sync() -> Callable[
-    [discord.Interaction, EditRotationResult], Awaitable[Sequence[PartyRoleWarningCode]]
-]:
+def make_on_edited_role_sync(
+    *,
+    uow_factory: RotationUnitOfWorkFactory | None = None,
+) -> Callable[[discord.Interaction, EditRotationResult], Awaitable[Sequence[PartyRoleWarningCode]]]:
     """Builds a modal/launcher callback that renames a rotation's Discord role after alias edits."""
 
     async def _callback(
         interaction: discord.Interaction,
         result: EditRotationResult,
     ) -> Sequence[PartyRoleWarningCode]:
-        return await sync_edited_rotation_role(guild=interaction.guild, result=result)
+        return await sync_edited_rotation_role(
+            guild=interaction.guild,
+            result=result,
+            uow_factory=uow_factory,
+        )
 
     return _callback
 

@@ -429,7 +429,7 @@ async def handle_slash_rotation_edit(
         rotation=edit_ctx.rotation,
         is_ephemeral=True,
         interaction=interaction,
-        on_edited_role_sync=make_on_edited_role_sync(),
+        on_edited_role_sync=make_on_edited_role_sync(uow_factory=uow_factory),
         dispatcher=dispatcher,
     )
     await edit_original_view(interaction=interaction, view=view)

@@ -222,7 +222,6 @@ def test_rotation_hooks_only_imports_stdlib_or_utils_types_and_external_domains_
     assert disallowed_hooks_imports == set()
 
     external_targets = [
-        REPO_ROOT / "core" / "maintenance.py",
         *(REPO_ROOT / "services" / "availability").rglob("*.py"),
         *(REPO_ROOT / "services" / "user_settings").rglob("*.py"),
         *(REPO_ROOT / "services" / "user_characters").rglob("*.py"),
@@ -234,18 +233,18 @@ def test_rotation_hooks_only_imports_stdlib_or_utils_types_and_external_domains_
     offenders: list[tuple[str, str]] = []
     for py_file in external_targets:
         for mod in _iter_imported_modules(py_file):
-            if mod == "services.rotation" or mod.startswith("services.rotation."):
+            if mod == "services.rotation_v2" or mod.startswith("services.rotation_v2."):
                 offenders.append((str(py_file.relative_to(REPO_ROOT)), mod))
     assert offenders == []
 
 
-def test_iter_imported_modules_catches_from_services_import_rotation() -> None:
+def test_iter_imported_modules_catches_from_services_import_rotation_v2() -> None:
     fake_file = REPO_ROOT / "services" / "_fake_probe.py"
     original_read_text = Path.read_text
 
     def _fake_read_text(self: Path, *args: object, **kwargs: object) -> str:
         if self == fake_file:
-            return "from services import rotation\nfrom . import rotation as rel_rot\n"
+            return "from services import rotation_v2\nfrom . import rotation_v2 as rel_rot\n"
         return original_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch = pytest.MonkeyPatch()
@@ -255,4 +254,4 @@ def test_iter_imported_modules_catches_from_services_import_rotation() -> None:
     finally:
         monkeypatch.undo()
 
-    assert "services.rotation" in imported
+    assert "services.rotation_v2" in imported

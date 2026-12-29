@@ -2,10 +2,10 @@ from collections.abc import AsyncIterator, Iterator
 
 import pytest
 
-from data.rotation.cache import clear_rotation_channel_cache
 from data.rotation_v2.cache import clear_rotation_channel_cache as clear_rotation_v2_channel_cache
 from data.server_config.cache import clear_server_config_cache
 from data.timeout.cache import clear_user_timeout_cache
+from handlers.rotation_v2.roles import clear_rotation_role_meta_locks
 from handlers.rotation_v2.runtime import clear_rotation_v2_runtime
 from services.classicrank.actions import clear_classicrank_caches
 from services.classicrank.client import close_classicrank_client
@@ -69,11 +69,9 @@ def _reset_restriction_caches() -> Iterator[None]:
     """Ensures startup-preloaded authoritative caches never leak across tests."""
     clear_server_config_cache()
     clear_user_timeout_cache()
-    clear_rotation_channel_cache()
     yield
     clear_server_config_cache()
     clear_user_timeout_cache()
-    clear_rotation_channel_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -83,11 +81,13 @@ def _reset_rotation_v2_runtime_caches() -> Iterator[None]:
     clear_sticky_board_store()
     clear_rotation_v2_view_runtime()
     clear_rotation_v2_runtime()
+    clear_rotation_role_meta_locks()
     yield
     clear_rotation_v2_channel_cache()
     clear_sticky_board_store()
     clear_rotation_v2_view_runtime()
     clear_rotation_v2_runtime()
+    clear_rotation_role_meta_locks()
 
 
 @pytest.fixture(autouse=True)

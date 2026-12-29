@@ -8,6 +8,7 @@ from data.client import is_client_initialized
 from data.timeout.cache import peek_cached_expired_user_timeouts, prune_cached_expired_user_timeouts
 from services.availability.actions import sweep_expired_special_availability
 from services.rotation_hooks import notify_rotation_user_updated
+from services.rotation_v2.scheduler.maintenance import prune_rotation_history
 
 logger = logging.getLogger(__name__)
 
@@ -43,18 +44,34 @@ async def run_availability_expiration_sweep(*, curr_time: datetime, connect_db: 
     return True
 
 
-async def run_daily_maintenance(*, curr_time: datetime, connect_db: bool) -> bool:
-    """Runs one maintenance pass: expired availability sweep, then expired in-memory timeout pruning.
+async def run_rotation_history_prune(*, curr_time: datetime, connect_db: bool) -> bool:
+    """Prunes expired rotation v2 history when DB is enabled and initialized.
 
-    Returns whether the availability sweep succeeded. The in-memory prune always runs.
+    Returns True only if pruning ran successfully. Failures are logged and suppressed.
+    """
+    if not (connect_db and is_client_initialized()):
+        return False
+    try:
+        await prune_rotation_history(now_utc=curr_time)
+    except Exception:
+        logger.exception("Background rotation v2 history pruning failed")
+        return False
+    return True
+
+
+async def run_daily_maintenance(*, curr_time: datetime, connect_db: bool) -> bool:
+    """Runs one maintenance pass: availability sweep, rotation history prune, and timeout pruning.
+
+    Returns whether both DB housekeeping tasks succeeded. The in-memory timeout prune always runs.
     """
     has_swept = await run_availability_expiration_sweep(curr_time=curr_time, connect_db=connect_db)
+    has_pruned_rotations = await run_rotation_history_prune(curr_time=curr_time, connect_db=connect_db)
     # Snapshot expired entries before pruning so rotation listeners reconcile newly unblocked users after removal.
     expired_timeouts = peek_cached_expired_user_timeouts(curr_time=curr_time)
     prune_cached_expired_user_timeouts(curr_time=curr_time)
     for server_id, user_id in expired_timeouts:
         notify_rotation_user_updated(user_id=user_id, server_id=server_id)
-    return has_swept
+    return has_swept and has_pruned_rotations
 
 
 async def run_daily_maintenance_loop(*, is_closed: Callable[[], bool], connect_db: bool) -> None:

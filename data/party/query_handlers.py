@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data.common.pagination import compute_page_bounds
 from data.common.retry import run_read
 from data.party import executors
-from data.party.constants import DEFAULT_PARTY_MEMBERS_PAGE_SIZE, DEFAULT_PARTY_PAGE_SIZE, PartyCategory, PartyKind
+from data.party.constants import DEFAULT_PARTY_MEMBERS_PAGE_SIZE, DEFAULT_PARTY_PAGE_SIZE, PartyCategory
 from data.party.models import Party
 from data.party.types import PartyListPage, PartyMembersPage, PartyRoleSnapshot, PartySummary
 from data.party.validators import (
@@ -61,7 +61,6 @@ async def handle_get_parties(
     exclude_alias: str | None = None,
     member_user_id: int | None = None,
     leader_user_id: int | None = None,
-    party_kind: PartyKind | None = PartyKind.STANDARD,
 ) -> PartyListPage:
     """Validates list filters and loads a paginated slice of parties ordered by `alias`."""
     # Validate via model_validate so Sequence[PartyCategory | str] coerces cleanly without ignores.
@@ -76,7 +75,6 @@ async def handle_get_parties(
             "exclude_alias": exclude_alias,
             "member_user_id": member_user_id,
             "leader_user_id": leader_user_id,
-            "party_kind": party_kind,
         }
     )
 
@@ -100,7 +98,6 @@ async def handle_get_parties(
             exclude_alias=params.exclude_alias,
             member_user_id=params.member_user_id,
             leader_user_id=params.leader_user_id,
-            party_kind=params.party_kind,
         )
         bounds = compute_page_bounds(
             total_count=total_count,
@@ -127,7 +124,6 @@ async def handle_get_parties(
             exclude_alias=params.exclude_alias,
             member_user_id=params.member_user_id,
             leader_user_id=params.leader_user_id,
-            party_kind=params.party_kind,
         )
         return PartyListPage(
             entries=tuple(entries),

@@ -35,7 +35,6 @@ from services.party.types import (
     JoinPartyInput,
     PartyByAlias,
     PartyById,
-    PartyRef,
 )
 from services.party.validation import map_party_validation_error
 from tests.services.party.helpers import (
@@ -663,67 +662,3 @@ async def test_update_party_channel_reconciles_expired_member_roles_and_survives
             channel=channel_obj,
         )
     assert del_exc.value.code is PartyErrorCode.PARTY_NOT_FOUND
-
-
-async def test_party_mutations_reject_rotation_parties(monkeypatch: pytest.MonkeyPatch):
-    from data.party.constants import PartyKind
-    from tests.factories import make_party
-    from tests.services.party.helpers import GUILD_ID
-
-    store = patch_party_data_store(monkeypatch)
-    curr_time = datetime(2026, 12, 4, 18, 0, 0, tzinfo=UTC)
-    leader = make_member(user_id=LEADER_ID)
-
-    rot_party = make_party(
-        server_id=GUILD_ID,
-        name="Grind Rotation",
-        alias="grind",
-        party_kind=PartyKind.ROTATION,
-        channel_id=888003,
-        leader_ids=(LEADER_ID,),
-    )
-    store.parties[rot_party.id] = rot_party
-
-    refs: tuple[PartyRef, ...] = (PartyByAlias("grind"), PartyById(rot_party.id))
-    for ref in refs:
-        for action, coro_fn in (
-            ("edit", lambda r=ref: prepare_party_edit(ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=r)),
-            (
-                "channel",
-                lambda r=ref: prepare_party_channel_edit(
-                    ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=r
-                ),
-            ),
-            (
-                "channel",
-                lambda r=ref: update_party_channel(
-                    ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=r, channel=None
-                ),
-            ),
-            (
-                "delete",
-                lambda r=ref: prepare_party_delete(ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=r),
-            ),
-            (
-                "delete",
-                lambda r=ref: delete_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=r),
-            ),
-        ):
-            with pytest.raises(PartyError) as exc:
-                await coro_fn()
-            assert exc.value.code is PartyErrorCode.ROTATION_PARTY
-            exc_ctx = assert_party_error_context(exc.value)
-            assert exc_ctx.action == action
-            assert exc_ctx.channel_id == "888003"
-
-    with pytest.raises(PartyError) as edit_exc:
-        await edit_server_party(
-            ctx=make_party_ctx(curr_time=curr_time),
-            actor=leader,
-            party_id=rot_party.id,
-            changes=EditPartyInput(name="Renamed"),
-        )
-    assert edit_exc.value.code is PartyErrorCode.ROTATION_PARTY
-    assert assert_party_error_context(edit_exc.value).action == "edit"
-    assert rot_party.id in store.parties
-    assert store.parties[rot_party.id].name == "Grind Rotation"

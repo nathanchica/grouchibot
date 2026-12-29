@@ -169,7 +169,7 @@ async def prepare_party_edit(
 ) -> PartyEditContext:
     """Loads a party and verifies leader/admin permission prior to opening the Edit Party modal."""
     party_ctx = to_party_ctx(ctx=ctx)
-    loaded = await load_party(ctx=party_ctx, party=party, action="edit")
+    loaded = await load_party(ctx=party_ctx, party=party)
     await ensure_leader_or_admin(ctx=party_ctx, party=loaded, actor=actor, action="edit")
     return PartyEditContext(party=loaded)
 
@@ -189,7 +189,6 @@ async def edit_server_party(
         ctx=party_ctx,
         party=PartyById(party_id),
         expired_warnings_out=expired_warnings,
-        action="edit",
     ) as (party_oid, _, previous, locked_now):
         await ensure_leader_or_admin(ctx=party_ctx, party=previous, actor=actor, action="edit")
         try:
@@ -240,7 +239,7 @@ async def prepare_party_delete(
 ) -> PartyDeleteContext:
     """Loads a party and verifies leader/admin permission prior to delete confirmation."""
     party_ctx = to_party_ctx(ctx=ctx)
-    loaded = await load_party(ctx=party_ctx, party=party, action="delete")
+    loaded = await load_party(ctx=party_ctx, party=party)
     await ensure_leader_or_admin(ctx=party_ctx, party=loaded, actor=actor, action="delete")
     return PartyDeleteContext(party=loaded)
 
@@ -253,7 +252,7 @@ async def prepare_party_channel_edit(
 ) -> PartyChannelEditContext:
     """Loads a party and checks leader/admin permission before opening the channel editor."""
     party_ctx = to_party_ctx(ctx=ctx)
-    loaded = await load_party(ctx=party_ctx, party=party, action="channel")
+    loaded = await load_party(ctx=party_ctx, party=party)
     await ensure_leader_or_admin(ctx=party_ctx, party=loaded, actor=actor, action="channel")
     return PartyChannelEditContext(party=loaded)
 
@@ -276,7 +275,6 @@ async def update_party_channel(
         ctx=party_ctx,
         party=party,
         expired_warnings_out=expired_warnings,
-        action="channel",
     ) as (party_oid, expected_alias, previous, locked_now):
         # Re-check inside the lock in case the caller lost leader/admin access while the editor was open.
         await ensure_leader_or_admin(ctx=party_ctx, party=previous, actor=actor, action="channel")
@@ -331,7 +329,6 @@ async def delete_server_party(
         ctx=party_ctx,
         party=party,
         expired_warnings_out=expired_warnings,
-        action="delete",
     ) as (party_oid, expected_alias, loaded, _):
         await ensure_leader_or_admin(ctx=party_ctx, party=loaded, actor=actor, action="delete")
         deleted = await delete_party(party_id=party_oid, server_id=party_ctx.guild_id)

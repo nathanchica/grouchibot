@@ -22,11 +22,16 @@ from data.guild_roster_watch.models import (
 )
 from data.metrics.models import UsageDailyActor, UsageDailyCounter, UsageDailySnapshot
 from data.party.models import Party, PartyLeader, PartyMember
-from data.rotation.models import (
+from data.rotation_v2.models import (
     Rotation,
+    RotationBlock,
+    RotationCheckin,
     RotationFillRequest,
+    RotationLeader,
+    RotationMember,
     RotationOptOut,
-    RotationShift,
+    RotationPlaytimeSession,
+    RotationPlaytimeTotal,
     RotationSlot,
     RotationSlotPriority,
     RotationTeam,
@@ -52,9 +57,14 @@ __all__ = [
     "PartyLeader",
     "PartyMember",
     "Rotation",
+    "RotationBlock",
+    "RotationCheckin",
     "RotationFillRequest",
+    "RotationLeader",
+    "RotationMember",
     "RotationOptOut",
-    "RotationShift",
+    "RotationPlaytimeSession",
+    "RotationPlaytimeTotal",
     "RotationSlot",
     "RotationSlotPriority",
     "RotationTeam",

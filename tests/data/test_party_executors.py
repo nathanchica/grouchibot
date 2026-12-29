@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.party.constants import PartyAccess, PartyCategory, PartyKind, PartyMembershipType
+from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.executors import (
     count_parties,
     count_party_members,
@@ -169,29 +169,15 @@ async def test_count_parties_and_select_parties_page_filters_and_projection():
     count_statement = session.scalar.await_args.args[0]
     count_sql, count_params = compile_pg(count_statement)
     assert "SELECT count(*) AS count_1 FROM parties WHERE" in count_sql
-    assert "parties.party_kind =" in count_sql
     assert "parties.category IN" in count_sql
     assert "parties.alias LIKE" in count_sql
     assert "ESCAPE '\\'" in count_sql
     assert "parties.alias !=" in count_sql
     assert "EXISTS (SELECT" in count_sql
     assert ") OR (EXISTS (SELECT" in count_sql
-    assert count_params["party_kind_1"] == PartyKind.STANDARD
     assert count_params["category_1"] == [PartyCategory.BOSS, PartyCategory.QUEST]
     assert count_params["alias_1"] == "a\\_b\\%\\\\c%"
     assert count_params["alias_2"] == "skip1"
-
-    # party_kind=PartyKind.ROTATION filters to rotation; party_kind=None omits the filter
-    session.scalar.reset_mock()
-    await count_parties(session=session, server_id=111, curr_time=curr_time, party_kind=PartyKind.ROTATION)
-    rot_count_sql, rot_count_params = compile_pg(session.scalar.await_args.args[0])
-    assert "parties.party_kind =" in rot_count_sql
-    assert rot_count_params["party_kind_1"] == PartyKind.ROTATION
-
-    session.scalar.reset_mock()
-    await count_parties(session=session, server_id=111, curr_time=curr_time, party_kind=None)
-    all_kind_sql, _ = compile_pg(session.scalar.await_args.args[0])
-    assert "parties.party_kind" not in all_kind_sql
 
     # Member-only filter omits OR; leader-only omits party_members EXISTS
     session.scalar.reset_mock()
@@ -259,23 +245,8 @@ async def test_count_parties_and_select_parties_page_filters_and_projection():
         "party_leaders.sort_order ASC, party_leaders.user_id ASC)" in page_sql
     )
     assert "ORDER BY parties.alias ASC LIMIT %(param_1)s::INTEGER OFFSET %(param_2)s::INTEGER" in page_sql
-    assert "parties.party_kind =" in page_sql
-    assert page_params["party_kind_1"] == PartyKind.STANDARD
     assert page_params["param_1"] == 25
     assert page_params["param_2"] == 10
-
-    session.execute.reset_mock()
-    session.execute.return_value = page_result
-    await select_parties_page(
-        session=session,
-        server_id=111,
-        offset=0,
-        limit=10,
-        curr_time=curr_time,
-        party_kind=None,
-    )
-    all_page_sql, _ = compile_pg(session.execute.await_args.args[0])
-    assert "parties.party_kind" not in all_page_sql
 
 
 async def test_select_party_summary_and_members_and_roles():
@@ -301,7 +272,6 @@ async def test_select_party_summary_and_members_and_roles():
         description="Daily run",
         role_id=9001,
         channel_id=777,
-        party_kind=PartyKind.STANDARD,
         member_count=2,
         leader_ids=[222],
     )
@@ -319,11 +289,9 @@ async def test_select_party_summary_and_members_and_roles():
         member_count=2,
         role_id=9001,
         channel_id=777,
-        party_kind=PartyKind.STANDARD,
     )
     summary_sql, _ = compile_pg(session.execute.await_args.args[0])
     assert "parties.channel_id" in summary_sql
-    assert "parties.party_kind" in summary_sql
     assert "array_agg(party_leaders.user_id ORDER BY" in summary_sql
 
     none_channel_summary_result = MagicMock()
@@ -337,7 +305,6 @@ async def test_select_party_summary_and_members_and_roles():
         description=None,
         role_id=None,
         channel_id=None,
-        party_kind=PartyKind.ROTATION,
         member_count=1,
         leader_ids=[222],
     )
@@ -345,7 +312,6 @@ async def test_select_party_summary_and_members_and_roles():
     none_channel_summary = await select_party_summary(session=session, server_id=111, curr_time=curr_time, party_id=pid)
     assert none_channel_summary is not None
     assert none_channel_summary.channel_id is None
-    assert none_channel_summary.party_kind is PartyKind.ROTATION
 
     # count_party_members active vs include_expired
     session.scalar.return_value = 5
@@ -405,21 +371,18 @@ async def test_select_party_summary_and_members_and_roles():
     assert await select_party_role_snapshot(session=session, party_id=pid, server_id=111, curr_time=curr_time) is None
 
     snap_no_users = MagicMock()
-    snap_no_users.one_or_none.return_value = SimpleNamespace(alias="boss1", role_id=9001, party_kind=PartyKind.STANDARD)
+    snap_no_users.one_or_none.return_value = SimpleNamespace(alias="boss1", role_id=9001)
     session.execute.return_value = snap_no_users
     snapshot_empty = await select_party_role_snapshot(
         session=session, party_id=pid, server_id=111, curr_time=curr_time, user_ids=None
     )
-    assert snapshot_empty == PartyRoleSnapshot(
-        alias="boss1", role_id=9001, active_member_ids=frozenset(), party_kind=PartyKind.STANDARD
-    )
+    assert snapshot_empty == PartyRoleSnapshot(alias="boss1", role_id=9001, active_member_ids=frozenset())
     empty_snap_sql, _ = compile_pg(session.execute.await_args.args[0])
     assert "party_members" not in empty_snap_sql
-    assert "parties.party_kind" in empty_snap_sql
 
     snap_with_users = MagicMock()
     snap_with_users.one_or_none.return_value = SimpleNamespace(
-        alias="boss1", role_id=None, party_kind=PartyKind.ROTATION, active_member_ids=[222, 444]
+        alias="boss1", role_id=None, active_member_ids=[222, 444]
     )
     session.execute.return_value = snap_with_users
     snapshot_users = await select_party_role_snapshot(
@@ -429,12 +392,9 @@ async def test_select_party_summary_and_members_and_roles():
         curr_time=curr_time,
         user_ids=[222, 333, 222, 444],
     )
-    assert snapshot_users == PartyRoleSnapshot(
-        alias="boss1", role_id=None, active_member_ids=frozenset({222, 444}), party_kind=PartyKind.ROTATION
-    )
+    assert snapshot_users == PartyRoleSnapshot(alias="boss1", role_id=None, active_member_ids=frozenset({222, 444}))
     snap_sql, snap_params = compile_pg(session.execute.await_args.args[0])
     assert "array_agg(party_members.user_id)" in snap_sql
-    assert "parties.party_kind" in snap_sql
     assert snap_params["user_id_1"] == [222, 333, 444]
 
     # select_party_role_ids: empty list, ordered subset, all server role_ids

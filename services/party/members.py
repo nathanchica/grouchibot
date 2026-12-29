@@ -94,7 +94,7 @@ async def prepare_party_join(
 ) -> PartyJoinContext:
     """Validates join eligibility (`public` or leader/admin for `private`, non-member, capacity)."""
     party_ctx = to_party_ctx(ctx=ctx)
-    loaded = await load_party(ctx=party_ctx, party=party, action="join")
+    loaded = await load_party(ctx=party_ctx, party=party)
     if _find_member(party=loaded, user_id=actor.id) is not None:
         raise PartyError.already_member(alias=loaded.alias, user_id=actor.id)
     if (
@@ -130,7 +130,6 @@ async def join_server_party(
         ctx=party_ctx,
         party=party,
         expired_warnings_out=expired_warnings,
-        action="join",
     ) as (party_oid, expected_alias, loaded, locked_now):
         if _find_member(party=loaded, user_id=actor_id) is not None:
             raise PartyError.already_member(alias=loaded.alias, user_id=actor_id)
@@ -234,7 +233,7 @@ async def get_party_self_info(
 ) -> PartySelfInfoResult:
     """Loads caller's active membership entry for `<alias>` (after lazy expiration cleanup)."""
     party_ctx = to_party_ctx(ctx=ctx)
-    loaded = await load_party(ctx=party_ctx, party=party, action="self")
+    loaded = await load_party(ctx=party_ctx, party=party)
     actor_id = resolve_user_target_id(target=actor)
     member = _find_member(party=loaded, user_id=actor_id)
     if member is None:
@@ -265,7 +264,6 @@ async def update_party_self_info(
         ctx=party_ctx,
         party=PartyById(party_id),
         expired_warnings_out=expired_warnings,
-        action="self",
     ) as (party_oid, _, loaded, locked_now):
         existing_member = _find_member(party=loaded, user_id=actor_id)
         if existing_member is None:
@@ -329,7 +327,6 @@ async def leave_server_party(
         ctx=party_ctx,
         party=party,
         expired_warnings_out=expired_warnings,
-        action="leave",
     ) as (party_oid, expected_alias, loaded, locked_now):
         existing_member = _find_member(party=loaded, user_id=actor_id)
         if existing_member is None:
@@ -393,7 +390,7 @@ async def prepare_party_add(
 ) -> PartyAddContext:
     """Validates party existence, leader/admin permission, and remaining member capacity before opening add form."""
     party_ctx = to_party_ctx(ctx=ctx)
-    loaded = await load_party(ctx=party_ctx, party=party, action="add")
+    loaded = await load_party(ctx=party_ctx, party=party)
     await ensure_leader_or_admin(ctx=party_ctx, party=loaded, actor=actor, action="add")
     if len(loaded.members) >= PARTY_MAX_MEMBERS:
         raise PartyError.capacity_reached(
@@ -427,7 +424,6 @@ async def add_members_to_party(
         ctx=party_ctx,
         party=party,
         expired_warnings_out=expired_warnings,
-        action="add",
     ) as (party_oid, expected_alias, loaded, locked_now):
         await ensure_leader_or_admin(ctx=party_ctx, party=loaded, actor=actor, action="add")
         expires_at = (
@@ -519,7 +515,6 @@ async def remove_member_from_party(
         ctx=party_ctx,
         party=party,
         expired_warnings_out=expired_warnings,
-        action="remove",
     ) as (party_oid, expected_alias, loaded, locked_now):
         await ensure_leader_or_admin(ctx=party_ctx, party=loaded, actor=actor, action="remove")
         existing_member = _find_member(party=loaded, user_id=resolved_target_id)
@@ -607,7 +602,6 @@ async def promote_members_to_leaders(
         ctx=party_ctx,
         party=party,
         expired_warnings_out=expired_warnings,
-        action="promote",
     ) as (party_oid, expected_alias, loaded, locked_now):
         await ensure_leader_or_admin(ctx=party_ctx, party=loaded, actor=actor, action="promote")
         try:
@@ -672,7 +666,6 @@ async def demote_leaders_from_party(
         ctx=party_ctx,
         party=party,
         expired_warnings_out=expired_warnings,
-        action="demote",
     ) as (party_oid, expected_alias, loaded, locked_now):
         await ensure_leader_or_admin(ctx=party_ctx, party=loaded, actor=actor, action="demote")
         res = await delete_party_leaders(

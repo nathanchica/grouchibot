@@ -163,6 +163,7 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
         patch("core.lifecycle.clear_server_config_cache") as mock_clear_configs,
         patch("core.lifecycle.clear_user_timeout_cache") as mock_clear_timeouts,
         patch("core.lifecycle.clear_rotation_channel_cache") as mock_clear_channels,
+        patch("core.lifecycle.clear_sticky_board_store") as mock_clear_sticky,
     ):
         await bot_with_db.close()
     mock_handler.aclose.assert_awaited_once_with()
@@ -172,6 +173,7 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
     mock_clear_configs.assert_called_once_with()
     mock_clear_timeouts.assert_called_once_with()
     mock_clear_channels.assert_called_once_with()
+    mock_clear_sticky.assert_called_once_with()
     assert bot_with_db.error_alert_handler is None
 
     bot_no_db = GrouchiBot(connect_db=False)
@@ -182,6 +184,7 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
         patch("core.lifecycle.clear_server_config_cache") as mock_clear_configs,
         patch("core.lifecycle.clear_user_timeout_cache") as mock_clear_timeouts,
         patch("core.lifecycle.clear_rotation_channel_cache") as mock_clear_channels,
+        patch("core.lifecycle.clear_sticky_board_store") as mock_clear_sticky,
     ):
         await bot_no_db.close()
     mock_aclose_warmups.assert_awaited_once_with()
@@ -190,6 +193,7 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
     mock_clear_configs.assert_not_called()
     mock_clear_timeouts.assert_not_called()
     mock_clear_channels.assert_not_called()
+    mock_clear_sticky.assert_not_called()
 
     # close() still clears caches if close_client() raises
     bot_close_err = GrouchiBot(connect_db=True)
@@ -199,12 +203,14 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
         patch("core.lifecycle.clear_server_config_cache") as mock_err_clear_configs,
         patch("core.lifecycle.clear_user_timeout_cache") as mock_err_clear_timeouts,
         patch("core.lifecycle.clear_rotation_channel_cache") as mock_err_clear_channels,
+        patch("core.lifecycle.clear_sticky_board_store") as mock_err_clear_sticky,
         pytest.raises(RuntimeError, match="dispose failed"),
     ):
         await bot_close_err.close()
     mock_err_clear_configs.assert_called_once_with()
     mock_err_clear_timeouts.assert_called_once_with()
     mock_err_clear_channels.assert_called_once_with()
+    mock_err_clear_sticky.assert_called_once_with()
 
 
 async def test_close_still_closes_client_and_clears_state_when_alert_handler_aclose_raises():
@@ -262,6 +268,7 @@ async def test_setup_hook_daily_snapshot_flushes_swept_and_passive_metrics_in_si
         patch("core.bot.capture_bot_guild_snapshots", new=mock_snapshot),
         patch("core.lifecycle.flush_usage_metrics", new=mock_flush),
         patch("core.maintenance.sweep_expired_special_availability", new=mock_sweep),
+        patch("core.maintenance.prune_rotation_history", new=AsyncMock()),
     ):
         try:
             await bot.setup_hook()

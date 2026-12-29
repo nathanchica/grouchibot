@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from data.common.validators import ensure_utc_datetime
-from data.party.constants import PartyAccess, PartyCategory, PartyKind, PartyMembershipType
+from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party, PartyLeader, PartyMember
 from data.party.types import ExpiredPartyMembers, PartyListEntry, PartyRoleSnapshot, PartySummary
 from utils.types import UNSET, UnsetType
@@ -51,11 +51,8 @@ def _party_list_filters(
     exclude_alias: str | None,
     member_user_id: int | None,
     leader_user_id: int | None,
-    party_kind: PartyKind | None = PartyKind.STANDARD,
 ) -> list[ColumnElement[bool]]:
     filters: list[ColumnElement[bool]] = [Party.server_id == server_id]
-    if party_kind is not None:
-        filters.append(Party.party_kind == party_kind)
     if categories is not None:
         filters.append(Party.category.in_(list(dict.fromkeys(categories))))
     if alias_prefix:
@@ -168,7 +165,6 @@ async def count_parties(
     exclude_alias: str | None = None,
     member_user_id: int | None = None,
     leader_user_id: int | None = None,
-    party_kind: PartyKind | None = PartyKind.STANDARD,
 ) -> int:
     """Counts `parties` rows matching server, category, alias, and membership/leadership filters.
 
@@ -181,7 +177,6 @@ async def count_parties(
         exclude_alias: Optional lowercase alias to exclude.
         member_user_id: Optional user ID matching active members.
         leader_user_id: Optional user ID matching leaders (unioned with `member_user_id` if both).
-        party_kind: Optional `PartyKind` filter (defaults to standard parties; `None` includes all kinds).
 
     Returns:
         Total number of matching `Party` rows.
@@ -196,7 +191,6 @@ async def count_parties(
         exclude_alias=exclude_alias,
         member_user_id=member_user_id,
         leader_user_id=leader_user_id,
-        party_kind=party_kind,
     )
     statement = select(func.count()).select_from(Party).where(*filters)
     count = await session.scalar(statement)
@@ -215,7 +209,6 @@ async def select_parties_page(
     exclude_alias: str | None = None,
     member_user_id: int | None = None,
     leader_user_id: int | None = None,
-    party_kind: PartyKind | None = PartyKind.STANDARD,
 ) -> list[PartyListEntry]:
     """Selects one alphabetical (`alias` ascending) slice of `PartyListEntry` projections.
 
@@ -230,7 +223,6 @@ async def select_parties_page(
         exclude_alias: Optional lowercase alias to exclude.
         member_user_id: Optional user ID matching active members.
         leader_user_id: Optional user ID matching leaders (unioned with `member_user_id` if both).
-        party_kind: Optional `PartyKind` filter (defaults to standard parties; `None` includes all kinds).
 
     Returns:
         List of `PartyListEntry` rows ordered by `alias` ascending.
@@ -245,7 +237,6 @@ async def select_parties_page(
         exclude_alias=exclude_alias,
         member_user_id=member_user_id,
         leader_user_id=leader_user_id,
-        party_kind=party_kind,
     )
     statement = (
         select(
@@ -310,7 +301,6 @@ async def select_party_summary(
         Party.description,
         Party.role_id,
         Party.channel_id,
-        Party.party_kind,
         _active_member_count_subquery(curr_time=curr_time).label("member_count"),
         _ordered_leader_ids_subquery().label("leader_ids"),
     ).where(*filters)
@@ -329,7 +319,6 @@ async def select_party_summary(
         member_count=int(row.member_count or 0),
         role_id=int(row.role_id) if row.role_id is not None else None,
         channel_id=int(row.channel_id) if row.channel_id is not None else None,
-        party_kind=row.party_kind,
     )
 
 
@@ -477,9 +466,7 @@ async def select_party_role_snapshot(
         A `PartyRoleSnapshot`, or `None` if the party does not exist.
     """
     if not user_ids:
-        statement = select(Party.alias, Party.role_id, Party.party_kind).where(
-            Party.id == party_id, Party.server_id == server_id
-        )
+        statement = select(Party.alias, Party.role_id).where(Party.id == party_id, Party.server_id == server_id)
         row = (await session.execute(statement)).one_or_none()
         if row is None:
             return None
@@ -487,7 +474,6 @@ async def select_party_role_snapshot(
             alias=row.alias,
             role_id=int(row.role_id) if row.role_id is not None else None,
             active_member_ids=frozenset(),
-            party_kind=PartyKind(row.party_kind),
         )
 
     target_user_ids = list(dict.fromkeys(user_ids))
@@ -504,7 +490,6 @@ async def select_party_role_snapshot(
     statement = select(
         Party.alias,
         Party.role_id,
-        Party.party_kind,
         active_members_subquery.label("active_member_ids"),
     ).where(Party.id == party_id, Party.server_id == server_id)
     row = (await session.execute(statement)).one_or_none()
@@ -514,7 +499,6 @@ async def select_party_role_snapshot(
         alias=row.alias,
         role_id=int(row.role_id) if row.role_id is not None else None,
         active_member_ids=frozenset(int(uid) for uid in (row.active_member_ids or ())),
-        party_kind=PartyKind(row.party_kind),
     )
 
 
