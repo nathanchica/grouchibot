@@ -276,7 +276,7 @@ class RotationCog(
 
     @app_commands.command(
         name="cover",
-        description="Request immediate cover or release a future portion of your shift",
+        description="Request cover now or release a future part of your shift",
         extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
     )
     @app_commands.describe(
@@ -449,7 +449,7 @@ class RotationCog(
         extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL_IF_USER),
     )
     @app_commands.describe(
-        user="Optional server member to add immediately (omit to open the multi-user form)",
+        user="Optional server member to add right away (leave blank to open the multi-user form)",
     )
     async def add_rotation_member_slash(
         self,
@@ -632,11 +632,11 @@ class RotationCog(
 
     @slot.command(
         name="priority",
-        description="(Leader/Admin) Configure priority members for a map slot",
+        description="(Leader/Admin) Set priority members for a map slot",
         extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
     )
     @app_commands.describe(
-        slot="Map slot to configure priorities for (or <team>:<slot>)",
+        slot="Map slot to set priorities for (or <team>:<slot>)",
         team="Optional team filter when multiple teams share a slot name",
     )
     @app_commands.autocomplete(slot=_autocomplete_bound_slots, team=_autocomplete_bound_teams)
@@ -698,7 +698,7 @@ class RotationCog(
     @app_commands.describe(
         slot="Map slot to unassign (or <team>:<slot>)",
         when="Optional start time while running (e.g. now, in 2hrs, tomorrow 6pm; defaults to now)",
-        duration="Optional duration span to unassign while running (e.g. 1h, 60m, until 9:00)",
+        duration="Optional duration to unassign while running (e.g. 1h, 60m, until 9:00)",
         team="Optional team filter when multiple teams share a slot name",
     )
     @app_commands.autocomplete(slot=_autocomplete_bound_slots, team=_autocomplete_bound_teams)
@@ -724,7 +724,7 @@ class RotationCog(
 
     @slot.command(
         name="swap",
-        description="(Leader/Admin) Immediately swap active holders between two slots",
+        description="(Leader/Admin) Immediately swap active players between two slots",
         extras=slash_defer_extras(SlashDeferPolicy.PUBLIC_IN_RUNNING_ROTATION),
     )
     @app_commands.describe(
