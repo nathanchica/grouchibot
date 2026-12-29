@@ -44,6 +44,7 @@ from services.rotation_v2.slots import (
     add_slot,
     delete_slot,
     prepare_slot_delete,
+    prepare_slot_priority_editor,
     rename_slot,
     set_slot_priorities,
 )
@@ -637,3 +638,75 @@ async def test_slot_crud_priorities_and_last_slot_guard(monkeypatch: pytest.Monk
     assert clear_prio_res.priority_user_ids == ()
     assert clear_prio_res.slot.priority_user_ids == ()
     clear_prio_uow.structure.get_slot.assert_not_awaited()
+
+
+async def test_prepare_slot_priority_editor_auth_and_resolution() -> None:
+    rot = _rotation()
+    t1 = _team(rot.id, "ch19", sort_order=1)
+    t2 = _team(rot.id, "ch20", sort_order=2)
+    s1 = _slot(rot.id, t1.id, "Top", sort_order=1, priority_user_ids=(10, 20))
+    s2 = _slot(rot.id, t2.id, "Top", sort_order=1, priority_user_ids=(30,))
+
+    # Leader resolves multi-team slot via explicit team filter.
+    leader_uow = _make_uow(rotation=rot, teams=(t1, t2), slots=(s1, s2))
+    ctx = await prepare_slot_priority_editor(
+        server_id=100,
+        actor=RotationActor(user_id=1),
+        rotation=RotationRef.by_id(rot.id),
+        slot="Top",
+        team="ch20",
+        uow_factory=lambda: leader_uow,
+    )
+    assert ctx.rotation.id == rot.id
+    assert ctx.team.id == t2.id
+    assert ctx.slot.id == s2.id
+    assert ctx.priority_user_ids == (30,)
+    assert leader_uow.is_committed is False
+
+    # Server admin succeeds without being a rotation leader.
+    admin_uow = _make_uow(rotation=rot, teams=(t1,), slots=(s1,))
+    admin_ctx = await prepare_slot_priority_editor(
+        server_id=100,
+        actor=RotationActor(user_id=999, is_server_admin=True),
+        rotation=RotationRef.by_id(rot.id),
+        slot="Top",
+        uow_factory=lambda: admin_uow,
+    )
+    assert admin_ctx.priority_user_ids == (10, 20)
+
+    # Non-leader, non-admin is denied.
+    denied_uow = _make_uow(rotation=rot, teams=(t1,), slots=(s1,))
+    with pytest.raises(RotationV2ServiceError) as exc_denied:
+        await prepare_slot_priority_editor(
+            server_id=100,
+            actor=RotationActor(user_id=999, is_server_admin=False),
+            rotation=RotationRef.by_id(rot.id),
+            slot="Top",
+            uow_factory=lambda: denied_uow,
+        )
+    assert exc_denied.value.code is RotationV2ErrorCode.PERMISSION_DENIED
+
+    # Missing slot raises SLOT_NOT_FOUND.
+    missing_slot_uow = _make_uow(rotation=rot, teams=(t1,), slots=(s1,))
+    with pytest.raises(RotationV2ServiceError) as exc_slot:
+        await prepare_slot_priority_editor(
+            server_id=100,
+            actor=RotationActor(user_id=1),
+            rotation=RotationRef.by_id(rot.id),
+            slot="Missing",
+            uow_factory=lambda: missing_slot_uow,
+        )
+    assert exc_slot.value.code is RotationV2ErrorCode.SLOT_NOT_FOUND
+
+    # Missing team raises TEAM_NOT_FOUND.
+    missing_team_uow = _make_uow(rotation=rot, teams=(t1,), slots=(s1,))
+    with pytest.raises(RotationV2ServiceError) as exc_team:
+        await prepare_slot_priority_editor(
+            server_id=100,
+            actor=RotationActor(user_id=1),
+            rotation=RotationRef.by_id(rot.id),
+            slot="Top",
+            team="ch99",
+            uow_factory=lambda: missing_team_uow,
+        )
+    assert exc_team.value.code is RotationV2ErrorCode.TEAM_NOT_FOUND
