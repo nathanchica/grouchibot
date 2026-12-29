@@ -54,7 +54,7 @@ USER_CHARACTERS_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
 SERVER_CHARACTERS_LIST_TITLE: Final[str] = "## Server Characters"
 SERVER_CHARACTERS_HEADER_NAME_MAX_LENGTH: Final[int] = 100
 SERVER_CHARACTERS_EMPTY_MESSAGE: Final[str] = (
-    "No characters have been registered in this server yet.\nUse `/characters add <name>` to add one."
+    "No characters registered in this server yet.\nUse `/characters add <name>` to add one."
 )
 SERVER_CHARACTERS_PAGE_SIZE: Final[int] = DEFAULT_ROSTER_PAGE_SIZE
 UNREGISTERED_MEMBERS_LIST_TITLE: Final[str] = "## Unregistered Members"
@@ -64,8 +64,8 @@ UNREGISTERED_MEMBER_NAME_MAX_LENGTH: Final[int] = 32
 UNREGISTERED_MEMBERS_TIMEOUT_SECONDS: Final[float] = ROSTER_VIEW_TIMEOUT_SECONDS
 MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH: Final[int] = 100
 CHARACTER_REGISTER_CONFIRM_TIMEOUT_SECONDS: Final[float] = 60.0
-CHARACTER_REGISTER_CONFIRM_PROMPT: Final[str] = "Please confirm that this is your character"
-CHARACTER_REGISTER_CONFIRMED_MESSAGE: Final[str] = "Character successfully registered"
+CHARACTER_REGISTER_CONFIRM_PROMPT: Final[str] = "Is this your character?"
+CHARACTER_REGISTER_CONFIRMED_MESSAGE: Final[str] = "Character registered"
 CHARACTER_REGISTER_CANCELLED_MESSAGE: Final[str] = "Character registration cancelled"
 CHARACTER_REGISTER_TIMEOUT_MESSAGE: Final[str] = "Character registration timed out"
 CHARACTER_NOT_REGISTERED_MESSAGE: Final[str] = "That character is not registered."
@@ -122,21 +122,21 @@ def format_character_register_prompt(
     escaped_name = escape_discord_text(text=prepared.character_name, escape_brackets=True)
     target = f"<@{target_user_id}>" if target_user_id is not None else None
     confirm_line = (
-        f"Are you sure the name is correct and still want to register **{escaped_name}** to {target}?"
+        f"Double-check the spelling. Register **{escaped_name}** to {target} anyway?"
         if target is not None
-        else f"Are you sure you typed your character name correctly and still want to register **{escaped_name}**?"
+        else f"Double-check the spelling. Register **{escaped_name}** anyway?"
     )
     match prepared:
         case FoundCharacterRegistration():
             if target is not None:
-                return f"Please confirm that this is {target}'s character"
+                return f"Is this {target}'s character?"
             return CHARACTER_REGISTER_CONFIRM_PROMPT
         case MissingCharacterRegistration():
             owner_scope = "the character" if target is not None else "your character"
             return (
-                f"Character **{escaped_name}** was not found on ClassicRank. "
-                f"That character might not have been scanned yet, or {owner_scope} may be in a different world "
-                "(only Windia is currently supported).\n"
+                f"**{escaped_name}** wasn't found on ClassicRank. "
+                f"It might not be scanned yet, or {owner_scope} may be in another world "
+                "(only Windia is supported right now).\n"
                 f"{confirm_line}"
             )
         case UnavailableCharacterRegistration():
@@ -279,10 +279,10 @@ def format_server_characters_empty_text(
     if role_id is None and escaped_job is None:
         return SERVER_CHARACTERS_EMPTY_MESSAGE
     if role_id is not None and escaped_job is None:
-        return f"No registered characters were found for members with <@&{role_id}>."
+        return f"No registered characters for members with <@&{role_id}>."
     if role_id is None and escaped_job is not None:
-        return f"No registered **{escaped_job}** characters were found in this server."
-    return f"No registered **{escaped_job}** characters were found for members with <@&{role_id}>."
+        return f"No registered **{escaped_job}** characters in this server."
+    return f"No registered **{escaped_job}** characters for members with <@&{role_id}>."
 
 
 def build_server_characters_roster_entries(
@@ -327,7 +327,7 @@ def format_unregistered_members_empty_text(
     if member_cache_incomplete:
         if eligible_member_count <= 0:
             if role_id is not None:
-                return f"No cached members with <@&{role_id}> were found."
+                return f"No cached members have <@&{role_id}>."
             return "Could not load the server member list right now. Please try again shortly."
         if role_id is not None:
             return f"All cached members with <@&{role_id}> have registered a character."
@@ -335,8 +335,8 @@ def format_unregistered_members_empty_text(
 
     if eligible_member_count <= 0:
         if role_id is not None:
-            return f"No members with <@&{role_id}> were found."
-        return "No members were found in this server."
+            return f"No members have <@&{role_id}>."
+        return "No members found in this server."
     if role_id is not None:
         return f"All members with <@&{role_id}> have registered a character."
     return "All server members have registered a character."
@@ -433,7 +433,7 @@ def format_classicrank_error_message(*, error: ClassicRankError) -> str:
             if ctx.reason in {"empty", "not_a_string"}:
                 return "Please provide a character name to view."
             if ctx.reason == "whitespace":
-                return "Invalid character name: character names cannot contain spaces."
+                return "Character names can't contain spaces."
             if ctx.reason == "too_long":
                 return f"Character name must be {CLASSICRANK_CHARACTER_NAME_MAX_LENGTH} characters or fewer."
             if ctx.reason in {"unsafe_chars", "invalid_chars"}:
@@ -451,8 +451,8 @@ def format_classicrank_error_message(*, error: ClassicRankError) -> str:
             if ctx.retry_after_seconds is not None and 0 < ctx.retry_after_seconds <= 120:
                 secs = max(1, math.ceil(ctx.retry_after_seconds))
                 unit = "second" if secs == 1 else "seconds"
-                return f"ClassicRank is currently rate-limiting requests. Please try again in about {secs} {unit}."
-            return "ClassicRank is currently rate-limiting requests. Please try again later."
+                return f"ClassicRank is rate-limiting requests. Try again in about {secs} {unit}."
+            return "ClassicRank is rate-limiting requests. Try again later."
         case ClassicRankErrorCode.AUTH_FAILED:
             return "ClassicRank lookups are temporarily unavailable. Please try again later."
         case ClassicRankErrorCode.UPSTREAM_UNAVAILABLE:

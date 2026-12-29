@@ -162,7 +162,7 @@ class AvailabilityClearConfirmView(ViewContextMixin, discord.ui.LayoutView):
         self.disable_all()
         self.render_status_layout(
             title="Clear Timed Out",
-            body="Clear confirmation timed out. No changes were made to your saved availability.",
+            body="No changes were made to your saved availability.",
         )
         await safe_edit_layout_view(
             view=self,

@@ -50,7 +50,7 @@ AvailabilityModalKind = Literal["weekly", "special"]
 
 # Keep this notice free of backticks because modal tests parse every backtick span as a schedule example.
 ROTATION_CONTINUOUS_SHIFT_WARNING: Final[str] = (
-    "**Rotation notice:** Only list hours you can actively play continuously. "
+    "**Rotation notice:** Only list hours you can play straight through. "
     "Active rotations can schedule shifts across your entire listed window "
     f"(up to {MAX_SHIFT_DURATION_HOURS} hours per shift)."
 )

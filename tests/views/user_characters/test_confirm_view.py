@@ -140,7 +140,7 @@ def test_confirm_view_initial_renders_found_not_found_and_unavailable() -> None:
 
     # NOT_FOUND and UNAVAILABLE
     unverified_cases: tuple[tuple[PrepareAddUserCharacterResult, str], ...] = (
-        (MissingCharacterRegistration(character_name="Dark Knight"), "not found on ClassicRank"),
+        (MissingCharacterRegistration(character_name="Dark Knight"), "wasn't found on ClassicRank"),
         (UnavailableCharacterRegistration(character_name="Dark Knight"), "Could not fetch character info"),
     )
     for prepared, expected_snippet in unverified_cases:
@@ -157,7 +157,7 @@ def test_confirm_view_initial_renders_found_not_found_and_unavailable() -> None:
         text = _collect_text(view.container)
         assert "## Dark Knight" in text
         assert expected_snippet in text
-        assert "typed your character name correctly" in text
+        assert "Double-check the spelling. Register **Dark Knight** anyway?" in text
         assert view.content_length() < 4000
 
 
@@ -509,7 +509,7 @@ async def test_confirm_view_admin_target_registers_for_target_user(monkeypatch: 
     assert add_mock.await_args.kwargs["user"] is target
     assert add_mock.await_args.kwargs["actor"] is ix.user
     assert add_mock.await_args.kwargs["verify_target_member"] is True
-    assert "Character successfully registered to <@777>" in _collect_text(view.container)
+    assert "Character registered to <@777>" in _collect_text(view.container)
 
     # Admin cancel uses CALLER_ONLY_CONTROL_ERROR without running admin check
     admin_auth_mock.reset_mock()

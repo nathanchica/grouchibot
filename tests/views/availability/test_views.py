@@ -237,7 +237,7 @@ async def test_public_availability_view_privacy_localized_button_and_timeout(
     assert localized_paused_card.timeout is None
     assert _collect_buttons(localized_paused_card.container) == []
     localized_paused_text = _collect_text(localized_paused_card.container)
-    assert "> **Availabilities Paused**" in localized_paused_text
+    assert "> **Availability Paused**" in localized_paused_text
     assert "Click **Unpause** below to resume." not in localized_paused_text
     assert "**Thu, Dec 10** · Today\n**`6pm-11pm`**" in localized_paused_text
     assert "-# Times shown in EST (UTC-05:00) · Updated <t:" in localized_paused_text
@@ -276,7 +276,7 @@ async def test_public_availability_view_privacy_localized_button_and_timeout(
     assert paused_public_view.timeout is not None
     assert [b.label for b in _collect_buttons(paused_public_view.container)] == ["View in My Timezone"]
     paused_rendered = _collect_text(paused_public_view.container)
-    assert "> **Availabilities Paused**" in paused_rendered
+    assert "> **Availability Paused**" in paused_rendered
     assert "Click **Unpause** below to resume." not in paused_rendered
     assert "**Thu, Dec 10** · Today\n**`6pm-11pm`**" in paused_rendered
     assert "-# Times shown in UTC · Updated <t:" in paused_rendered
@@ -591,7 +591,7 @@ async def test_availability_view_pause_toggle_layout_and_admin_controls(
     assert isinstance(children[0], discord.ui.TextDisplay)
     assert isinstance(children[1], discord.ui.Separator) and children[1].visible is True
     assert isinstance(children[2], discord.ui.TextDisplay)
-    assert "> **Availabilities Paused**" in children[2].content
+    assert "> **Availability Paused**" in children[2].content
     assert "Your schedule is hidden" in children[2].content
     assert "Click **Unpause** below to resume." in children[2].content
     assert isinstance(children[3], discord.ui.TextDisplay)
@@ -644,7 +644,7 @@ async def test_availability_view_pause_toggle_layout_and_admin_controls(
     assert unpause_mock.await_args.kwargs["actor"] is toggle_ix.user
     assert paused_self_view.pause_button.label == "Pause"
     assert paused_self_view.pause_button.style is discord.ButtonStyle.secondary
-    assert "Availabilities Paused" not in _collect_text(paused_self_view.container)
+    assert "Availability Paused" not in _collect_text(paused_self_view.container)
     assert_non_pinging_view_edit(toggle_ix.edit_original_response, paused_self_view)
     toggle_ix.followup.send.assert_not_awaited()
 
@@ -812,7 +812,7 @@ async def test_availability_view_pause_edge_cases_errors_and_cleared_paused_card
     assert pause_mock.await_args.kwargs["verify_target_member"] is False
     assert active_self.pause_button.label == "Unpause"
     assert active_self.pause_button.style is discord.ButtonStyle.success
-    assert "> **Availabilities Paused**" in _collect_text(active_self.container)
+    assert "> **Availability Paused**" in _collect_text(active_self.container)
 
     # Stale self-card cleared elsewhere keeps view active with Edit enabled and Pause/Clear disabled.
     unpause_mock = AsyncMock(
@@ -915,7 +915,7 @@ async def test_availability_view_pause_edge_cases_errors_and_cleared_paused_card
     reload_fail_ix = make_view_interaction(guild_id=1, user_id=100)
     await admin_view.pause_button.callback(reload_fail_ix)
     reload_msg = reload_fail_ix.followup.send.await_args.args[0]
-    assert "Unpaused <@222>'s availabilities." in reload_msg
+    assert "Unpaused <@222>'s availability." in reload_msg
     assert "Their availability was updated, but I couldn't refresh the card above." in reload_msg
     reload_fail_ix.edit_original_response.assert_not_awaited()
 
@@ -928,7 +928,7 @@ async def test_availability_view_pause_edge_cases_errors_and_cleared_paused_card
     unchanged_reload_ix = make_view_interaction(guild_id=1, user_id=100)
     await admin_view.pause_button.callback(unchanged_reload_ix)
     unchanged_msg = unchanged_reload_ix.followup.send.await_args.args[0]
-    assert "<@222>'s availabilities are not currently paused." in unchanged_msg
+    assert "<@222>'s availability isn't paused." in unchanged_msg
     assert "couldn't refresh the card above" in unchanged_msg
     load_mock.side_effect = None
 

@@ -179,17 +179,17 @@ def format_availability_paused_banner(*, is_self: bool, can_unpause: bool) -> st
     """Formats the inline Discord blockquote alert banner shown on paused availability cards."""
     if can_unpause and is_self:
         return (
-            "> **Availabilities Paused**\n"
+            "> **Availability Paused**\n"
             "> Your schedule is hidden from party availability searches and rotations. "
             "Click **Unpause** below to resume."
         )
     if can_unpause:
         return (
-            "> **Availabilities Paused**\n"
+            "> **Availability Paused**\n"
             "> This schedule is hidden from party availability searches and rotations. "
             "Click **Unpause** below to resume."
         )
-    return "> **Availabilities Paused**\n> This schedule is hidden from party availability searches and rotations."
+    return "> **Availability Paused**\n> This schedule is hidden from party availability searches and rotations."
 
 
 def format_availability_view_self_instructions() -> str:
@@ -197,7 +197,7 @@ def format_availability_view_self_instructions() -> str:
     return (
         "Click **Edit Weekly** to change your recurring weekly availability\n"
         "**Edit Special** for specific dates or days off\n"
-        "**Pause** / **Unpause** to temporarily pause inclusion in scheduling systems\n"
+        "**Pause** / **Unpause** to hide your schedule from searches and rotations\n"
         "**Clear** to remove all saved hours"
     )
 
@@ -307,11 +307,11 @@ def format_availability_edit_confirm_prompt(*, prepared: PreparedAvailabilityEdi
     """Formats the confirmation prompt shown above the Confirm/Cancel buttons."""
     if isinstance(prepared, PreparedWeeklyAvailability):
         if prepared.weekly_windows:
-            return "Please confirm to replace your weekly availability with these hours."
-        return "Please confirm to clear your recurring weekly availability."
+            return "Replace your weekly availability with these hours?"
+        return "Clear your recurring weekly availability?"
     if prepared.overrides:
-        return "Please confirm to replace your special hours with these entries."
-    return "Please confirm to clear all your special hours."
+        return "Replace your special hours with these entries?"
+    return "Clear all your special hours?"
 
 
 def format_availability_edit_confirmed_message(
@@ -337,15 +337,12 @@ def format_availability_edit_confirmed_message(
         if result.changed:
             message = "Cleared all your special hours."
         else:
-            message = "You don't have any active special hours to update."
+            message = "You don't have any active special hours to clear."
     else:
         message = "Special hours saved." if result.changed else "Your special hours are unchanged."
 
     if result.availability.is_paused:
-        return (
-            f"{message}\n"
-            "Your availabilities are currently paused. Click **Unpause** on your availability card to resume."
-        )
+        return f"{message}\nYour availability is paused. Click **Unpause** on your availability card to resume."
     return message
 
 
@@ -382,7 +379,7 @@ def format_availability_clear_prompt(
             target_desc = format_english_list(items=parts) if parts else "any saved availability data"
             return (
                 "Clear All Availability?",
-                f"Are you sure you want to permanently clear {target_desc}? This cannot be undone.",
+                f"Are you sure you want to clear {target_desc}? This can't be undone.",
             )
         case AvailabilityClearScope.WEEKLY:
             note = f" Your **{override_count}** active {override_noun} will be kept." if override_count > 0 else ""
@@ -441,20 +438,20 @@ def format_availability_pause_toggle_confirmation(
     match result.outcome:
         case AvailabilityPauseOutcome.PAUSED:
             if is_admin_target:
-                return f"Paused {target_mention}'s availabilities."
-            return "Paused your availabilities."
+                return f"Paused {target_mention}'s availability."
+            return "Paused your availability."
         case AvailabilityPauseOutcome.ALREADY_PAUSED:
             if is_admin_target:
-                return f"{target_mention}'s availabilities are already paused."
-            return "Your availabilities are already paused."
+                return f"{target_mention}'s availability is already paused."
+            return "Your availability is already paused."
         case AvailabilityPauseOutcome.UNPAUSED:
             if is_admin_target:
-                return f"Unpaused {target_mention}'s availabilities."
-            return "Unpaused your availabilities."
+                return f"Unpaused {target_mention}'s availability."
+            return "Unpaused your availability."
         case AvailabilityPauseOutcome.NOT_PAUSED:
             if is_admin_target:
-                return f"{target_mention}'s availabilities are not currently paused."
-            return "Your availabilities are not currently paused."
+                return f"{target_mention}'s availability isn't paused."
+            return "Your availability isn't paused."
         case AvailabilityPauseOutcome.NO_AVAILABILITY:
             if target_user_id is not None:
                 return format_availability_not_set_message(target_user_id=target_user_id)
@@ -479,15 +476,15 @@ def format_availability_display_update_failed_message(
 def format_mention_availability_redirect_message(*, action: AvailabilityMentionAction) -> str:
     """Formats the mention-command notice directing users to `/availability` for availability edits."""
     if action == "edit":
-        return "Please use `/availability` and click **Edit Weekly** to edit your recurring weekly schedule."
+        return "Use `/availability` and click **Edit Weekly** to update your recurring schedule."
     if action == "special":
-        return "Please use `/availability` and click **Edit Special** to manage special hours and one-time dates."
+        return "Use `/availability` and click **Edit Special** to manage special hours and one-time dates."
     if action == "clear":
-        return "Please use `/availability` and click **Clear** to clear your saved availability."
+        return "Use `/availability` and click **Clear** to remove your saved availability."
     if action == "pause":
-        return "Please use `/availability` and click **Pause** to pause your availabilities."
+        return "Use `/availability` and click **Pause** to pause your availability."
     if action == "unpause":
-        return "Please use `/availability` and click **Unpause** to resume your availabilities."
+        return "Use `/availability` and click **Unpause** to resume your availability."
     return "Please use `/availability` to view and manage your availability."
 
 
@@ -512,7 +509,7 @@ def format_availability_parse_issue(*, issue: AvailabilityParseIssue) -> str:
 
     match issue.code:
         case AvailabilityParseIssueCode.EMPTY_RULE:
-            return f"{prefix}Rule segment is empty (remove extra commas or semicolons)."
+            return f"{prefix}Empty rule (remove extra commas or semicolons)."
         case AvailabilityParseIssueCode.SYNTAX_ERROR:
             if token_preview is not None:
                 return f"{prefix}Could not understand `{token_preview}`."
@@ -538,7 +535,7 @@ def format_availability_parse_issue(*, issue: AvailabilityParseIssue) -> str:
         case AvailabilityParseIssueCode.INVALID_GRANULARITY:
             if token_preview is not None:
                 return f"{prefix}Time `{token_preview}` must use `:00` or `:30` minutes."
-            return f"{prefix}Times must fall on `:00` or `:30` minute boundaries."
+            return f"{prefix}Times must use `:00` or `:30` minutes."
         case AvailabilityParseIssueCode.INVALID_START_2400:
             return f"{prefix}`24:00` can only be used as an end time; use `00:00` or `12am` to start at midnight."
         case AvailabilityParseIssueCode.MISSING_MERIDIEM:
@@ -560,14 +557,14 @@ def format_availability_parse_issue(*, issue: AvailabilityParseIssue) -> str:
         case AvailabilityParseIssueCode.UNAVAILABLE_KEYWORD_NOT_SUPPORTED:
             keyword = f"`{token_preview}`" if token_preview is not None else "unavailable keywords"
             return (
-                f"{prefix}{keyword} is not supported in weekly schedules; simply omit days you are unavailable "
-                "(or use **Edit Special** in `/availability` for specific dates off)."
+                f"{prefix}{keyword} isn't supported in weekly schedules. Omit days you're unavailable, "
+                "or use **Edit Special** in `/availability` for specific dates off."
             )
         case AvailabilityParseIssueCode.WEEKDAY_NOT_ALLOWED_IN_SPECIAL:
             label = f"`{token_preview}`" if token_preview is not None else "recurring weekdays"
             return (
-                f"{prefix}Recurring weekday expression {label} belongs in **Edit Weekly** (via `/availability`); "
-                "use specific calendar dates here (e.g. `Dec 18 6-11pm`)."
+                f"{prefix}Use **Edit Weekly** in `/availability` for recurring weekdays like {label}. "
+                "Enter specific calendar dates here (e.g. `Dec 18 6-11pm`)."
             )
         case AvailabilityParseIssueCode.AMBIGUOUS_NUMERIC_DATE:
             if token_preview is not None:
@@ -697,7 +694,7 @@ def format_availability_find_time_error(
                 return f"Please include a time unit with `{token_preview}` (e.g. `in 2hrs`, `in 30m`)."
             return "Please include a time unit (e.g. `in 2hrs`, `in 30m`)."
         case AvailabilityFindTimeReason.NON_POSITIVE_DURATION:
-            return "Relative time offset must be greater than zero (e.g. `in 2hrs`, `in 30m`)."
+            return "Duration after `in` must be greater than zero (e.g. `in 2hrs`, `in 30m`)."
         case AvailabilityFindTimeReason.DURATION_TOO_SHORT:
             min_seconds = context.limit if context.limit is not None else MIN_FIND_OFFSET_SECONDS
             if min_seconds % 60 == 0:
@@ -705,10 +702,10 @@ def format_availability_find_time_error(
                 unit_label = f"{mins} {'minute' if mins == 1 else 'minutes'}"
             else:
                 unit_label = f"{min_seconds} {'second' if min_seconds == 1 else 'seconds'}"
-            return f"Relative time offset must be at least {unit_label} (e.g. `in 30m`, `in 2hrs`)."
+            return f"Duration after `in` must be at least {unit_label} (e.g. `in 30m`, `in 2hrs`)."
         case AvailabilityFindTimeReason.DURATION_TOO_LONG:
             horizon = context.limit if context.limit is not None else AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS
-            return f"Relative time offset cannot be more than {_format_day_count(count=horizon)} ahead."
+            return f"Duration after `in` can't be more than {_format_day_count(count=horizon)} ahead."
         case _:
             assert_never(reason)
 
@@ -739,7 +736,7 @@ def format_availability_error_message(*, error: AvailabilityError) -> str:
                 noun = "issue" if remaining == 1 else "issues"
                 shown.append(f"...and {remaining} more {noun}.")
             body = "\n".join(shown)
-            return f"Could not save availability due to schedule errors:\n{body}"
+            return f"Couldn't save your availability:\n{body}"
         case AvailabilityErrorCode.INVALID_FIND_TIME:
             if ctx.find_reason is None:
                 raise TypeError(f"Unsupported availability error: {type(error).__name__} ({error.code!r})")
@@ -769,7 +766,7 @@ def format_availability_error_message(*, error: AvailabilityError) -> str:
             limit = ctx.limit if ctx.limit is not None else USER_MAX_AVAILABILITY_OVERRIDES
             return (
                 f"You can keep at most {limit} active special-hour dates at a time. "
-                "Remove or wait for existing dates to expire before adding more."
+                "Remove some existing dates or wait for them to expire before adding more."
             )
         case AvailabilityErrorCode.INVALID_CLEAR_SCOPE:
             if ctx.token:

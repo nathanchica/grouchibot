@@ -108,8 +108,8 @@ async def test_noreg_view_validation_empty_single_and_worst_case() -> None:
 
     # Empty states distinguish 0 eligible members from all registered, with and without a role filter.
     for role_id, eligible, expected_empty in (
-        (None, 0, "No members were found in this server."),
-        (500, 0, "No members with <@&500> were found."),
+        (None, 0, "No members found in this server."),
+        (500, 0, "No members have <@&500>."),
         (None, 3, "All server members have registered a character."),
         (500, 3, "All members with <@&500> have registered a character."),
     ):
@@ -152,7 +152,7 @@ async def test_noreg_view_validation_empty_single_and_worst_case() -> None:
     # Incomplete member cache shows a caveat subtext line and cached wording for empty states.
     for role_id, eligible, expected_empty in (
         (None, 0, "Could not load the server member list right now. Please try again shortly."),
-        (500, 0, "No cached members with <@&500> were found."),
+        (500, 0, "No cached members have <@&500>."),
         (None, 3, "All cached server members have registered a character."),
         (500, 3, "All cached members with <@&500> have registered a character."),
     ):
