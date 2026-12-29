@@ -113,6 +113,16 @@ class DeleteSlotResult:
 
 
 @dataclass(frozen=True, slots=True)
+class SlotPriorityEditorContext:
+    """Authorized slot snapshot used to pre-populate the priority member editor."""
+
+    rotation: RotationRecord
+    team: RotationTeamRecord
+    slot: RotationSlotRecord
+    priority_user_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class UpdateSlotPrioritiesResult:
     """Outcome of replacing a slot's priority roster members."""
 
@@ -677,6 +687,56 @@ async def delete_slot(
         operation_name="rotation_v2.delete_slot",
     )
     return replace(result, effect_result=effect_result)
+
+
+async def prepare_slot_priority_editor(
+    *,
+    server_id: int,
+    actor: RotationActor,
+    rotation: RotationRef,
+    slot: SlotRef | str,
+    team: TeamRef | str | None = None,
+    uow_factory: RotationUnitOfWorkFactory | None = None,
+) -> SlotPriorityEditorContext:
+    """Loads an authorized slot and its saved priority pool for opening the priority editor."""
+    build_get_rotation_input(server_id=server_id, ref=rotation)
+
+    async def _operation(uow: RotationUnitOfWork) -> SlotPriorityEditorContext:
+        loaded = await resolve_rotation_in_uow(
+            uow=uow,
+            server_id=server_id,
+            ref=rotation,
+            lock=False,
+            action="slot_priority",
+        )
+        await ensure_leader_or_admin_in_uow(
+            uow=uow,
+            rotation=loaded,
+            actor=actor,
+            action="slot_priority",
+        )
+        teams = await uow.structure.list_teams(server_id=server_id, rotation_id=loaded.id)
+        slots = await uow.structure.list_slots(server_id=server_id, rotation_id=loaded.id)
+        target_team, target_slot = resolve_slot_from_lists(
+            teams=teams,
+            slots=slots,
+            slot=slot,
+            team=team,
+            alias=loaded.alias,
+        )
+        return SlotPriorityEditorContext(
+            rotation=loaded,
+            team=target_team,
+            slot=target_slot,
+            priority_user_ids=target_slot.priority_user_ids,
+        )
+
+    return await run_uow_with_retry(
+        _operation,
+        uow_factory=uow_factory,
+        idempotent=True,
+        operation_name="rotation_v2.prepare_slot_priority_editor",
+    )
 
 
 async def set_slot_priorities(
