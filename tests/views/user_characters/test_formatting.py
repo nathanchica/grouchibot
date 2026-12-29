@@ -521,7 +521,7 @@ def test_format_classicrank_error_message_exhaustive() -> None:
     )
     assert (
         format_classicrank_error_message(error=ClassicRankError.invalid_name(name="Dark Knight", reason="whitespace"))
-        == "Invalid character name: character names cannot contain spaces."
+        == "Character names can't contain spaces."
     )
     assert (
         format_classicrank_error_message(error=ClassicRankError.invalid_name(name="x" * 30, reason="too_long"))
@@ -556,16 +556,16 @@ def test_format_classicrank_error_message_exhaustive() -> None:
 
     assert (
         format_classicrank_error_message(error=ClassicRankError.rate_limited(retry_after_seconds=0.4))
-        == "ClassicRank is currently rate-limiting requests. Please try again in about 1 second."
+        == "ClassicRank is rate-limiting requests. Try again in about 1 second."
     )
     assert (
         format_classicrank_error_message(error=ClassicRankError.rate_limited(retry_after_seconds=45.2))
-        == "ClassicRank is currently rate-limiting requests. Please try again in about 46 seconds."
+        == "ClassicRank is rate-limiting requests. Try again in about 46 seconds."
     )
     for retry_after in (121.0, 0.0, None):
         assert (
             format_classicrank_error_message(error=ClassicRankError.rate_limited(retry_after_seconds=retry_after))
-            == "ClassicRank is currently rate-limiting requests. Please try again later."
+            == "ClassicRank is rate-limiting requests. Try again later."
         )
 
     assert (
@@ -606,17 +606,17 @@ def test_format_unverified_character_header_and_register_prompt() -> None:
 
     not_found_prepared = MissingCharacterRegistration(character_name="[Ghost]* @here")
     not_found_prompt = format_character_register_prompt(prepared=not_found_prepared)
-    assert "not found on ClassicRank" in not_found_prompt
-    assert "might not have been scanned yet" in not_found_prompt
-    assert "only Windia is currently supported" in not_found_prompt
-    assert "typed your character name correctly" in not_found_prompt
+    assert "wasn't found on ClassicRank" in not_found_prompt
+    assert "might not be scanned yet" in not_found_prompt
+    assert "only Windia is supported right now" in not_found_prompt
+    assert "Double-check the spelling" in not_found_prompt
     assert "**\\[Ghost\\]\\* @\u200bhere**" in not_found_prompt
     assert "@here" not in not_found_prompt
 
     unavailable_prepared = UnavailableCharacterRegistration(character_name="Dark Knight")
     unavailable_prompt = format_character_register_prompt(prepared=unavailable_prepared)
     assert "Could not fetch character info for **Dark Knight** from ClassicRank right now." in unavailable_prompt
-    assert "typed your character name correctly" in unavailable_prompt
+    assert "Double-check the spelling" in unavailable_prompt
 
 
 def test_admin_target_formatting_variants() -> None:
@@ -625,8 +625,8 @@ def test_admin_target_formatting_variants() -> None:
         character=UserCharacter(id=1, user_id=5, name="Hero", normalized_name="hero", created_at=t0),
     )
     assert format_character_removed_message(result=removed, target_user_id=5) == "Removed character **Hero** from <@5>."
-    assert format_character_registered_message() == "Character successfully registered"
-    assert format_character_registered_message(target_user_id=5) == "Character successfully registered to <@5>"
+    assert format_character_registered_message() == "Character registered"
+    assert format_character_registered_message(target_user_id=5) == "Character registered to <@5>"
 
     found = FoundCharacterRegistration(
         character_name="Hero",
@@ -636,15 +636,13 @@ def test_admin_target_formatting_variants() -> None:
             source=ClassicRankLookupSource.API,
         ),
     )
-    assert format_character_register_prompt(prepared=found, target_user_id=5) == (
-        "Please confirm that this is <@5>'s character"
-    )
+    assert format_character_register_prompt(prepared=found, target_user_id=5) == "Is this <@5>'s character?"
     for unverified in (
         MissingCharacterRegistration(character_name="Hero"),
         UnavailableCharacterRegistration(character_name="Hero"),
     ):
         prompt = format_character_register_prompt(prepared=unverified, target_user_id=5)
-        assert prompt.endswith("still want to register **Hero** to <@5>?")
+        assert prompt.endswith("Register **Hero** to <@5> anyway?")
         assert "your character" not in prompt
 
     def err(code: UserCharactersErrorCode, **kw: Any) -> UserCharactersError:
@@ -794,17 +792,17 @@ def test_format_server_characters_list_header() -> None:
     )
     assert format_server_characters_empty_text() == SERVER_CHARACTERS_EMPTY_MESSAGE
     filtered_empty = format_server_characters_empty_text(role_id=777)
-    assert filtered_empty == "No registered characters were found for members with <@&777>."
+    assert filtered_empty == "No registered characters for members with <@&777>."
     assert "\u2014" not in filtered_empty
     assert format_server_characters_empty_text(job_family="   ") == SERVER_CHARACTERS_EMPTY_MESSAGE
     job_empty = format_server_characters_empty_text(job_family="Bowman")
-    assert job_empty == "No registered **Bowman** characters were found in this server."
+    assert job_empty == "No registered **Bowman** characters in this server."
     assert "\u2014" not in job_empty
     combined_empty = format_server_characters_empty_text(role_id=777, job_family="Bowman")
-    assert combined_empty == "No registered **Bowman** characters were found for members with <@&777>."
+    assert combined_empty == "No registered **Bowman** characters for members with <@&777>."
     assert "\u2014" not in combined_empty
     escaped_empty = format_server_characters_empty_text(job_family="[Pirate]*\n@here")
-    assert escaped_empty == "No registered **\\[Pirate\\]\\* @\u200bhere** characters were found in this server."
+    assert escaped_empty == "No registered **\\[Pirate\\]\\* @\u200bhere** characters in this server."
 
 
 def test_unregistered_members_formatting_helpers() -> None:
@@ -820,11 +818,9 @@ def test_unregistered_members_formatting_helpers() -> None:
     assert "\u2014" not in incomplete_role_header
 
     assert format_unregistered_members_empty_text(role_id=None, eligible_member_count=0) == (
-        "No members were found in this server."
+        "No members found in this server."
     )
-    assert format_unregistered_members_empty_text(role_id=500, eligible_member_count=0) == (
-        "No members with <@&500> were found."
-    )
+    assert format_unregistered_members_empty_text(role_id=500, eligible_member_count=0) == ("No members have <@&500>.")
     assert format_unregistered_members_empty_text(role_id=None, eligible_member_count=4) == (
         "All server members have registered a character."
     )
@@ -833,7 +829,7 @@ def test_unregistered_members_formatting_helpers() -> None:
     )
     for role_id, eligible, expected in (
         (None, 0, "Could not load the server member list right now. Please try again shortly."),
-        (500, 0, "No cached members with <@&500> were found."),
+        (500, 0, "No cached members have <@&500>."),
         (None, 4, "All cached server members have registered a character."),
         (500, 4, "All cached members with <@&500> have registered a character."),
     ):

@@ -250,7 +250,7 @@ def test_format_availability_timezone_label_header_empty_and_footer_privacy() ->
     assert instructions.splitlines() == [
         "Click **Edit Weekly** to change your recurring weekly availability",
         "**Edit Special** for specific dates or days off",
-        "**Pause** / **Unpause** to temporarily pause inclusion in scheduling systems",
+        "**Pause** / **Unpause** to hide your schedule from searches and rotations",
         "**Clear** to remove all saved hours",
     ]
 
@@ -319,20 +319,20 @@ def test_format_availability_timezone_label_header_empty_and_footer_privacy() ->
         == f"-# Times shown in PST (UTC-08:00) · Updated <t:{int(now_utc.timestamp())}:R>"
     )
     assert formatting.format_availability_paused_banner(is_self=True, can_unpause=True) == (
-        "> **Availabilities Paused**\n"
+        "> **Availability Paused**\n"
         "> Your schedule is hidden from party availability searches and rotations. "
         "Click **Unpause** below to resume."
     )
     assert formatting.format_availability_paused_banner(is_self=False, can_unpause=True) == (
-        "> **Availabilities Paused**\n"
+        "> **Availability Paused**\n"
         "> This schedule is hidden from party availability searches and rotations. "
         "Click **Unpause** below to resume."
     )
     assert formatting.format_availability_paused_banner(is_self=False, can_unpause=False) == (
-        "> **Availabilities Paused**\n> This schedule is hidden from party availability searches and rotations."
+        "> **Availability Paused**\n> This schedule is hidden from party availability searches and rotations."
     )
     assert formatting.format_availability_paused_banner(is_self=True, can_unpause=False) == (
-        "> **Availabilities Paused**\n> This schedule is hidden from party availability searches and rotations."
+        "> **Availability Paused**\n> This schedule is hidden from party availability searches and rotations."
     )
 
 
@@ -388,23 +388,23 @@ def test_format_mutation_feedback_clear_and_redirect_messages() -> None:
 
     assert (
         formatting.format_mention_availability_redirect_message(action="edit")
-        == "Please use `/availability` and click **Edit Weekly** to edit your recurring weekly schedule."
+        == "Use `/availability` and click **Edit Weekly** to update your recurring schedule."
     )
     assert (
         formatting.format_mention_availability_redirect_message(action="special")
-        == "Please use `/availability` and click **Edit Special** to manage special hours and one-time dates."
+        == "Use `/availability` and click **Edit Special** to manage special hours and one-time dates."
     )
     assert (
         formatting.format_mention_availability_redirect_message(action="clear")
-        == "Please use `/availability` and click **Clear** to clear your saved availability."
+        == "Use `/availability` and click **Clear** to remove your saved availability."
     )
     assert (
         formatting.format_mention_availability_redirect_message(action="pause")
-        == "Please use `/availability` and click **Pause** to pause your availabilities."
+        == "Use `/availability` and click **Pause** to pause your availability."
     )
     assert (
         formatting.format_mention_availability_redirect_message(action="unpause")
-        == "Please use `/availability` and click **Unpause** to resume your availabilities."
+        == "Use `/availability` and click **Unpause** to resume your availability."
     )
     assert (
         formatting.format_mention_availability_redirect_message(action="view")
@@ -417,17 +417,17 @@ def test_format_availability_pause_toggle_confirmation_and_refresh_failure() -> 
     snap_unpaused = UserAvailabilitySnapshot(user_id=100, is_paused=False)
 
     self_expected = {
-        AvailabilityPauseOutcome.PAUSED: "Paused your availabilities.",
-        AvailabilityPauseOutcome.ALREADY_PAUSED: "Your availabilities are already paused.",
-        AvailabilityPauseOutcome.UNPAUSED: "Unpaused your availabilities.",
-        AvailabilityPauseOutcome.NOT_PAUSED: "Your availabilities are not currently paused.",
+        AvailabilityPauseOutcome.PAUSED: "Paused your availability.",
+        AvailabilityPauseOutcome.ALREADY_PAUSED: "Your availability is already paused.",
+        AvailabilityPauseOutcome.UNPAUSED: "Unpaused your availability.",
+        AvailabilityPauseOutcome.NOT_PAUSED: "Your availability isn't paused.",
         AvailabilityPauseOutcome.NO_AVAILABILITY: "You haven't set any availability yet.",
     }
     admin_expected = {
-        AvailabilityPauseOutcome.PAUSED: "Paused <@222>'s availabilities.",
-        AvailabilityPauseOutcome.ALREADY_PAUSED: "<@222>'s availabilities are already paused.",
-        AvailabilityPauseOutcome.UNPAUSED: "Unpaused <@222>'s availabilities.",
-        AvailabilityPauseOutcome.NOT_PAUSED: "<@222>'s availabilities are not currently paused.",
+        AvailabilityPauseOutcome.PAUSED: "Paused <@222>'s availability.",
+        AvailabilityPauseOutcome.ALREADY_PAUSED: "<@222>'s availability is already paused.",
+        AvailabilityPauseOutcome.UNPAUSED: "Unpaused <@222>'s availability.",
+        AvailabilityPauseOutcome.NOT_PAUSED: "<@222>'s availability isn't paused.",
         AvailabilityPauseOutcome.NO_AVAILABILITY: "<@222> hasn't set their availability yet.",
     }
 
@@ -487,7 +487,7 @@ def test_format_availability_edit_confirmation_helpers() -> None:
     assert "/week" not in weekly_preview
     assert "- **Mon-Tue:** 6:00 PM - 11:00 PM" in weekly_preview
     assert "- **Sat:** All day" in weekly_preview
-    assert "replace your weekly availability" in formatting.format_availability_edit_confirm_prompt(
+    assert "Replace your weekly availability" in formatting.format_availability_edit_confirm_prompt(
         prepared=prepared_weekly
     )
     assert "Weekly availability update cancelled" in formatting.format_availability_edit_cancelled_message(
@@ -505,7 +505,7 @@ def test_format_availability_edit_confirmation_helpers() -> None:
     empty_weekly_preview = formatting.format_availability_edit_preview_body(prepared=prepared_weekly_empty)
     assert "clear your weekly availability" in empty_weekly_preview
     assert "\u2014" not in empty_weekly_preview
-    assert "clear your recurring weekly availability" in formatting.format_availability_edit_confirm_prompt(
+    assert "Clear your recurring weekly availability" in formatting.format_availability_edit_confirm_prompt(
         prepared=prepared_weekly_empty
     )
 
@@ -536,7 +536,7 @@ def test_format_availability_edit_confirmation_helpers() -> None:
         ),
     ) == (
         "Weekly availability saved.\n"
-        "Your availabilities are currently paused. Click **Unpause** on your availability card to resume."
+        "Your availability is paused. Click **Unpause** on your availability card to resume."
     )
     assert (
         formatting.format_availability_edit_confirmed_message(
@@ -624,7 +624,7 @@ def test_format_availability_edit_confirmation_helpers() -> None:
     assert "- **Dec 19** (Replace): 8:00 AM for 24h" in special_preview
     assert "- **Dec 20** (Replace): All day" in special_preview
     assert "- **Dec 24-25** (Day off)" in special_preview
-    assert "replace your special hours" in formatting.format_availability_edit_confirm_prompt(prepared=prepared_special)
+    assert "Replace your special hours" in formatting.format_availability_edit_confirm_prompt(prepared=prepared_special)
     assert "Special hours update cancelled" in formatting.format_availability_edit_cancelled_message(
         prepared=prepared_special
     )
@@ -650,7 +650,7 @@ def test_format_availability_edit_confirmation_helpers() -> None:
     empty_special_preview = formatting.format_availability_edit_preview_body(prepared=prepared_special_empty)
     assert "clear all your special hours" in empty_special_preview
     assert "\u2014" not in empty_special_preview
-    assert "clear all your special hours" in formatting.format_availability_edit_confirm_prompt(
+    assert "Clear all your special hours" in formatting.format_availability_edit_confirm_prompt(
         prepared=prepared_special_empty
     )
 
@@ -709,7 +709,7 @@ def test_format_availability_edit_confirmation_helpers() -> None:
                 changed=False,
             ),
         )
-        == "You don't have any active special hours to update."
+        == "You don't have any active special hours to clear."
     )
 
 

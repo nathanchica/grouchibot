@@ -156,11 +156,7 @@ class AvailabilityEditLauncherView(ViewContextMixin, discord.ui.LayoutView):
         self.disable_all()
         self.stop()
         title = "Availability Updated" if result.changed else "No Changes Made"
-        body = (
-            "Your availability has been updated."
-            if result.changed
-            else "No changes were made to your saved availability."
-        )
+        body = "Your changes are saved." if result.changed else "Your availability stayed the same."
         self.render_status_layout(title=title, body=body)
         await safe_edit_layout_view(
             view=self,
@@ -182,7 +178,7 @@ class AvailabilityEditLauncherView(ViewContextMixin, discord.ui.LayoutView):
         self.disable_all()
         self.render_status_layout(
             title="Edit Timed Out",
-            body="Edit prompt timed out. No changes were made to your saved availability.",
+            body="No changes were made to your saved availability.",
         )
         await safe_edit_layout_view(
             view=self,
