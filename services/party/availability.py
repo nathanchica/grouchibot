@@ -1,12 +1,10 @@
 import asyncio
 import logging
 from collections.abc import Mapping
-from typing import assert_never
 
 import discord
 
 from data.common.validators import ensure_utc_datetime
-from data.party.constants import PartyKind
 from data.party.mutations import delete_expired_party_members
 from data.party.queries import get_party
 from data.party.types import ExpiredPartyMembers
@@ -22,7 +20,6 @@ from services.classicrank.types import ClassicRankBatchLookupResult
 from services.common import resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.party.common import (
-    ensure_standard_party,
     normalize_party_lookup_args,
     raise_party_read_not_found,
     to_party_ctx,
@@ -31,7 +28,6 @@ from services.party.queries import build_party_summary
 from services.party.role_sync import unassign_expired_entries_reconciled
 from services.party.types import AvailablePartyMemberEntry, PartyAvailabilityResult, PartyRef
 from utils.user import resolve_display_names
-from utils.validation import is_enum_member
 
 logger = logging.getLogger(__name__)
 
@@ -86,12 +82,8 @@ async def load_party_availability(
     raw_when: str | None = None,
     lookahead_days: int = AVAILABILITY_FIND_LOOKAHEAD_DAYS,
     existing_display_names: Mapping[str, str] | None = None,
-    expected_party_kind: PartyKind = PartyKind.STANDARD,
 ) -> PartyAvailabilityResult:
     """Finds active party members available at `<when>` (defaulting to now), sorted by character level."""
-    # Reject invalid party-kind inputs before querying user settings or the database.
-    if not is_enum_member(expected_party_kind, PartyKind):
-        raise ValueError(f"Unsupported expected_party_kind: {expected_party_kind!r}")
     requester_id = resolve_user_target_id(target=requester)
     lookahead = require_positive_int(value=lookahead_days, name="lookahead_days")
     normalized_oid, validated_alias = normalize_party_lookup_args(party=party)
@@ -121,32 +113,16 @@ async def load_party_availability(
             alias=validated_alias,
             role_warnings=(),
         )
-    # Enforce the expected party kind so standard and rotation lookups stay isolated.
-    match expected_party_kind:
-        case PartyKind.STANDARD:
-            ensure_standard_party(party=loaded_party, action="availability")
-        case PartyKind.ROTATION:
-            if loaded_party.party_kind != PartyKind.ROTATION:
-                raise_party_read_not_found(
-                    ctx=party_ctx,
-                    party_oid=normalized_oid,
-                    alias=validated_alias,
-                    role_warnings=(),
-                )
-        case _:
-            assert_never(expected_party_kind)
 
     expired_out: list[ExpiredPartyMembers] = []
-    # Only standard parties can have temporary members that expire.
-    if loaded_party.party_kind == PartyKind.STANDARD:
-        async with party_ctx.locks.acquire((party_ctx.guild_id, str(loaded_party.id))):
-            prune_res = await delete_expired_party_members(
-                curr_time=curr_time,
-                server_id=party_ctx.guild_id,
-                party_id=loaded_party.id,
-            )
-        if prune_res.expired_by_party:
-            expired_out.extend(prune_res.expired_by_party)
+    async with party_ctx.locks.acquire((party_ctx.guild_id, str(loaded_party.id))):
+        prune_res = await delete_expired_party_members(
+            curr_time=curr_time,
+            server_id=party_ctx.guild_id,
+            party_id=loaded_party.id,
+        )
+    if prune_res.expired_by_party:
+        expired_out.extend(prune_res.expired_by_party)
 
     role_warnings = await unassign_expired_entries_reconciled(
         ctx=party_ctx,

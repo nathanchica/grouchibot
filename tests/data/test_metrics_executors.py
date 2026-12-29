@@ -25,7 +25,6 @@ from data.metrics.executors import (
 )
 from data.metrics.models import UsageDailyActor, UsageDailyCounter, UsageDailySnapshot
 from data.metrics.types import ActorActivityInput, ActorDayRecord, CounterIncrementInput, GuildSnapshotInput
-from data.party.constants import PartyKind
 from tests.data.helpers import compile_pg
 
 
@@ -121,12 +120,6 @@ async def test_upsert_daily_snapshot_rows_aggregates_party_and_config_state():
         curr_time=curr_time,
     )
     assert inserted == 2
-    party_count_sql, party_count_params = compile_pg(session.execute.await_args_list[0].args[0])
-    assert "parties.party_kind =" in party_count_sql
-    assert PartyKind.STANDARD in party_count_params.values()
-    member_count_sql, member_count_params = compile_pg(session.execute.await_args_list[1].args[0])
-    assert "parties.party_kind =" in member_count_sql
-    assert PartyKind.STANDARD in member_count_params.values()
     upsert_sql, upsert_params = compile_pg(session.execute.await_args_list[2].args[0])
     assert "INSERT INTO usage_daily_snapshots" in upsert_sql
     assert "ON CONFLICT (day, server_id) DO UPDATE" in upsert_sql
@@ -230,12 +223,6 @@ async def test_select_usage_counters_actors_snapshots_and_domain_totals():
     assert domain_totals.avg_fame_message_joins == 1.5
     assert domain_totals.active_parties_by_category == (("boss", 2),)
     assert domain_totals.active_party_members == 9
-    party_cat_sql, party_cat_params = compile_pg(session.execute.await_args_list[3].args[0])
-    assert "parties.party_kind =" in party_cat_sql
-    assert PartyKind.STANDARD in party_cat_params.values()
-    member_totals_sql, member_totals_params = compile_pg(session.scalar.await_args.args[0])
-    assert "parties.party_kind =" in member_totals_sql
-    assert PartyKind.STANDARD in member_totals_params.values()
 
 
 async def test_upsert_daily_actor_rows_preserves_first_seen_at_and_chunks_large_batches():

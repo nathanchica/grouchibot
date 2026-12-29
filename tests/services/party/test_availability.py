@@ -43,7 +43,6 @@ from tests.services.party.helpers import (
     USER_2_ID,
     USER_3_ID,
     USER_4_ID,
-    assert_party_error_context,
     make_member,
     make_party_ctx,
     make_role_obj,
@@ -544,85 +543,3 @@ async def test_load_party_availability_enrichment_sorting_and_classicrank_fallba
         # User 70 (no char) stays last; remaining sorted by extends_beyond + remaining desc
         assert [e.user_id for e in degraded.entries] == [30, 60, 20, 40, 10, 50, 70]
         assert degraded.entries[1].character_name == "CharFrank"
-
-
-async def test_load_party_availability_party_kind_guards(monkeypatch: pytest.MonkeyPatch) -> None:
-    from data.party.constants import PartyKind
-
-    curr_time = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
-    store = patch_party_data_store(monkeypatch)
-
-    std_party = make_party(
-        server_id=GUILD_ID,
-        name="Standard",
-        alias="std",
-        party_kind=PartyKind.STANDARD,
-        members=(make_party_member(user_id=10),),
-    )
-    rot_party = make_party(
-        server_id=GUILD_ID,
-        name="Grind",
-        alias="grind",
-        party_kind=PartyKind.ROTATION,
-        channel_id=777002,
-        members=(make_party_member(user_id=10),),
-    )
-    store.parties[std_party.id] = std_party
-    store.parties[rot_party.id] = rot_party
-
-    get_settings_mock = AsyncMock(return_value=UserSettings(user_id=10, timezone="UTC"))
-    monkeypatch.setattr(party_availability, "get_user_settings", get_settings_mock)
-    monkeypatch.setattr(
-        party_availability,
-        "resolve_available_users_at_utc",
-        AsyncMock(return_value=[]),
-    )
-
-    # Default expected_party_kind=STANDARD rejects rotation parties with ROTATION_PARTY
-    with pytest.raises(PartyError) as rot_exc:
-        await party_availability.load_party_availability(
-            ctx=make_party_ctx(curr_time=curr_time),
-            requester=10,
-            party=PartyByAlias("grind"),
-        )
-    assert rot_exc.value.code is PartyErrorCode.ROTATION_PARTY
-    rot_ctx = assert_party_error_context(rot_exc.value)
-    assert rot_ctx.action == "availability"
-    assert rot_ctx.channel_id == "777002"
-
-    # expected_party_kind=ROTATION succeeds for rotation (no temp pruning) and rejects standard as not_found
-    prune_mock = AsyncMock()
-    monkeypatch.setattr(party_availability, "delete_expired_party_members", prune_mock)
-
-    rot_res = await party_availability.load_party_availability(
-        ctx=make_party_ctx(curr_time=curr_time),
-        requester=10,
-        party=PartyById(rot_party.id),
-        expected_party_kind=PartyKind.ROTATION,
-    )
-    assert rot_res.summary.party_id == rot_party.id
-    assert rot_res.summary.party_kind is PartyKind.ROTATION
-    prune_mock.assert_not_awaited()
-
-    with pytest.raises(PartyError) as std_exc:
-        await party_availability.load_party_availability(
-            ctx=make_party_ctx(curr_time=curr_time),
-            requester=10,
-            party=PartyByAlias("std"),
-            expected_party_kind=PartyKind.ROTATION,
-        )
-    assert std_exc.value.code is PartyErrorCode.PARTY_NOT_FOUND
-
-    # Raw strings and invalid party kinds are rejected before querying settings or parties.
-    get_settings_mock.reset_mock()
-    store.get_party_calls.clear()
-    for bad_kind in ("rotation", "rotatoin"):
-        with pytest.raises(ValueError, match="Unsupported expected_party_kind"):
-            await party_availability.load_party_availability(
-                ctx=make_party_ctx(curr_time=curr_time),
-                requester=10,
-                party=PartyByAlias("grind"),
-                expected_party_kind=bad_kind,  # type: ignore[arg-type]
-            )
-    get_settings_mock.assert_not_awaited()
-    assert store.get_party_calls == []

@@ -25,8 +25,9 @@ from data.metrics.constants import (
     autocomplete_metric_key,
     slash_command_metric_key,
 )
-from data.rotation.cache import peek_cached_channel_binding
-from data.rotation.types import CachedChannelBinding
+from data.rotation_v2.cache import get_rotation_channel_cache
+from data.rotation_v2.constants import RotationStatus
+from data.rotation_v2.types import CachedRotationChannelBinding
 from handlers.common import get_command_metric_outcome
 from services.common import (
     AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS,
@@ -110,13 +111,13 @@ class GrouchiCommandTree(app_commands.CommandTree):
         )
 
     @staticmethod
-    def _peek_interaction_channel_binding(*, interaction: discord.Interaction) -> CachedChannelBinding | None:
+    def _peek_interaction_channel_binding(*, interaction: discord.Interaction) -> CachedRotationChannelBinding | None:
         """Looks up the interaction's channel binding in memory with zero database queries."""
         guild_id = resolve_guild_id(interaction)
         channel_id = resolve_channel_id(interaction)
         if guild_id is None or channel_id is None:
             return None
-        return peek_cached_channel_binding(server_id=guild_id, channel_id=channel_id)
+        return get_rotation_channel_cache().peek_binding(server_id=guild_id, channel_id=channel_id)
 
     @staticmethod
     def _resolve_defer_policy(*, interaction: discord.Interaction) -> SlashDeferPolicy:
@@ -142,16 +143,12 @@ class GrouchiCommandTree(app_commands.CommandTree):
                 return SlashDeferPolicy.EPHEMERAL if user_opt is not None else SlashDeferPolicy.NONE
             case SlashDeferPolicy.PUBLIC_IN_BOUND_ROTATION:
                 binding = GrouchiCommandTree._peek_interaction_channel_binding(interaction=interaction)
-                return (
-                    SlashDeferPolicy.PUBLIC
-                    if binding is not None and binding.is_rotation
-                    else SlashDeferPolicy.EPHEMERAL
-                )
+                return SlashDeferPolicy.PUBLIC if binding is not None else SlashDeferPolicy.EPHEMERAL
             case SlashDeferPolicy.PUBLIC_IN_RUNNING_ROTATION:
                 binding = GrouchiCommandTree._peek_interaction_channel_binding(interaction=interaction)
                 return (
                     SlashDeferPolicy.PUBLIC
-                    if binding is not None and binding.is_running_rotation
+                    if binding is not None and binding.status is RotationStatus.RUNNING
                     else SlashDeferPolicy.EPHEMERAL
                 )
             case _:

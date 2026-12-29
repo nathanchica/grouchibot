@@ -22,7 +22,7 @@ from data.client import (
     ping_database,
 )
 from data.metrics.mutations import flush_usage_metrics
-from data.rotation.cache import (
+from data.rotation_v2.cache import (
     clear_rotation_channel_cache,
     load_rotation_channel_cache,
 )
@@ -33,6 +33,7 @@ from data.timeout.cache import (
 )
 from services.classicrank.client import close_classicrank_client
 from services.classicrank.warmup import aclose_classicrank_warmups
+from services.rotation_v2.sticky import clear_sticky_board_store
 from utils.alerting import DiscordErrorAlertHandler, require_alert_webhook_url
 from utils.metrics import MetricsCollector, SnapshotFn, get_metrics_collector, set_metrics_collector
 
@@ -181,6 +182,7 @@ async def run_shutdown(bot: "GrouchiBot") -> None:
     async with AsyncExitStack() as stack:
         # Callbacks run in reverse registration order (LIFO), so register the last step first.
         if bot.connect_db:
+            stack.callback(clear_sticky_board_store)
             stack.callback(clear_rotation_channel_cache)
             stack.callback(clear_user_timeout_cache)
             stack.callback(clear_server_config_cache)

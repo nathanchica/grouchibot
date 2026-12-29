@@ -377,3 +377,8 @@ def get_rotation_channel_cache() -> RotationChannelCache:
 def clear_rotation_channel_cache(*, scope: ClientCacheScope | None = None) -> bool:
     """Clears the process-wide default `RotationChannelCache` instance."""
     return _default_channel_cache.clear(scope=scope)
+
+
+async def load_rotation_channel_cache() -> int:
+    """Preloads all rotation channel bindings into the process-wide default cache."""
+    return await _default_channel_cache.load_all()

@@ -1,6 +1,5 @@
-from datetime import date, datetime
-from typing import Final, Literal
-from uuid import UUID
+from datetime import date
+from typing import Final
 
 from psycopg import errors as psycopg_errors
 from sqlalchemy.exc import (
@@ -17,7 +16,6 @@ from sqlalchemy.exc import (
 )
 
 from data.client import DatabaseNotInitializedError
-from data.rotation.constants import RotationStatus
 
 PG_UNIQUE_VIOLATION_SQLSTATE: Final[str] = "23505"
 PG_FOREIGN_KEY_VIOLATION_SQLSTATE: Final[str] = "23503"
@@ -86,23 +84,20 @@ class UserCharacterAlreadyRegisteredError(DuplicateRecordError):
 
 
 class PartyChannelAlreadyAssignedError(DuplicateRecordError):
-    """Raised when a Discord channel or thread is already attached to another party or rotation in the server."""
+    """Raised when a Discord channel or thread is already attached to another party in the server."""
 
     def __init__(
         self,
         *,
         channel_id: int,
         owner_alias: str | None = None,
-        owner_party_kind: str | None = None,
     ) -> None:
         self.channel_id = channel_id
         self.owner_alias = owner_alias
-        self.owner_party_kind = owner_party_kind
-        owner_label = "rotation" if owner_party_kind == "rotation" else "party"
         if owner_alias is not None:
-            message = f"Channel '{channel_id}' is already assigned to {owner_label} '{owner_alias}'"
+            message = f"Channel '{channel_id}' is already assigned to party '{owner_alias}'"
         else:
-            message = f"Channel '{channel_id}' is already assigned to another {owner_label}"
+            message = f"Channel '{channel_id}' is already assigned to another party"
         super().__init__(message)
 
 
@@ -213,166 +208,6 @@ class UserAvailabilityOverrideSpanError(ValueError):
         self.merged = merged
         label = "merged override window duration" if merged else "override window duration"
         super().__init__(f"{label} cannot exceed {max_minutes} minutes")
-
-
-class RotationTeamCapacityError(ValueError):
-    """Raised when adding a team would exceed the maximum number of teams per rotation."""
-
-    def __init__(
-        self,
-        *,
-        max_teams: int,
-        current_count: int | None = None,
-    ) -> None:
-        self.max_teams = max_teams
-        self.current_count = current_count
-        super().__init__(f"Rotation cannot exceed {max_teams} teams")
-
-
-class RotationSlotCapacityError(ValueError):
-    """Raised when adding a slot would exceed the maximum number of slots per team."""
-
-    def __init__(
-        self,
-        *,
-        max_slots: int,
-        current_count: int | None = None,
-        team_name: str | None = None,
-    ) -> None:
-        self.max_slots = max_slots
-        self.current_count = current_count
-        self.team_name = team_name
-        if team_name is not None:
-            message = f"Team '{team_name}' cannot exceed {max_slots} slots"
-        else:
-            message = f"Team cannot exceed {max_slots} slots"
-        super().__init__(message)
-
-
-class RotationSlotPriorityCapacityError(ValueError):
-    """Raised when setting a slot priority pool would exceed the maximum number of priority members."""
-
-    def __init__(
-        self,
-        *,
-        max_priorities: int,
-        requested_count: int | None = None,
-    ) -> None:
-        self.max_priorities = max_priorities
-        self.requested_count = requested_count
-        super().__init__(f"Slot priority pool cannot exceed {max_priorities} members")
-
-
-class RotationLastSlotGuardError(ValueError):
-    """Raised when deleting the last slot or last slotted team while a rotation is running."""
-
-    def __init__(self, *, target_kind: Literal["team", "slot"]) -> None:
-        self.target_kind = target_kind
-        label = "last slotted team" if target_kind == "team" else "last remaining slot"
-        super().__init__(f"Cannot remove the {label} while the rotation is running")
-
-
-class RotationPriorityNonMemberError(ValueError):
-    """Raised when one or more requested priority users are not permanent members of the rotation roster."""
-
-    def __init__(self, *, non_member_user_ids: tuple[int, ...]) -> None:
-        self.non_member_user_ids = tuple(non_member_user_ids)
-        super().__init__("All slot priority members must belong to the rotation roster")
-
-
-class RotationStatusConflictError(ValueError):
-    """Raised when a rotation lifecycle transition finds the rotation in an unexpected status."""
-
-    def __init__(self, *, current_status: RotationStatus, expected_status: RotationStatus) -> None:
-        self.current_status = current_status
-        self.expected_status = expected_status
-        super().__init__(f"Rotation is '{current_status.value}', expected '{expected_status.value}'")
-
-
-class RotationNoSlotsError(ValueError):
-    """Raised when attempting to start a rotation that has zero configured slots."""
-
-    def __init__(self) -> None:
-        super().__init__("Rotation must have at least one configured slot before starting")
-
-
-class RotationShiftConflictError(ValueError):
-    """Raised when a shift write violates a PostgreSQL slot or server-wide user exclusion constraint."""
-
-    def __init__(self, *, constraint_name: str | None = None) -> None:
-        self.constraint_name = constraint_name
-        if constraint_name is not None:
-            message = f"Shift write conflicts with existing scheduled shift ({constraint_name})"
-        else:
-            message = "Shift write conflicts with existing scheduled shift"
-        super().__init__(message)
-
-
-class RotationSlotSeedConflictError(ValueError):
-    """Raised when pre-seeding a slot with a user who is already seeded on another slot in the rotation."""
-
-    def __init__(
-        self,
-        *,
-        user_id: int,
-        existing_slot_id: UUID,
-        existing_slot_name: str,
-        existing_team_name: str,
-    ) -> None:
-        self.user_id = user_id
-        self.existing_slot_id = existing_slot_id
-        self.existing_slot_name = existing_slot_name
-        self.existing_team_name = existing_team_name
-        super().__init__(
-            f"User '{user_id}' is already seeded on slot '{existing_slot_name}' in team '{existing_team_name}'"
-        )
-
-
-class RotationShiftOverlapError(ValueError):
-    """Raised when a manual slot override would overlap an existing shift for the user on the same server."""
-
-    def __init__(
-        self,
-        *,
-        user_id: int,
-        conflict_rotation_id: UUID,
-        conflict_alias: str,
-        conflict_team_name: str,
-        conflict_slot_name: str,
-        conflict_start_utc: datetime,
-        conflict_end_utc: datetime,
-        is_same_rotation: bool,
-    ) -> None:
-        self.user_id = user_id
-        self.conflict_rotation_id = conflict_rotation_id
-        self.conflict_alias = conflict_alias
-        self.conflict_team_name = conflict_team_name
-        self.conflict_slot_name = conflict_slot_name
-        self.conflict_start_utc = conflict_start_utc
-        self.conflict_end_utc = conflict_end_utc
-        self.is_same_rotation = is_same_rotation
-        super().__init__(
-            f"User '{user_id}' already holds an overlapping shift on '{conflict_alias}' "
-            f"({conflict_team_name} / {conflict_slot_name})"
-        )
-
-
-class RotationSlotAlreadyOpenError(ValueError):
-    """Raised when attempting to unassign a slot that already has no scheduled shift at the target time."""
-
-    def __init__(self, *, slot_id: UUID, target_utc: datetime) -> None:
-        self.slot_id = slot_id
-        self.target_utc = target_utc
-        super().__init__(f"Slot '{slot_id}' has no scheduled shift at {target_utc.isoformat()}")
-
-
-class RotationSwapNoActiveHolderError(ValueError):
-    """Raised when neither slot in a swap has an active shift holder at the current time."""
-
-    def __init__(self, *, slot_a_id: UUID, slot_b_id: UUID) -> None:
-        self.slot_a_id = slot_a_id
-        self.slot_b_id = slot_b_id
-        super().__init__(f"Neither slot '{slot_a_id}' nor '{slot_b_id}' has an active shift holder")
 
 
 def get_pg_sqlstate(*, exc: BaseException) -> str | None:

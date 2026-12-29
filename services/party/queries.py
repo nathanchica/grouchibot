@@ -8,7 +8,6 @@ from data.party.constants import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     DEFAULT_PARTY_PAGE_SIZE,
     PartyCategory,
-    PartyKind,
 )
 from data.party.models import Party
 from data.party.mutations import delete_expired_party_members
@@ -17,7 +16,6 @@ from data.party.types import ExpiredPartyMembers, PartyListEntry, PartySummary
 from services.common import resolve_now
 from services.context import GuildContext
 from services.party.common import (
-    ensure_standard_party,
     is_actor_server_admin,
     normalize_party_lookup_args,
     raise_party_read_not_found,
@@ -51,7 +49,6 @@ def build_party_summary(*, party: Party) -> PartySummary:
         member_count=len(party.members),
         role_id=party.role_id,
         channel_id=party.channel_id,
-        party_kind=party.party_kind,
     )
 
 
@@ -77,7 +74,6 @@ async def load_server_parties_page(
         categories=categories,
         member_user_id=member_user_id,
         leader_user_id=leader_user_id,
-        party_kind=PartyKind.STANDARD,
     )
     return PartyListViewData(page=list_page)
 
@@ -107,7 +103,6 @@ async def load_party_info_card(
             alias=validated_alias,
             role_warnings=(),
         )
-    ensure_standard_party(party=summary, action="view")
 
     async with party_ctx.locks.acquire((party_ctx.guild_id, str(summary.party_id))):
         prune_res = await delete_expired_party_members(
@@ -165,7 +160,6 @@ async def load_party_members_page(
             alias=validated_alias,
             role_warnings=(),
         )
-    ensure_standard_party(party=summary, action="view")
 
     async with party_ctx.locks.acquire((party_ctx.guild_id, str(summary.party_id))):
         prune_res = await delete_expired_party_members(
@@ -244,6 +238,5 @@ async def load_party_autocomplete_candidates(
         exclude_alias=exclude_alias,
         member_user_id=target_user_id if db_scope == "member" else None,
         leader_user_id=target_user_id if db_scope == "leader" else None,
-        party_kind=PartyKind.STANDARD,
     )
     return list(list_page.entries)

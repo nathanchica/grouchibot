@@ -19,7 +19,7 @@ from services.party.queries import (
     load_party_members_page,
     load_server_parties_page,
 )
-from services.party.types import CreatePartyInput, JoinPartyInput, PartyByAlias, PartyById, PartyRef
+from services.party.types import CreatePartyInput, JoinPartyInput, PartyByAlias, PartyById
 from tests.factories import make_party
 from tests.services.party.helpers import (
     ADMIN_ID,
@@ -28,7 +28,6 @@ from tests.services.party.helpers import (
     USER_2_ID,
     USER_3_ID,
     USER_4_ID,
-    assert_party_error_context,
     make_member,
     make_party_ctx,
     patch_party_data_store,
@@ -348,60 +347,3 @@ async def test_build_party_summary_and_info_card_include_channel_id(monkeypatch:
         )
     assert info.summary.channel_id == 777001
     assert members_view.summary.channel_id == 777001
-
-
-async def test_party_queries_isolate_rotation_parties(monkeypatch: pytest.MonkeyPatch):
-    from data.party.constants import PartyKind
-    from services.party.errors import PartyError, PartyErrorCode
-    from tests.factories import make_party_member
-    from tests.services.party.helpers import GUILD_ID
-
-    store = patch_party_data_store(monkeypatch)
-    curr_time = datetime(2026, 12, 4, 18, 0, 0, tzinfo=UTC)
-    leader = make_member(user_id=LEADER_ID)
-    admin = make_member(user_id=ADMIN_ID, role_ids=[ADMIN_ROLE_ID])
-
-    await create_server_party(
-        ctx=make_party_ctx(curr_time=curr_time),
-        creator=leader,
-        data=CreatePartyInput(name="Standard", alias="std", category=PartyCategory.TRAINING),
-    )
-    rot_party = make_party(
-        server_id=GUILD_ID,
-        name="Grind Rotation",
-        alias="grind",
-        category=PartyCategory.TRAINING,
-        party_kind=PartyKind.ROTATION,
-        channel_id=888001,
-        leader_ids=(LEADER_ID,),
-        members=(make_party_member(user_id=LEADER_ID),),
-    )
-    store.parties[rot_party.id] = rot_party
-
-    list_page = await load_server_parties_page(ctx=make_party_ctx(curr_time=curr_time))
-    assert [entry.alias for entry in list_page.page.entries] == ["std"]
-
-    for scope in ("all", "member", "leader_or_admin"):
-        actor = admin if scope == "leader_or_admin" else leader
-        candidates = await load_party_autocomplete_candidates(
-            ctx=make_party_ctx(curr_time=curr_time),
-            user=actor,
-            scope=scope,
-        )
-        assert [c.alias for c in candidates] == ["std"]
-
-    refs: tuple[PartyRef, ...] = (PartyByAlias("grind"), PartyById(rot_party.id))
-    for ref in refs:
-        with pytest.raises(PartyError) as info_exc:
-            await load_party_info_card(ctx=make_party_ctx(curr_time=curr_time), party=ref)
-        assert info_exc.value.code is PartyErrorCode.ROTATION_PARTY
-        info_ctx = assert_party_error_context(info_exc.value)
-        assert info_ctx.action == "view"
-        assert info_ctx.channel_id == "888001"
-
-        with pytest.raises(PartyError) as members_exc:
-            await load_party_members_page(ctx=make_party_ctx(curr_time=curr_time), party=ref)
-        assert members_exc.value.code is PartyErrorCode.ROTATION_PARTY
-        members_ctx = assert_party_error_context(members_exc.value)
-        assert members_ctx.action == "view"
-        assert members_ctx.channel_id == "888001"

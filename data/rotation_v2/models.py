@@ -1,39 +1,29 @@
-"""Standalone SQLAlchemy 2.0 ORM models for rotation v2 (isolated on `RotationV2Base`).
-
-Models use the final production table names but stay isolated from `data.common.models.Base`
-until the cutover Alembic migration is added, keeping existing metadata parity tests green.
-"""
+"""SQLAlchemy 2.0 ORM models for rotation v2 registered on `data.common.models.Base`."""
 
 from datetime import datetime
-from typing import ClassVar
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
-    Connection,
     ForeignKey,
     ForeignKeyConstraint,
     Identity,
     Index,
-    MetaData,
     PrimaryKeyConstraint,
     SmallInteger,
     String,
     UniqueConstraint,
-    event,
     func,
     text,
 )
-from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import ARRAY, ExcludeConstraint
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from data.client import validate_postgresql_server_version
 from data.common.models import (
-    POSTGRES_NAMING_CONVENTION,
+    Base,
     CreatedAtMixin,
     OptionalSnowflake,
     Snowflake,
@@ -66,40 +56,7 @@ def _grid_30m_check_sql(*, column_name: str) -> str:
     return f"date_trunc('minute', {utc_expr}) = ({utc_expr}) AND EXTRACT(MINUTE FROM {utc_expr}) IN (0, 30)"
 
 
-class RotationV2Base(DeclarativeBase):
-    """Temporary isolated DeclarativeBase for rotation v2 until the cutover migration lands."""
-
-    metadata = MetaData(naming_convention=POSTGRES_NAMING_CONVENTION)
-    type_annotation_map: ClassVar[dict[type[object], object]] = {
-        datetime: UTCDateTime(),
-        UUID: PG_UUID(as_uuid=True),
-    }
-
-    def __repr__(self) -> str:
-        """Formats loaded primary key attributes without triggering lazy loads."""
-        mapper = sa_inspect(self).mapper
-        pk_parts: list[str] = []
-        for column in mapper.primary_key:
-            attr_key = mapper.get_property_by_column(column).key
-            if attr_key in self.__dict__:
-                pk_parts.append(f"{attr_key}={self.__dict__[attr_key]!r}")
-        if not pk_parts:
-            return f"<{type(self).__name__} (transient)>"
-        return f"<{type(self).__name__} {', '.join(pk_parts)}>"
-
-
-@event.listens_for(RotationV2Base.metadata, "before_create")
-def _validate_postgresql_version_before_create(
-    target: MetaData,
-    connection: Connection,
-    **kwargs: object,
-) -> None:
-    """Blocks metadata-driven table creation on PostgreSQL servers older than version 15."""
-    # Column-scoped ON DELETE SET NULL (slot_id) on rotation_playtime_sessions requires PostgreSQL 15+.
-    validate_postgresql_server_version(connection.dialect)
-
-
-class Rotation(TimestampMixin, RotationV2Base):
+class Rotation(TimestampMixin, Base):
     """Standalone channel-bound rotation schedule (decoupled from `parties`)."""
 
     __tablename__ = "rotations"
@@ -203,7 +160,7 @@ class Rotation(TimestampMixin, RotationV2Base):
     )
 
 
-class RotationLeader(RotationV2Base):
+class RotationLeader(Base):
     """Rotation leader association (independent of playing roster membership)."""
 
     __tablename__ = "rotation_leaders"
@@ -226,7 +183,7 @@ class RotationLeader(RotationV2Base):
     )
 
 
-class RotationMember(RotationV2Base):
+class RotationMember(Base):
     """Roster member participating in auto-scheduling, check-ins, and claiming."""
 
     __tablename__ = "rotation_members"
@@ -250,7 +207,7 @@ class RotationMember(RotationV2Base):
     )
 
 
-class RotationTeam(TimestampMixin, RotationV2Base):
+class RotationTeam(TimestampMixin, Base):
     """Named group of map slots inside a rotation (for example, `ch19` or `Team 1`)."""
 
     __tablename__ = "rotation_teams"
@@ -281,7 +238,7 @@ class RotationTeam(TimestampMixin, RotationV2Base):
     )
 
 
-class RotationSlot(TimestampMixin, RotationV2Base):
+class RotationSlot(TimestampMixin, Base):
     """Named map position belonging to a rotation team."""
 
     __tablename__ = "rotation_slots"
@@ -334,7 +291,7 @@ class RotationSlot(TimestampMixin, RotationV2Base):
     )
 
 
-class RotationSlotPriority(RotationV2Base):
+class RotationSlotPriority(Base):
     """Roster member prioritized when filling open blocks on a specific slot."""
 
     __tablename__ = "rotation_slot_priorities"
@@ -365,7 +322,7 @@ class RotationSlotPriority(RotationV2Base):
     )
 
 
-class RotationBlock(TimestampMixin, RotationV2Base):
+class RotationBlock(TimestampMixin, Base):
     """Single assigned 30-minute UTC block (`:00` or `:30`); OPEN blocks have no row."""
 
     __tablename__ = "rotation_blocks"
@@ -432,7 +389,7 @@ class RotationBlock(TimestampMixin, RotationV2Base):
     )
 
 
-class RotationCheckin(TimestampMixin, RotationV2Base):
+class RotationCheckin(TimestampMixin, Base):
     """Tracks one 2-stage check-in prompt per continuous upcoming shift."""
 
     __tablename__ = "rotation_checkins"
@@ -493,7 +450,7 @@ class RotationCheckin(TimestampMixin, RotationV2Base):
     )
 
 
-class RotationFillRequest(TimestampMixin, RotationV2Base):
+class RotationFillRequest(TimestampMixin, Base):
     """Tracks cover searches and rolling batch pings for Needs Cover or OPEN gaps."""
 
     __tablename__ = "rotation_fill_requests"
@@ -594,7 +551,7 @@ class RotationFillRequest(TimestampMixin, RotationV2Base):
     )
 
 
-class RotationOptOut(CreatedAtMixin, RotationV2Base):
+class RotationOptOut(CreatedAtMixin, Base):
     """Discrete per-block opt-out preventing auto-scheduling and cover pings."""
 
     __tablename__ = "rotation_opt_outs"
@@ -619,7 +576,7 @@ class RotationOptOut(CreatedAtMixin, RotationV2Base):
     )
 
 
-class RotationPlaytimeSession(CreatedAtMixin, RotationV2Base):
+class RotationPlaytimeSession(CreatedAtMixin, Base):
     """Second-accurate active playtime stint for 7-day fairness ranking and audit history."""
 
     __tablename__ = "rotation_playtime_sessions"
@@ -690,7 +647,7 @@ class RotationPlaytimeSession(CreatedAtMixin, RotationV2Base):
     )
 
 
-class RotationPlaytimeTotal(RotationV2Base):
+class RotationPlaytimeTotal(Base):
     """Permanent cumulative playtime seconds per player per rotation."""
 
     __tablename__ = "rotation_playtime_totals"

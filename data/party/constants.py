@@ -61,10 +61,3 @@ class PartyMembershipType(StrEnum):
 
     PERMANENT = "permanent"
     TEMPORARY = "temporary"
-
-
-class PartyKind(StrEnum):
-    """Supported kinds for rows stored in `parties`."""
-
-    STANDARD = "standard"
-    ROTATION = "rotation"

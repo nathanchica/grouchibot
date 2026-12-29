@@ -4,17 +4,13 @@ from uuid import uuid4
 
 import discord
 
-from data.party.constants import PartyKind
 from data.party.types import ExpiredPartyMembers
 from services.party.roles import (
-    PARTY_ROLE_NAME_PREFIX,
-    ROTATION_ROLE_NAME_PREFIX,
     assign_party_role_to_members,
     create_party_role,
     delete_party_role,
     format_party_role_name,
     rename_party_role,
-    role_prefix_for_party_kind,
     unassign_expired_party_roles,
     unassign_expired_party_roles_for_bot,
     unassign_party_role_from_members,
@@ -451,9 +447,7 @@ async def test_role_operations_fallback_to_fetch_role_on_cache_miss():
     assert pos_warn_res.warnings == ("role_position_failed",)
 
 
-async def test_rotation_role_prefix_and_non_mentionable_create_and_rename():
-    assert role_prefix_for_party_kind(party_kind=PartyKind.STANDARD) == PARTY_ROLE_NAME_PREFIX
-    assert role_prefix_for_party_kind(party_kind=PartyKind.ROTATION) == ROTATION_ROLE_NAME_PREFIX
+async def test_custom_role_prefix_and_non_mentionable_create_and_rename():
     assert format_party_role_name(alias="zak", role_prefix="Rotation-") == "Rotation-zak"
 
     divider = _make_role(role_id=500, name="--- Parties ---", position=6)

@@ -14,6 +14,7 @@ from data.rotation_v2.cache import (
     RotationChannelCache,
     clear_rotation_channel_cache,
     get_rotation_channel_cache,
+    load_rotation_channel_cache,
 )
 from data.rotation_v2.constants import RotationStatus
 from data.rotation_v2.types import CachedRotationChannelBinding
@@ -433,6 +434,42 @@ def test_default_rotation_channel_cache_singleton():
     assert default_cache.peek_binding(server_id=100, channel_id=200) == b1
     assert clear_rotation_channel_cache() is True
     assert default_cache.lookup_binding(server_id=100, channel_id=200) == (False, None)
+
+
+async def test_load_rotation_channel_cache_populates_default_cache(monkeypatch: pytest.MonkeyPatch):
+    default_cache = get_rotation_channel_cache()
+    b1 = _binding(server_id=100, channel_id=200, alias="main", status=RotationStatus.RUNNING)
+    b2 = _binding(server_id=200, channel_id=300, alias="side", status=RotationStatus.STOPPED)
+
+    class _FakeRotationsRepo:
+        async def list_channel_bindings(self, *, server_id: int | None = None):
+            assert server_id is None
+            return (b1, b2)
+
+    class _FakeUoW:
+        def __init__(self) -> None:
+            self.is_committed = False
+            self.rotations = _FakeRotationsRepo()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> None:
+            del exc_type, exc, tb
+
+        async def commit(self) -> None:
+            self.is_committed = True
+
+        async def rollback(self) -> None:
+            pass
+
+    monkeypatch.setattr(default_cache, "_uow_factory", _FakeUoW)
+
+    loaded_count = await load_rotation_channel_cache()
+    assert loaded_count == 2
+    assert default_cache.is_loaded() is True
+    assert default_cache.peek_binding(server_id=100, channel_id=200) == b1
+    assert default_cache.peek_binding(server_id=200, channel_id=300) == b2
 
 
 async def test_channel_cache_run_mutation_uncommitted_and_ambiguous_retry_and_on_commit_error():

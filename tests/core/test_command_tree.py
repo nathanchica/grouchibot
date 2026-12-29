@@ -453,18 +453,17 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
 
 
 async def test_command_tree_rotation_channel_defer_policies_use_cache_with_zero_db_calls():
-    from data.party.constants import PartyKind
-    from data.rotation.cache import (
+    from data.rotation_v2.cache import (
         clear_rotation_channel_cache,
-        load_rotation_channel_cache,
-        put_cached_channel_binding,
+        get_rotation_channel_cache,
     )
-    from data.rotation.constants import RotationStatus
-    from data.rotation.types import CachedChannelBinding
+    from data.rotation_v2.constants import RotationStatus
+    from data.rotation_v2.types import CachedRotationChannelBinding
     from utils.interactions import DeferredNoticeMode, SlashDeferPolicy, get_interaction_deferred_mode
 
     bot = GrouchiBot(connect_db=False)
     guild = make_mock_guild(guild_id=111)
+    cache = get_rotation_channel_cache()
 
     clear_rotation_channel_cache()
     try:
@@ -476,42 +475,28 @@ async def test_command_tree_rotation_channel_defer_policies_use_cache_with_zero_
             unloaded_ix.response.defer.assert_awaited_once_with(ephemeral=True)
             assert get_interaction_deferred_mode(interaction=unloaded_ix) is DeferredNoticeMode.EPHEMERAL_THINKING
 
-        # Preload empty authoritative cache, then populate standard party, stopped rotation, and running rotation.
-        with patch("data.rotation.cache.run_read", new=AsyncMock(return_value=[])):
-            await load_rotation_channel_cache()
-
-        put_cached_channel_binding(
-            binding=CachedChannelBinding(
-                server_id=111,
-                channel_id=500,
-                party_id=uuid4(),
-                party_kind=PartyKind.STANDARD,
-                alias="std",
-                rotation_status=None,
-            )
-        )
-        put_cached_channel_binding(
-            binding=CachedChannelBinding(
-                server_id=111,
-                channel_id=501,
-                party_id=uuid4(),
-                party_kind=PartyKind.ROTATION,
-                alias="stopped",
-                rotation_status=RotationStatus.STOPPED,
-            )
-        )
-        put_cached_channel_binding(
-            binding=CachedChannelBinding(
-                server_id=111,
-                channel_id=502,
-                party_id=uuid4(),
-                party_kind=PartyKind.ROTATION,
-                alias="running",
-                rotation_status=RotationStatus.RUNNING,
-            )
+        # Preload authoritative server bindings with a stopped rotation and a running rotation.
+        cache.put_server_bindings(
+            server_id=111,
+            bindings=(
+                CachedRotationChannelBinding(
+                    server_id=111,
+                    channel_id=501,
+                    rotation_id=uuid4(),
+                    alias="stopped",
+                    status=RotationStatus.STOPPED,
+                ),
+                CachedRotationChannelBinding(
+                    server_id=111,
+                    channel_id=502,
+                    rotation_id=uuid4(),
+                    alias="running",
+                    status=RotationStatus.RUNNING,
+                ),
+            ),
         )
 
-        # Standard party or unbound channel or missing channel_id -> ephemeral for both policies.
+        # Unbound channel or missing channel_id -> ephemeral for both policies.
         for cid in (500, 999, None):
             for policy in (SlashDeferPolicy.PUBLIC_IN_BOUND_ROTATION, SlashDeferPolicy.PUBLIC_IN_RUNNING_ROTATION):
                 ix = _make_policy_interaction(bot=bot, policy=policy, guild=guild, channel_id=cid)

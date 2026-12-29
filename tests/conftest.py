@@ -2,7 +2,6 @@ from collections.abc import AsyncIterator, Iterator
 
 import pytest
 
-from data.rotation.cache import clear_rotation_channel_cache
 from data.rotation_v2.cache import clear_rotation_channel_cache as clear_rotation_v2_channel_cache
 from data.server_config.cache import clear_server_config_cache
 from data.timeout.cache import clear_user_timeout_cache
@@ -69,11 +68,9 @@ def _reset_restriction_caches() -> Iterator[None]:
     """Ensures startup-preloaded authoritative caches never leak across tests."""
     clear_server_config_cache()
     clear_user_timeout_cache()
-    clear_rotation_channel_cache()
     yield
     clear_server_config_cache()
     clear_user_timeout_cache()
-    clear_rotation_channel_cache()
 
 
 @pytest.fixture(autouse=True)

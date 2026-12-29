@@ -6,7 +6,6 @@ from typing import Final
 
 import discord
 
-from data.party.constants import PartyKind
 from data.party.types import ExpiredPartyMembers
 from services.common import is_role_at_or_above
 from services.party.types import PartyRoleWarningCode
@@ -15,7 +14,6 @@ from utils.user import lookup_guild_member
 logger = logging.getLogger(__name__)
 
 PARTY_ROLE_NAME_PREFIX: Final[str] = "Party-"
-ROTATION_ROLE_NAME_PREFIX: Final[str] = "Rotation-"
 PARTY_ROLE_SYNC_CONCURRENCY: Final[int] = 5
 _DISCORD_UNKNOWN_ROLE_CODE: Final[int] = 10011
 _DISCORD_UNKNOWN_MEMBER_CODES: Final[frozenset[int]] = frozenset({10007, 10013})
@@ -33,13 +31,6 @@ class PartyRoleCreateResult:
     role_id: int | None
     role: discord.Role | None = None
     warnings: tuple[PartyRoleWarningCode, ...] = ()
-
-
-def role_prefix_for_party_kind(*, party_kind: PartyKind) -> str:
-    """Returns the Discord role name prefix for a party kind."""
-    if party_kind is PartyKind.ROTATION:
-        return ROTATION_ROLE_NAME_PREFIX
-    return PARTY_ROLE_NAME_PREFIX
 
 
 def format_party_role_name(

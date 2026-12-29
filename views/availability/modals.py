@@ -5,7 +5,6 @@ from typing import Final, Literal, assert_never
 
 import discord
 
-from data.rotation.constants import MAX_SHIFT_DURATION_HOURS
 from services.availability.actions import (
     prepare_replace_special_availability,
     prepare_replace_weekly_availability,
@@ -24,6 +23,7 @@ from services.availability.types import (
     UserAvailabilityState,
 )
 from services.context import GuildContext
+from services.rotation_v2.constants import MAX_SHIFT_DURATION_HOURS
 from utils.constants import GENERIC_ERROR
 from utils.interactions import DeferredNoticeMode, edit_ephemeral_deferred_error, edit_original_view
 from utils.timezone import TimezoneInfo

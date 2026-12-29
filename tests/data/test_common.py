@@ -25,9 +25,6 @@ from data.common.errors import (
     PartyCapacityError,
     PartyChannelAlreadyAssignedError,
     PartyLeaderCapacityError,
-    RotationNoSlotsError,
-    RotationShiftConflictError,
-    RotationStatusConflictError,
     UserAvailabilityOverrideCapacityError,
     UserCharacterAlreadyRegisteredError,
     UserCharacterCapacityError,
@@ -66,8 +63,7 @@ from data.common.validators import (
     strip_unsafe_chars,
     validate_non_negative_float,
 )
-from data.party.constants import PartyKind
-from data.rotation.constants import RotationStatus
+from data.party.constants import PartyAccess
 from data.server_config.constants import EmbedColor
 from tests.data.helpers import FakePGError
 from utils.constants import MAX_BIGINT, MIN_BIGINT
@@ -95,12 +91,12 @@ def test_pg_error_inspection_and_database_error_detection():
 
     orig_excl = SimpleNamespace(
         sqlstate="23P01",
-        diag=SimpleNamespace(constraint_name="excl_rotation_shifts_slot_time"),
+        diag=SimpleNamespace(constraint_name="excl_rotation_fill_requests_active_slot_gap"),
     )
     integrity_excl = IntegrityError("stmt", {}, orig_excl)  # type: ignore[arg-type]
     assert is_exclusion_violation(exc=integrity_excl)
-    assert is_exclusion_violation(exc=integrity_excl, constraint_name="excl_rotation_shifts_slot_time")
-    assert not is_exclusion_violation(exc=integrity_excl, constraint_name="excl_rotation_shifts_server_user_time")
+    assert is_exclusion_violation(exc=integrity_excl, constraint_name="excl_rotation_fill_requests_active_slot_gap")
+    assert not is_exclusion_violation(exc=integrity_excl, constraint_name="other_exclusion_constraint")
     assert not is_unique_violation(exc=integrity_excl)
 
     orig_fk = FakePGError(sqlstate="23503", constraint_name="fk_rotation_slot_priorities_rotation_member")
@@ -112,19 +108,6 @@ def test_pg_error_inspection_and_database_error_detection():
     )
     assert not is_foreign_key_violation(exc=integrity_fk, constraint_name="other_fk")
     assert not is_foreign_key_violation(exc=integrity_unique)
-
-    status_err = RotationStatusConflictError(
-        current_status=RotationStatus.RUNNING,
-        expected_status=RotationStatus.STOPPED,
-    )
-    assert status_err.current_status is RotationStatus.RUNNING
-    assert status_err.expected_status is RotationStatus.STOPPED
-
-    no_slots_err = RotationNoSlotsError()
-    assert isinstance(no_slots_err, ValueError)
-
-    shift_conflict_err = RotationShiftConflictError(constraint_name="excl_rotation_shifts_server_user_time")
-    assert shift_conflict_err.constraint_name == "excl_rotation_shifts_server_user_time"
 
     assert is_database_error(exc=DatabaseUnavailableError("down"))
     assert is_database_error(exc=DatabaseNotInitializedError("uninitialized"))
@@ -247,7 +230,6 @@ def test_capacity_errors_record_metadata():
     assert isinstance(chan_known, DuplicateRecordError)
     assert chan_known.channel_id == 555
     assert chan_known.owner_alias == "boss1"
-    assert chan_known.owner_party_kind is None
     assert str(chan_known) == "Channel '555' is already assigned to party 'boss1'"
     assert not is_database_error(exc=chan_known)
     assert not is_retryable_database_error(exc=chan_known)
@@ -256,26 +238,9 @@ def test_capacity_errors_record_metadata():
     assert isinstance(chan_unknown, DuplicateRecordError)
     assert chan_unknown.channel_id == 555
     assert chan_unknown.owner_alias is None
-    assert chan_unknown.owner_party_kind is None
     assert str(chan_unknown) == "Channel '555' is already assigned to another party"
     assert not is_database_error(exc=chan_unknown)
     assert not is_retryable_database_error(exc=chan_unknown)
-
-    rot_known = PartyChannelAlreadyAssignedError(
-        channel_id=555,
-        owner_alias="rot1",
-        owner_party_kind="rotation",
-    )
-    assert isinstance(rot_known, DuplicateRecordError)
-    assert rot_known.owner_alias == "rot1"
-    assert rot_known.owner_party_kind == "rotation"
-    assert str(rot_known) == "Channel '555' is already assigned to rotation 'rot1'"
-
-    rot_unknown = PartyChannelAlreadyAssignedError(channel_id=555, owner_party_kind="rotation")
-    assert isinstance(rot_unknown, DuplicateRecordError)
-    assert rot_unknown.owner_alias is None
-    assert rot_unknown.owner_party_kind == "rotation"
-    assert str(rot_unknown) == "Channel '555' is already assigned to another rotation"
 
     tz_required = UserTimezoneRequiredError(user_id=222)
     assert isinstance(tz_required, ValueError)
@@ -549,16 +514,16 @@ def test_compute_page_bounds_clamps_and_handles_empty():
 
 
 def test_str_enum_column_constraint_option():
-    constrained = str_enum_column(PartyKind, constraint_name="party_kind")
+    constrained = str_enum_column(PartyAccess, constraint_name="access")
     assert constrained.create_constraint is True
-    assert constrained.name == "party_kind"
+    assert constrained.name == "access"
 
-    unconstrained = str_enum_column(PartyKind, create_constraint=False)
+    unconstrained = str_enum_column(PartyAccess, create_constraint=False)
     assert unconstrained.create_constraint is False
     assert unconstrained.name is None
 
     with pytest.raises(ValueError, match="constraint_name is required"):
-        str_enum_column(PartyKind, create_constraint=True)
+        str_enum_column(PartyAccess, create_constraint=True)
 
 
 def test_validate_non_negative_float():

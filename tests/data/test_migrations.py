@@ -120,6 +120,15 @@ def _extract_migration_ddl(sql_text: str) -> tuple[dict[str, tuple[list[str], li
                 table_name, column_sql = add_col.group(1), add_col.group(2)
                 columns, constraints = tables[table_name]
                 tables[table_name] = (sorted([*columns, column_sql]), constraints)
+                continue
+            drop_col = re.match(r"^ALTER TABLE (\w+) DROP COLUMN (\w+)$", stmt)
+            if drop_col is not None:
+                table_name, col_name = drop_col.group(1), drop_col.group(2)
+                columns, constraints = tables[table_name]
+                tables[table_name] = (
+                    [c for c in columns if not c.startswith(f"{col_name} ")],
+                    constraints,
+                )
     return tables, set(indexes_by_name.values())
 
 
@@ -222,7 +231,7 @@ def test_render_migration_item_renders_utc_datetime_as_sa_datetime():
         for column in table.columns
         if isinstance(column.type, UTCDateTime)
     ]
-    assert len(utc_columns) == 66
+    assert len(utc_columns) == 77
     for column in utc_columns:
         assert render._repr_type(column.type, autogen_ctx) == "sa.DateTime(timezone=True)"
 
@@ -233,7 +242,7 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0016_guild_roster_watch"]
+    assert heads == ["0017_rotation_v2_cutover"]
 
 
 def test_alembic_revision_ids_fit_version_num_column():
@@ -331,6 +340,17 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "ix_guild_watch_guilds_baseline" in upgrade_sql
     assert "CREATE TABLE guild_roster_watch_posts (" in upgrade_sql
     assert "ix_guild_roster_watch_posts_day_server" in upgrade_sql
+    assert "DELETE FROM parties WHERE party_kind = 'rotation';" in upgrade_sql
+    assert "CREATE TABLE rotation_leaders (" in upgrade_sql
+    assert "CREATE TABLE rotation_members (" in upgrade_sql
+    assert "CREATE TABLE rotation_blocks (" in upgrade_sql
+    assert "CREATE TABLE rotation_checkins (" in upgrade_sql
+    assert "CREATE TABLE rotation_playtime_sessions (" in upgrade_sql
+    assert "CREATE TABLE rotation_playtime_totals (" in upgrade_sql
+    assert "ON DELETE SET NULL (slot_id)" in upgrade_sql
+    assert "excl_rotation_fill_requests_active_slot_gap" in upgrade_sql
+    assert "uq_rotation_blocks_server_user_block" in upgrade_sql
+    assert "ix_rot_playtime_totals_rot_seconds" in upgrade_sql
 
     migration_tables, migration_indexes = _extract_migration_ddl(upgrade_sql)
     dialect = postgresql.dialect()
@@ -373,18 +393,37 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert downgrade_sql.index("DROP TABLE fame_card_targets;") < downgrade_sql.index("DROP TABLE fame_cards;")
     assert downgrade_sql.index("DROP TABLE party_members;") < downgrade_sql.index("DROP TABLE parties;")
     assert downgrade_sql.index("DROP TABLE party_leaders;") < downgrade_sql.index("DROP TABLE parties;")
-    assert downgrade_sql.index("DROP TABLE rotation_opt_outs;") < downgrade_sql.index("DROP TABLE rotations;")
-    assert downgrade_sql.index("DROP TABLE rotation_fill_requests;") < downgrade_sql.index(
-        "DROP TABLE rotation_shifts;"
+    assert downgrade_sql.index("DROP TABLE rotation_playtime_totals;") < downgrade_sql.index("DROP TABLE rotations;")
+    assert downgrade_sql.index("DROP TABLE rotation_playtime_sessions;") < downgrade_sql.index(
+        "DROP TABLE rotation_slots;"
     )
+    assert downgrade_sql.index("DROP TABLE rotation_opt_outs;") < downgrade_sql.index("DROP TABLE rotations;")
     assert downgrade_sql.index("DROP TABLE rotation_fill_requests;") < downgrade_sql.index("DROP TABLE rotation_slots;")
-    assert downgrade_sql.index("DROP TABLE rotation_shifts;") < downgrade_sql.index("DROP TABLE rotation_slots;")
+    assert downgrade_sql.index("DROP TABLE rotation_checkins;") < downgrade_sql.index("DROP TABLE rotation_slots;")
+    assert downgrade_sql.index("DROP TABLE rotation_blocks;") < downgrade_sql.index("DROP TABLE rotation_slots;")
+    assert downgrade_sql.index("DROP TABLE rotation_slot_priorities;") < downgrade_sql.index(
+        "DROP TABLE rotation_members;"
+    )
     assert downgrade_sql.index("DROP TABLE rotation_slot_priorities;") < downgrade_sql.index(
         "DROP TABLE rotation_slots;"
     )
     assert downgrade_sql.index("DROP TABLE rotation_slots;") < downgrade_sql.index("DROP TABLE rotation_teams;")
     assert downgrade_sql.index("DROP TABLE rotation_teams;") < downgrade_sql.index("DROP TABLE rotations;")
-    assert downgrade_sql.index("DROP TABLE rotations;") < downgrade_sql.index("DROP TABLE parties;")
+    assert downgrade_sql.index("DROP TABLE rotation_members;") < downgrade_sql.index("DROP TABLE rotations;")
+    assert downgrade_sql.index("DROP TABLE rotation_leaders;") < downgrade_sql.index("DROP TABLE rotations;")
+
+    step_down_0017_buf = io.StringIO()
+    step_down_0017_cfg = _make_alembic_config(output_buffer=step_down_0017_buf)
+    command.downgrade(step_down_0017_cfg, "0017_rotation_v2_cutover:0016_guild_roster_watch", sql=True)
+    step_down_0017_sql = step_down_0017_buf.getvalue()
+    assert "DROP TABLE rotation_playtime_totals;" in step_down_0017_sql
+    assert "DROP TABLE rotation_playtime_sessions;" in step_down_0017_sql
+    assert "DROP TABLE rotation_blocks;" in step_down_0017_sql
+    assert "DROP TABLE rotation_checkins;" in step_down_0017_sql
+    assert "DROP TABLE rotation_members;" in step_down_0017_sql
+    assert "DROP TABLE rotation_leaders;" in step_down_0017_sql
+    assert "ALTER TABLE parties ADD COLUMN party_kind VARCHAR(32) DEFAULT 'standard' NOT NULL;" in step_down_0017_sql
+    assert "CREATE TABLE rotation_shifts (" in step_down_0017_sql
 
     step_down_0016_buf = io.StringIO()
     step_down_0016_cfg = _make_alembic_config(output_buffer=step_down_0016_buf)
@@ -740,3 +779,17 @@ def test_env_online_and_rotation_migration_reject_postgresql_below_15(monkeypatc
     monkeypatch.setattr(rev_0012.op, "create_index", MagicMock())
     rev_0012.upgrade()
     execute_mock.assert_called_once_with("CREATE EXTENSION IF NOT EXISTS btree_gist")
+
+    # Also verify migration 0017 enforces PostgreSQL 15+ before executing any DDL if invoked directly.
+    rev_0017 = importlib.import_module("data.migrations.versions.20261229_0017_rotation_v2_cutover")
+    execute_0017 = MagicMock()
+    monkeypatch.setattr(rev_0017.context, "is_offline_mode", lambda: False)
+    monkeypatch.setattr(
+        rev_0017.op,
+        "get_bind",
+        lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql", server_version_info=(14, 12))),
+    )
+    monkeypatch.setattr(rev_0017.op, "execute", execute_0017)
+    with pytest.raises(UnsupportedPostgreSQLVersionError, match="PostgreSQL 15 or newer is required"):
+        rev_0017.upgrade()
+    execute_0017.assert_not_called()

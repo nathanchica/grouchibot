@@ -34,7 +34,6 @@ from data.party.constants import (
     PARTY_RESERVED_ALIASES,
     PartyAccess,
     PartyCategory,
-    PartyKind,
     PartyMembershipType,
 )
 from data.party.types import (
@@ -51,7 +50,7 @@ _PARTY_ALIAS_RE = re.compile(PARTY_ALIAS_PATTERN)
 
 
 class PartyFieldErrorType(StrEnum):
-    """Structured `PydanticCustomError` error types for shared party and rotation metadata fields."""
+    """Structured `PydanticCustomError` error types for party metadata fields."""
 
     NAME_MISSING = "party_name_missing"
     NAME_TOO_LONG = "party_name_too_long"
@@ -212,7 +211,6 @@ def coerce_party_temp_duration(value: object) -> timedelta:
 
 PartyCategoryField = Annotated[PartyCategory, str_enum_validator(PartyCategory)]
 PartyAccessField = Annotated[PartyAccess, str_enum_validator(PartyAccess)]
-PartyKindField = Annotated[PartyKind, str_enum_validator(PartyKind)]
 PartyMembershipTypeField = Annotated[PartyMembershipType, str_enum_validator(PartyMembershipType)]
 PartyName = Annotated[str, BeforeValidator(_coerce_party_name)]
 PartyAlias = Annotated[str, BeforeValidator(_coerce_party_alias)]
@@ -342,7 +340,6 @@ class GetPartiesInput(DataInputModel):
     exclude_alias: PartyExcludeAlias = None
     member_user_id: SnowflakeId | None = None
     leader_user_id: SnowflakeId | None = None
-    party_kind: PartyKindField | None = PartyKind.STANDARD
 
 
 class GetPartySummaryInput(_PartyLookupMixin):

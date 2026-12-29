@@ -7,7 +7,7 @@ from uuid import uuid4
 import discord
 import pytest
 
-from data.party.constants import PartyCategory, PartyKind, PartyMembershipType
+from data.party.constants import PartyCategory, PartyMembershipType
 from data.party.types import PartyRoleSnapshot
 from services.party import queries as party_queries
 from services.party import role_sync
@@ -697,66 +697,57 @@ async def test_party_roles_stay_attached_to_membership_across_non_member_leaders
     assert USER_3_ID in info.summary.leader_ids
 
 
-async def test_sync_party_role_rename_and_delete_support_rotation_defaults_and_overrides():
+async def test_sync_party_role_rename_and_delete_support_custom_overrides():
     t0 = datetime(2026, 12, 5, 15, 0, 0, tzinfo=UTC)
-    rotation_id = uuid4()
+    party_id = uuid4()
     bot_top = make_role_obj(role_id=888000000000000099, name="GrouchiBot", position=10)
-    rotation_role = make_role_obj(role_id=888000000000000030, name="Rotation-old", position=2)
-    rotation_role.mentionable = True
+    custom_role = make_role_obj(role_id=888000000000000030, name="Custom-old", position=2)
+    custom_role.mentionable = True
 
     guild = make_guild_mock(
         bot_top=bot_top,
-        roles_by_id={rotation_role.id: rotation_role},
+        roles_by_id={custom_role.id: custom_role},
     )
 
     ctx = make_party_ctx(guild=guild, locks=KeyedAsyncLock(), curr_time=t0)
-    rotation_snapshot = PartyRoleSnapshot(
-        alias="chaos",
-        role_id=rotation_role.id,
-        party_kind=PartyKind.ROTATION,
-    )
+    snapshot = PartyRoleSnapshot(alias="chaos", role_id=custom_role.id)
 
-    with patch("services.party.role_sync.get_party_role_snapshot", new=AsyncMock(return_value=rotation_snapshot)):
-        warnings = await role_sync.sync_party_role_rename(ctx=ctx, party_id=rotation_id)
-    assert warnings == ()
-    rotation_role.edit.assert_awaited_once_with(
-        name="Rotation-chaos",
-        mentionable=False,
-        reason="Rotation alias updated to 'chaos'",
-    )
-
-    # No-op when name and mentionable already match rotation defaults
-    rotation_role.edit.reset_mock()
-    rotation_role.name = "Rotation-chaos"
-    rotation_role.mentionable = False
-    with patch("services.party.role_sync.get_party_role_snapshot", new=AsyncMock(return_value=rotation_snapshot)):
-        warnings = await role_sync.sync_party_role_rename(ctx=ctx, party_id=rotation_id)
-    assert warnings == ()
-    rotation_role.edit.assert_not_awaited()
-
-    # Explicit overrides take precedence over snapshot defaults
-    with patch("services.party.role_sync.get_party_role_snapshot", new=AsyncMock(return_value=rotation_snapshot)):
+    with patch("services.party.role_sync.get_party_role_snapshot", new=AsyncMock(return_value=snapshot)):
         warnings = await role_sync.sync_party_role_rename(
             ctx=ctx,
-            party_id=rotation_id,
+            party_id=party_id,
             role_prefix="Custom-",
-            mentionable=True,
+            mentionable=False,
             reason="Custom rename reason",
         )
     assert warnings == ()
-    rotation_role.edit.assert_awaited_once_with(
+    custom_role.edit.assert_awaited_once_with(
         name="Custom-chaos",
-        mentionable=True,
+        mentionable=False,
         reason="Custom rename reason",
     )
+
+    # No-op when name and mentionable already match target values
+    custom_role.edit.reset_mock()
+    custom_role.name = "Custom-chaos"
+    custom_role.mentionable = False
+    with patch("services.party.role_sync.get_party_role_snapshot", new=AsyncMock(return_value=snapshot)):
+        warnings = await role_sync.sync_party_role_rename(
+            ctx=ctx,
+            party_id=party_id,
+            role_prefix="Custom-",
+            mentionable=False,
+        )
+    assert warnings == ()
+    custom_role.edit.assert_not_awaited()
 
     # sync_party_role_delete forwards custom reason
     delete_warnings = await role_sync.sync_party_role_delete(
         ctx=ctx,
-        party_id=rotation_id,
-        role_id=rotation_role.id,
+        party_id=party_id,
+        role_id=custom_role.id,
         alias="chaos",
-        reason="Deleted rotation 'chaos'",
+        reason="Deleted custom 'chaos'",
     )
     assert delete_warnings == ()
-    rotation_role.delete.assert_awaited_once_with(reason="Deleted rotation 'chaos'")
+    custom_role.delete.assert_awaited_once_with(reason="Deleted custom 'chaos'")
