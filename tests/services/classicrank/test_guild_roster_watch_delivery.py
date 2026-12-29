@@ -755,7 +755,7 @@ class TestPostGuildRosterWatchUpdate:
             channel_id=777,
             guilds=[make_watched_guild(server_id=111, guild_name="BigGuild", baseline_snapshot_id=1)],
         )
-        prior_members = tuple(f"MemberName{i:03d}" for i in range(160))
+        prior_members = tuple(f"MemberName{i:03d}" for i in range(170))
         baseline = _make_snapshot(
             snapshot_id=1,
             guild_name="BigGuild",

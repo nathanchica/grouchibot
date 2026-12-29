@@ -451,7 +451,7 @@ _DURATION_ERROR_FORMAT_CASES: list[tuple[DurationErrorCode, DurationErrorContext
     (
         DurationErrorCode.MISSING,
         None,
-        "Please specify a temporary duration (e.g. `30m`, `1h 30m`, or `2d`).",
+        "Enter a temporary duration (e.g. `30m`, `1h 30m`, or `2d`).",
     ),
     (
         DurationErrorCode.MISSING_UNIT,

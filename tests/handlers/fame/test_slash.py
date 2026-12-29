@@ -202,7 +202,7 @@ async def test_handle_slash_adjust_fame_success_defers_and_sends_plain_reply(
     [
         (
             FameError.duplicate_action(source=FameSource.FAME_RAISE_COMMAND, target_ids=[333]),
-            "You have already performed this fame action for <@333>!",
+            "You already used this fame action on <@333>!",
         ),
         (
             RuntimeError("Database timeout"),

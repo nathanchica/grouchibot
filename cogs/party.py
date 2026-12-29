@@ -213,7 +213,7 @@ class PartyCog(
         description="View or edit your membership details in a party",
         extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
     )
-    @app_commands.describe(alias="The party alias to inspect")
+    @app_commands.describe(alias="The party alias to view")
     @app_commands.autocomplete(alias=_autocomplete_member_parties)
     async def self_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
         """Shows your membership card with an Edit My Info modal button."""
@@ -226,7 +226,7 @@ class PartyCog(
     )
     @app_commands.describe(
         alias="The party alias",
-        user="Optional server member to add immediately (omit to open the multi-user form)",
+        user="Optional server member to add right away (leave blank to open the multi-user form)",
     )
     @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def add_party_member_slash(
@@ -302,7 +302,7 @@ class PartyCog(
         description="(Leader/Admin) Attach or clear a Discord channel or thread for a party",
         extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
     )
-    @app_commands.describe(alias="The party alias to configure a channel for")
+    @app_commands.describe(alias="The party alias")
     @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def channel_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
         """Opens an ephemeral editor to attach or detach a text channel or thread for `<alias>`."""

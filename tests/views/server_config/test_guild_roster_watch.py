@@ -249,7 +249,7 @@ def test_guild_roster_watch_formatting_helpers_and_embeds() -> None:
     )
     assert confirmed.title == "Registered Guild: ChaneI"
     assert confirmed.description is not None
-    assert "starting baseline" in confirmed.description
+    assert "as the baseline." in confirmed.description
     assert f"[ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-24 15:30 UTC)" in confirmed.description
     assert "\u2014" not in confirmed.description
 

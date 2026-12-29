@@ -38,7 +38,7 @@ async def test_setup_registers_fame_cog_commands_and_debouncer():
     # Slash group & subcommands
     slash_group = bot.tree.get_command("fame")
     assert isinstance(slash_group, app_commands.Group)
-    assert slash_group.description == "Fame related commands"
+    assert slash_group.description == "Check, adjust, and rank server fame"
     assert slash_group.guild_only is True
     assert {cmd.name for cmd in slash_group.commands} == {"raise", "drop", "set", "check", "board"}
 

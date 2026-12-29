@@ -112,8 +112,8 @@ def test_build_guild_roster_watch_embeds_sorts_and_combines_with_single_missing_
     assert pos_alpha < pos_beta < pos_zeta
 
     assert GUILD_ROSTER_WATCH_MISSING_GUILDS_HEADING in description
-    assert "watched guild could not be found on ClassicRank" in description
-    assert "remove it with `@grouchibot config guildrosterwatch edit` (or `guildwatch edit`)" in description
+    assert "Couldn't find this watched guild on ClassicRank" in description
+    assert "Remove it with `@grouchibot config guildrosterwatch edit` (or `guildwatch edit`)" in description
     assert "- Lost\\*Guild" in description
     assert description.count("Lost\\*Guild") == 1
 
@@ -131,8 +131,8 @@ def test_build_guild_roster_watch_embeds_standalone_plural_missing_guilds() -> N
     assert UNICODE_EM_DASH not in description
     assert GUILD_ROSTER_WATCH_DEPARTURES_INTRO not in description
     assert GUILD_ROSTER_WATCH_MISSING_GUILDS_HEADING in description
-    assert "watched guilds could not be found on ClassicRank" in description
-    assert "remove them with `@grouchibot config guildrosterwatch edit` (or `guildwatch edit`)" in description
+    assert "Couldn't find these watched guilds on ClassicRank" in description
+    assert "Remove them with `@grouchibot config guildrosterwatch edit` (or `guildwatch edit`)" in description
     assert description.index("- alpha") < description.index("- Zed")
     assert description.endswith(f"\n\n{_EXPECTED_SOURCE_FOOTER}")
 
@@ -296,11 +296,11 @@ def test_build_guild_roster_watch_embeds_bounds_oversized_line_and_rejects_inval
         missing_guild_names=(),
         embed_color=_EMBED_COLOR,
         source_timestamp=_SOURCE_TIME,
-        max_description_length=160,
+        max_description_length=147,
     )
     assert len(omitted_link_embeds) == 1
     omitted_description = omitted_link_embeds[0].description or ""
-    assert len(omitted_description) <= 160
+    assert len(omitted_description) <= 147
     assert "Lumi (ChaneI)" in omitted_description
     assert UNICODE_BULLET not in omitted_description
     assert "https://discord.com/users/" not in omitted_description
@@ -317,11 +317,11 @@ def test_build_guild_roster_watch_embeds_bounds_oversized_line_and_rejects_inval
         missing_guild_names=(),
         embed_color=_EMBED_COLOR,
         source_timestamp=_SOURCE_TIME,
-        max_description_length=160,
+        max_description_length=147,
     )
     assert len(bounded_plain_embeds) == 1
     bounded_plain_description = bounded_plain_embeds[0].description or ""
-    assert len(bounded_plain_description) <= 160
+    assert len(bounded_plain_description) <= 147
     assert UNICODE_ELLIPSIS in bounded_plain_description
     assert UNICODE_BULLET not in bounded_plain_description
     assert "https://discord.com/users/" not in bounded_plain_description

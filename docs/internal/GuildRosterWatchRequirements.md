@@ -173,7 +173,7 @@ ClassicRank omits guilds with no members and no Guild Master and returns `404` w
 
 ### Presentation
 - Sent as a themed Discord **Embed** or **Components V2 Container** using the server's configured **Embed Color** (`@grouchibot config edit`).
-- Fixed heading and intro text (for example, title `Guild Roster Update` with intro `The following players have left:`), with no customizable message setting.
+- Fixed heading and intro text (for example, title `Guild Roster Update` with intro `These players left:`), with no customizable message setting.
 - Includes a visible clickable ClassicRank attribution line with the UTC snapshot timestamp (for example, `-# Source: [ClassicRank](https://classicrank.com) (YYYY-MM-DD HH:MM UTC)`).
 
 ### Member-Left Entry Format

@@ -44,13 +44,13 @@ def format_profile_error_message(*, error: ProfileError) -> str:
             return "Please attach a valid PNG, JPEG, GIF, or WEBP image."
         case ProfileErrorCode.NICKNAME_MISSING:
             max_len = ctx.max_length if ctx.max_length is not None else MAX_NICKNAME_LENGTH
-            return f"Please provide a valid nickname (max {max_len} characters)."
+            return f"Enter a valid nickname (max {max_len} characters)."
         case ProfileErrorCode.NICKNAME_TOO_LONG:
             max_len = ctx.max_length if ctx.max_length is not None else MAX_NICKNAME_LENGTH
             return f"Nickname must be {max_len} characters or fewer."
         case ProfileErrorCode.BIO_MISSING:
             max_len = ctx.max_length if ctx.max_length is not None else MAX_BIO_LENGTH
-            return f"Please provide a valid bio (max {max_len} characters)."
+            return f"Enter a valid bio (max {max_len} characters)."
         case ProfileErrorCode.BIO_TOO_LONG:
             max_len = ctx.max_length if ctx.max_length is not None else MAX_BIO_LENGTH
             return f"Bio must be {max_len} characters or fewer."

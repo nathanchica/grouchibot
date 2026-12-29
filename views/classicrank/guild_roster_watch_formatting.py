@@ -15,7 +15,7 @@ from utils.validation import is_strict_int
 from views.classicrank.formatting import format_classicrank_source_footer
 
 GUILD_ROSTER_WATCH_EMBED_TITLE: Final[str] = "Guild Roster Update"
-GUILD_ROSTER_WATCH_DEPARTURES_INTRO: Final[str] = "The following players have left:"
+GUILD_ROSTER_WATCH_DEPARTURES_INTRO: Final[str] = "These players left:"
 GUILD_ROSTER_WATCH_MISSING_GUILDS_HEADING: Final[str] = "**Guilds Not Found on ClassicRank**"
 GUILD_ROSTER_WATCH_MAX_DESCRIPTION_LENGTH: Final[int] = 4096
 
@@ -45,14 +45,14 @@ def _format_missing_guilds_intro(*, count: int) -> str:
     """Builds singular or plural explanation copy for watched guilds returning 404 on ClassicRank."""
     if count == 1:
         return (
-            "The following watched guild could not be found on ClassicRank "
+            "Couldn't find this watched guild on ClassicRank "
             "(it may have been renamed, disbanded, or become empty). "
-            "You can remove it with `@grouchibot config guildrosterwatch edit` (or `guildwatch edit`)."
+            "Remove it with `@grouchibot config guildrosterwatch edit` (or `guildwatch edit`)."
         )
     return (
-        "The following watched guilds could not be found on ClassicRank "
+        "Couldn't find these watched guilds on ClassicRank "
         "(they may have been renamed, disbanded, or become empty). "
-        "You can remove them with `@grouchibot config guildrosterwatch edit` (or `guildwatch edit`)."
+        "Remove them with `@grouchibot config guildrosterwatch edit` (or `guildwatch edit`)."
     )
 
 

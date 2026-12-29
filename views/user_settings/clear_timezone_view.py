@@ -141,9 +141,10 @@ class TimezoneClearConfirmView(ViewContextMixin, discord.ui.LayoutView):
         self.clear_items()
         self.add_item(self.container)
 
-    def render_status_layout(self, *, title: str, body: str) -> None:
+    def render_status_layout(self, *, title: str | None = None, body: str) -> None:
+        text = f"## {title}\n{body}" if title else body
         self.container = discord.ui.Container(
-            discord.ui.TextDisplay(f"## {title}\n{body}"),
+            discord.ui.TextDisplay(text),
             discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
             discord.ui.ActionRow(self.confirm_button, self.cancel_button),
             accent_color=self.embed_color,
@@ -158,8 +159,7 @@ class TimezoneClearConfirmView(ViewContextMixin, discord.ui.LayoutView):
     async def on_timeout(self) -> None:
         self.disable_all()
         self.render_status_layout(
-            title="Clear Timed Out",
-            body="Clear confirmation timed out. Your timezone and saved availability were not changed.",
+            body="Clear confirmation timed out. Your timezone and saved availability weren't changed.",
         )
         await safe_edit_layout_view(
             view=self,

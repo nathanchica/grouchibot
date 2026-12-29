@@ -34,7 +34,7 @@ def test_format_timeout_error_message_covers_all_supported_errors() -> None:
 
     assert "quote" in _format(TimeoutServiceError.invalid_quotes()).lower()
 
-    assert "specify a timeout duration" in _format(TimeoutServiceError.duration(code=DurationErrorCode.MISSING))
+    assert "Enter a timeout duration" in _format(TimeoutServiceError.duration(code=DurationErrorCode.MISSING))
     missing_unit_msg = _format(
         TimeoutServiceError.duration(code=DurationErrorCode.MISSING_UNIT, raw_value="`15` @everyone")
     )

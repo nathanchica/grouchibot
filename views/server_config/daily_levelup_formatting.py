@@ -47,7 +47,7 @@ def format_daily_levelup_status_warning(
 
     if missing_permissions:
         perm_names = format_channel_permission_names(missing_permissions=missing_permissions)
-        warnings.append(f"**Warning:** I am missing channel permissions in the selected channel: {perm_names}.")
+        warnings.append(f"**Warning:** I'm missing permissions in the selected channel: {perm_names}.")
 
     return "\n".join(warnings) if warnings else None
 

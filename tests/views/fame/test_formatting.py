@@ -97,11 +97,11 @@ def test_format_fame_error_message_covers_all_error_variants() -> None:
     )
     assert (
         _format(FameError.duplicate_action(source=FameSource.FAME_MENTION_COMMAND, target_ids=["123"]))
-        == "You have already performed this fame action for <@123>!"
+        == "You already used this fame action on <@123>!"
     )
     assert (
         _format(FameError.duplicate_action(source=FameSource.FAME_MENTION_COMMAND, target_ids=[]))
-        == "You have already performed this fame action!"
+        == "You already used this fame action!"
     )
 
     assert "mention at least one user" in _format(
@@ -205,7 +205,7 @@ def test_build_fame_board_table_embed_empty_paginated_and_chunked_overflow() -> 
     empty = build_fame_board_table_embed(entries=[], guild=guild)
     assert empty.author.name == "Fame Board for Grouch Guild"
     assert empty.author.icon_url == "https://cdn.example/guild.png"
-    assert empty.description == "No fame has been recorded in this server yet."
+    assert empty.description == "No fame recorded in this server yet."
 
     entries = [UserFameTotalEntry(user_id=100 + i, total_fame=50 - i, delta=5 if i == 0 else -1) for i in range(3)]
     embed = build_fame_board_table_embed(

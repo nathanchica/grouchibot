@@ -107,8 +107,8 @@ def format_fame_error_message(*, error: FameError) -> str:
             return f"You cannot {ctx.action} fame for {target_label}!"
         case FameErrorCode.DUPLICATE_ACTION:
             if len(ctx.target_ids) == 1:
-                return f"You have already performed this fame action for <@{ctx.target_ids[0]}>!"
-            return "You have already performed this fame action!"
+                return f"You already used this fame action on <@{ctx.target_ids[0]}>!"
+            return "You already used this fame action!"
         case _:
             assert_never(error.code)
 
@@ -220,7 +220,7 @@ def build_fame_board_table_embed(
     resolved_total_count = len(entries) if total_count is None else total_count
     if resolved_total_count == 0 or not entries:
         embed = discord.Embed(
-            description="No fame has been recorded in this server yet.",
+            description="No fame recorded in this server yet.",
             color=embed_color,
         )
         _apply_board_guild_author(embed=embed, guild=guild)

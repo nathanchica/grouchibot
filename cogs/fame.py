@@ -26,7 +26,7 @@ from utils.lock import KeyedAsyncLock
 
 
 @app_commands.guild_only()
-class FameCog(commands.GroupCog, group_name="fame", group_description="Fame related commands"):
+class FameCog(commands.GroupCog, group_name="fame", group_description="Check, adjust, and rank server fame"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self._mention_locks: KeyedAsyncLock[tuple[int, int]] = KeyedAsyncLock()
@@ -57,7 +57,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
 
     @app_commands.command(
         name="drop",
-        description="Decrease a user's fame level by 1",
+        description="Drop a user's fame level by 1",
         extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
     )
     @app_commands.describe(user="The server member to drop fame for")
@@ -75,7 +75,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
 
     @app_commands.command(
         name="set",
-        description="(Admin only) Set a user's fame level to a specified value",
+        description="(Admin only) Set a user's fame level",
         extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
     )
     @app_commands.describe(user="The server member to set fame for", value="The fame level to set")

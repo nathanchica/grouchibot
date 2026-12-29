@@ -20,7 +20,7 @@ class AvailabilityCog(commands.Cog):
     )
     @app_commands.guild_only()
     @app_commands.describe(
-        user="Server member to inspect (defaults to yourself)",
+        user="Server member to view (defaults to yourself)",
         public="Post publicly in UTC with a View in My Timezone button instead of privately",
     )
     async def availability_slash(

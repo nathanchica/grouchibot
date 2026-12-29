@@ -136,5 +136,7 @@ async def test_timezone_clear_confirm_view_lifecycle(monkeypatch: pytest.MonkeyP
     await timeout_view.on_timeout()
     assert timeout_view.confirm_button.disabled is True
     assert timeout_view.cancel_button.disabled is True
-    assert "Clear Timed Out" in _collect_text(timeout_view.container)
+    timeout_text = _collect_text(timeout_view.container)
+    assert "Clear Timed Out" not in timeout_text
+    assert "Clear confirmation timed out." in timeout_text
     timeout_ix.edit_original_response.assert_awaited_once()

@@ -47,7 +47,7 @@ def format_timezone_updated_message(*, result: UpdateTimezoneResult) -> str:
     if result.changed:
         base = f"Updated your timezone to `{info.iana}` ({info.display_name}, `{info.utc_offset}`)."
         if result.has_saved_availability:
-            return f"{base}\nYour saved availability hours and special dates will now be interpreted in this timezone."
+            return f"{base}\nYour saved availability hours and special dates now use this timezone."
         return base
     return f"Your timezone is already set to `{info.iana}` ({info.display_name}, `{info.utc_offset}`)."
 
@@ -80,7 +80,7 @@ def format_timezone_autocomplete_label(*, info: TimezoneInfo) -> str:
 
 def format_mention_settings_redirect_message() -> str:
     """Formats the mention-command notice directing users to `/settings` slash commands."""
-    return "Please use `/settings` to view or edit your user settings."
+    return "Use `/settings` to view or edit your settings."
 
 
 def _format_timezone_suggestions(*, suggestions: tuple[str, ...]) -> str:
@@ -109,11 +109,8 @@ def format_user_settings_error_message(*, error: UserSettingsError) -> str:
             preview = format_code_preview(text=ctx.raw_value or "")
             if ctx.suggestions:
                 formatted = _format_timezone_suggestions(suggestions=ctx.suggestions)
-                return (
-                    f"Timezone `{preview}` is ambiguous. Please specify a city or IANA zone instead, "
-                    f"such as: {formatted}."
-                )
-            return f"Timezone `{preview}` is ambiguous. Please specify a city or IANA zone instead."
+                return f"Timezone `{preview}` is ambiguous. Enter a city or IANA zone instead (e.g. {formatted})."
+            return f"Timezone `{preview}` is ambiguous. Enter a city or IANA zone instead."
         case TimezoneErrorCode.OFFSET_NOT_SUPPORTED:
             preview = format_code_preview(text=ctx.raw_value or "")
             base = (
@@ -122,7 +119,7 @@ def format_user_settings_error_message(*, error: UserSettingsError) -> str:
             )
             if ctx.suggestions:
                 formatted = _format_timezone_suggestions(suggestions=ctx.suggestions)
-                return f"{base} Try a matching IANA zone instead, such as: {formatted}."
+                return f"{base} Try a matching IANA zone instead (e.g. {formatted})."
             return f"{base} Please enter a city or IANA zone (e.g. `America/Los_Angeles` or `Europe/London`)."
         case _:
             assert_never(error.code)
