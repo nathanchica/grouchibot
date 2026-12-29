@@ -160,7 +160,7 @@ class ServerConfigEditView(ViewContextMixin, discord.ui.LayoutView):
         prompt = (
             f"React to **this message** with any Unicode or custom server emoji to set **{label}** "
             f"(within {int(self.reaction_timeout)}s).\n\n"
-            "Use Discord's **Add Reaction** button on this message to open the full emoji picker, "
+            "Use Discord's **Add Reaction** button to open the full emoji picker, "
             "or choose **Clear Emoji** / **Cancel** below."
         )
         header_text = (

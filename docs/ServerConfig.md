@@ -187,14 +187,14 @@ The bot will block any **Admin Roles** change or **Reset** that would immediatel
 | `This command can only be used within a server.` | Run the command in a server text channel instead of Direct Messages. |
 | `You do not have permission to use this command.` | You need a configured Admin Role, or (if none are set) Discord's `Moderate Members` or `Administrator` permission. |
 | `Only the admin who ran this command can use these controls.` | You clicked someone else's editor or reset prompt. Run `@grouchibot config edit` or `@grouchibot config reset` yourself. |
-| `Cannot apply this change because it would remove your own admin access...` | Ensure you hold at least one role in the new Admin Roles list (or have `Moderate Members` / `Administrator` when clearing roles or resetting). |
-| `Cannot add <role> to admin roles because it is in the role blocklist...` / `Cannot add <role> to blocked roles because it is configured as an admin role...` | **Admin Roles** and **Blocked Roles** cannot overlap. Remove the role from the other list first. |
-| `Cannot add <role> to blocked roles because you currently hold it...` | Remove that role from yourself first, or avoid blocking roles you hold. |
+| `Can't apply this change because it would remove your own admin access...` | Ensure you hold at least one role in the new Admin Roles list (or have `Moderate Members` / `Administrator` when clearing roles or resetting). |
+| `Can't add <role> to admin roles because it's in Blocked Roles...` / `Can't add <role> to blocked roles because it's already an admin role...` | **Admin Roles** and **Blocked Roles** cannot overlap. Remove the role from the other list first. |
+| `Can't add <role> to blocked roles because you have it...` | Remove that role from yourself first, or avoid blocking roles you hold. |
 | `Cannot add @everyone to blocked roles...` / `Cannot add <role> to blocked roles because it is managed by a server party.` | Select a custom non-party role instead of `@everyone` or a `Party-<alias>` role. |
 | `Cannot use @everyone as the party divider role...` | Pick a custom divider role instead of `@everyone`. |
 | `Cannot set <role> as the party divider role because it is at or above my highest role...` | Move the bot's highest role above the divider role in **Server Settings → Roles**, then select the divider role again. |
 | `Custom emoji ... is not from this server.` | Pick a standard Unicode emoji or a custom emoji uploaded to this server. |
-| `fame_emoji_id and defame_emoji_id must be different` | Choose a different emoji than the one already used for Fame or Defame. |
+| `Fame and defame emojis must be different.` | Choose a different emoji than the one already used for Fame or Defame. |
 | `This feature is currently disabled.` | Shown on `@grouchibot config guildrosterwatch` (`guildwatch`) commands when ClassicRank API access is not configured on the bot host. |
 | `Unable to start the reaction picker here. Please run config edit again in a server text channel.` | The editor could not attach a reaction listener to the message. Run `@grouchibot config edit` again in a regular server text channel where reactions are enabled. |
 | `Something went wrong...` / `Failed to verify...` / `Failed to save...` | The bot's database is unavailable or encountered a temporary error. Wait a moment and try again, or contact the bot host. |

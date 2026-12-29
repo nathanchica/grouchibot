@@ -868,7 +868,7 @@ _PARTY_ERROR_FORMAT_CASES: list[tuple[Any, str]] = [
     (PartyError.alias_reserved(alias="create"), "`create` is a reserved"),
     (PartyError.description_too_long(), "50 characters or fewer"),
     (PartyError.bio_too_long(), "50 characters or fewer"),
-    (PartyError.duration(code=DurationErrorCode.MISSING), "specify a temporary duration"),
+    (PartyError.duration(code=DurationErrorCode.MISSING), "Enter a temporary duration"),
     (PartyError.duration(code=DurationErrorCode.MISSING_UNIT, raw_value="30"), "include a time unit with `30`"),
     (
         PartyError.duration(code=DurationErrorCode.UNPARSEABLE, raw_value="abc"),

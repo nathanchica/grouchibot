@@ -242,7 +242,7 @@ All override commands run inside the rotation channel:
 | `/rotation availability [when] [public]` | Anyone | See which roster members are available at a given time |
 | `/rotation schedule [team] [public]` | Anyone | View the 12-hour team schedule chart |
 | `/rotation join` / `/rotation leave` | Anyone / Roster | Join or leave this channel's rotation roster |
-| `/rotation cover [when] [duration]` | Shift holder | Request immediate cover or release a future portion of a shift |
+| `/rotation cover [when] [duration]` | Shift holder | Request cover now or release a future part of a shift |
 | `/rotation edit` | Lead / Admin | Edit rotation name, alias, access, or description |
 | `/rotation promote <user>` / `demote <user>` | Lead / Admin | Manage rotation leaders |
 | `/rotation start` / `stop` | Lead / Admin | Start or stop scheduling for this rotation |

@@ -110,7 +110,7 @@ def test_format_timezone_updated_message_all_four_outcomes() -> None:
         changed=True,
         has_saved_availability=True,
     )
-    assert "Your saved availability hours and special dates will now be interpreted in this timezone." in (
+    assert "Your saved availability hours and special dates now use this timezone." in (
         format_timezone_updated_message(result=set_with_avail)
     )
 
@@ -172,7 +172,7 @@ def test_format_timezone_autocomplete_label_normal_and_truncated() -> None:
 
 
 def test_format_mention_settings_redirect_message() -> None:
-    assert format_mention_settings_redirect_message() == "Please use `/settings` to view or edit your user settings."
+    assert format_mention_settings_redirect_message() == "Use `/settings` to view or edit your settings."
 
 
 def test_format_user_settings_error_message_exhaustive() -> None:
@@ -212,7 +212,7 @@ def test_format_user_settings_error_message_exhaustive() -> None:
     ambiguous_no_suggestions = format_user_settings_error_message(
         error=UserSettingsError.timezone(code=TimezoneErrorCode.AMBIGUOUS, raw_value="CST")
     )
-    assert ambiguous_no_suggestions == "Timezone `CST` is ambiguous. Please specify a city or IANA zone instead."
+    assert ambiguous_no_suggestions == "Timezone `CST` is ambiguous. Enter a city or IANA zone instead."
 
     offset_with_suggestions = format_user_settings_error_message(
         error=UserSettingsError.timezone(

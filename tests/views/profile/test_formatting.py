@@ -37,7 +37,7 @@ _PROFILE_ERROR_FORMAT_CASES: list[tuple[ProfileError, str]] = [
     ),
     (
         ProfileError.nickname_missing(max_length=MAX_NICKNAME_LENGTH),
-        f"Please provide a valid nickname (max {MAX_NICKNAME_LENGTH} characters).",
+        f"Enter a valid nickname (max {MAX_NICKNAME_LENGTH} characters).",
     ),
     (
         ProfileError.nickname_too_long(max_length=MAX_NICKNAME_LENGTH),
@@ -45,7 +45,7 @@ _PROFILE_ERROR_FORMAT_CASES: list[tuple[ProfileError, str]] = [
     ),
     (
         ProfileError.bio_missing(max_length=MAX_BIO_LENGTH),
-        f"Please provide a valid bio (max {MAX_BIO_LENGTH} characters).",
+        f"Enter a valid bio (max {MAX_BIO_LENGTH} characters).",
     ),
     (
         ProfileError.bio_too_long(max_length=MAX_BIO_LENGTH),

@@ -88,7 +88,7 @@ def test_format_server_config_error_message_covers_all_supported_errors() -> Non
         return rendered
 
     assert _format(ServerConfigError.self_lockout()) == SELF_LOCKOUT_ERROR
-    assert _format(ServerConfigError.same_fame_emoji()) == "fame_emoji_id and defame_emoji_id must be different"
+    assert _format(ServerConfigError.same_fame_emoji()) == "Fame and defame emojis must be different."
 
     assert "Could not read that reaction emoji" in _format(ServerConfigError.emoji_unreadable())
     shortcode_msg = _format(ServerConfigError.emoji_invalid_format(raw_value=":star:", is_shortcode=True))
@@ -116,9 +116,9 @@ def test_format_server_config_error_message_covers_all_supported_errors() -> Non
     assert "<@&555>" in above_msg and "<@&777>" in above_msg
     assert "Cannot add `@everyone` to blocked roles" in _format(ServerConfigError.blocked_everyone_role(role_id="1"))
     self_single = _format(ServerConfigError.blocked_self_role(role_ids=("777",)))
-    assert "<@&777>" in self_single and "hold it" in self_single
+    assert "<@&777>" in self_single and "have it" in self_single
     self_multi = _format(ServerConfigError.blocked_self_role(role_ids=("777", "888")))
-    assert "<@&777>, <@&888>" in self_multi and "hold them" in self_multi
+    assert "<@&777>, <@&888>" in self_multi and "have them" in self_multi
 
     overlap_admin = _format(ServerConfigError.admin_blocked_role_overlap(role_ids=("777",), overlap_target="admin"))
     assert "to admin roles" in overlap_admin and "Blocked Roles" in overlap_admin
@@ -196,7 +196,7 @@ def test_build_config_and_reset_prompt_embeds() -> None:
     assert reset_embed.color is not None
     assert reset_embed.color.value == EmbedColor.RED.hex_value
     assert reset_embed.description is not None
-    assert "Daily level-up and guild roster watch settings are not affected." in reset_embed.description
+    assert "Daily level-up and guild roster watch settings aren't affected." in reset_embed.description
     assert "\u2014" not in reset_embed.description
     assert f"`red` → `{EmbedColor.AQUA.value}`" in reset_embed.description
     assert "<@&111> → `None`" in reset_embed.description

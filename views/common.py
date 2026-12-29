@@ -227,7 +227,7 @@ def format_duration_error(
     )
     match code:
         case DurationErrorCode.MISSING:
-            return f"Please specify a {label.lower()} duration (e.g. {examples})."
+            return f"Enter a {label.lower()} duration (e.g. {examples})."
         case DurationErrorCode.MISSING_UNIT:
             safe_preview = format_code_preview(text=raw_value or "")
             return f"Please include a time unit with `{safe_preview}` (e.g. {examples})."

@@ -61,7 +61,7 @@ Replies directly with a standalone PNG graphic table of every user with tracked 
 
 - **Header & Columns:** Includes a server-colored top accent bar, the server's icon and `Fame Board for <Server Name>` title inside the graphic (plus a `Page X of Y` indicator when multiple pages exist), and columns for rank (`#`), circular user **Avatar** + **Name**, **Fame** (current fame level), and **Past 7d** (color-coded net fame delta indicator: `+N`, `-N`, or `0`). If image rendering fails, it falls back cleanly to a 3-column text embed table.
 - **No arguments:** Extra arguments on `@grouchibot fame board` are rejected (`Usage: fame board`).
-- **Empty state:** If no fame has been recorded in the server yet, displays `No fame has been recorded in this server yet.`
+- **Empty state:** If no fame has been recorded in the server yet, displays `No fame recorded in this server yet.`
 - **Pagination (10 per page):**
   - **10 or fewer** users display cleanly without pagination buttons.
   - **More than 10** users include **◀ Previous** and **Next ▶** buttons directly underneath the image. Only the member who ran the command can use those pagination controls, and the buttons disable automatically after **5 minutes** of inactivity.

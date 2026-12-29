@@ -17,8 +17,8 @@ EMOJI_REACTION_TIMEOUT_SECONDS: Final[int] = 60
 MAX_ROLE_SELECT_VALUES: Final[int] = 25
 
 SELF_LOCKOUT_ERROR: Final[str] = (
-    "Cannot apply this change because it would remove your own admin access "
-    "(you would no longer hold a configured admin role or have Moderate Members / Administrator permission)."
+    "Can't apply this change because it would remove your own admin access "
+    "(you'd no longer have a configured admin role or Moderate Members / Administrator permission)."
 )
 SERVER_CONFIG_SAVE_ERROR: Final[str] = "Failed to save server configuration. Please try again later."
 
@@ -121,13 +121,15 @@ def format_server_config_error_message(*, error: ServerConfigError) -> str:
             mentions = _format_role_mentions(role_ids=ctx.role_ids)
             is_single = len(ctx.role_ids) == 1
             if ctx.overlap_target == "admin":
+                subject_is = "it's" if is_single else "they're"
                 return (
-                    f"Cannot add {mentions} to admin roles because {'it is' if is_single else 'they are'} "
-                    f"in the role blocklist. Remove {'it' if is_single else 'them'} from Blocked Roles first."
+                    f"Can't add {mentions} to admin roles because {subject_is} "
+                    f"in Blocked Roles. Remove {'it' if is_single else 'them'} from Blocked Roles first."
                 )
+            subject_is = "it's" if is_single else "they're"
             return (
-                f"Cannot add {mentions} to blocked roles because {'it is' if is_single else 'they are'} "
-                f"configured as {'an admin role' if is_single else 'admin roles'}. "
+                f"Can't add {mentions} to blocked roles because {subject_is} "
+                f"already {'an admin role' if is_single else 'admin roles'}. "
                 f"Remove {'it' if is_single else 'them'} from Admin Roles first."
             )
         case ServerConfigErrorCode.BLOCKED_EVERYONE_ROLE:
@@ -136,7 +138,7 @@ def format_server_config_error_message(*, error: ServerConfigError) -> str:
             mentions = _format_role_mentions(role_ids=ctx.role_ids)
             pronoun = "it" if len(ctx.role_ids) == 1 else "them"
             return (
-                f"Cannot add {mentions} to blocked roles because you currently hold {pronoun}, "
+                f"Can't add {mentions} to blocked roles because you have {pronoun}, "
                 "which would block your own access to the bot."
             )
         case ServerConfigErrorCode.BLOCKED_PARTY_ROLE:
@@ -164,7 +166,7 @@ def format_server_config_error_message(*, error: ServerConfigError) -> str:
                 "Please use a standard Unicode emoji or a custom emoji from this server."
             )
         case ServerConfigErrorCode.SAME_FAME_EMOJI:
-            return "fame_emoji_id and defame_emoji_id must be different"
+            return "Fame and defame emojis must be different."
         case ServerConfigErrorCode.DIVIDER_EVERYONE_ROLE:
             return "Cannot use `@everyone` as the party divider role. Please select a custom role instead."
         case ServerConfigErrorCode.DIVIDER_BOT_MEMBER_MISSING:
@@ -280,8 +282,8 @@ def build_server_config_reset_prompt_embed(
     return discord.Embed(
         title="Reset Server Configuration?",
         description=(
-            "This will reset core server settings back to their defaults. "
-            "Daily level-up and guild roster watch settings are not affected.\n\n"
+            "This will reset core server settings to their defaults. "
+            "Daily level-up and guild roster watch settings aren't affected.\n\n"
             f"- **Embed Color:** `{config.embed_color.value}` → `{DEFAULT_EMBED_COLOR.value}`\n"
             f"- **Admin Roles:** {format_admin_roles_display(role_ids=config.admin_role_ids, guild=guild)} "
             "→ `None`\n"

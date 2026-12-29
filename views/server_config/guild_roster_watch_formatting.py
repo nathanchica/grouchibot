@@ -114,7 +114,7 @@ def format_guild_roster_watch_status_warning(
 
     if missing_permissions:
         perm_names = format_channel_permission_names(missing_permissions=missing_permissions)
-        warnings.append(f"**Warning:** I am missing channel permissions in the selected channel: {perm_names}.")
+        warnings.append(f"**Warning:** I'm missing permissions in the selected channel: {perm_names}.")
 
     return "\n".join(warnings) if warnings else None
 
@@ -189,7 +189,8 @@ def format_watched_guild_unavailable_message(*, result: UnavailableWatchedGuildR
     """Formats an ephemeral error message when ClassicRank could not verify a guild right now."""
     if result.error_code is ClassicRankErrorCode.AUTH_FAILED:
         return (
-            "ClassicRank could not verify that guild right now due to an authentication issue. Please try again later."
+            "ClassicRank couldn't verify that guild right now because of an authentication issue. "
+            "Please try again later."
         )
     if result.error_code is ClassicRankErrorCode.RATE_LIMITED:
         return "ClassicRank is currently rate-limiting requests. Please wait a moment and try again."
@@ -306,8 +307,8 @@ def build_guild_register_confirmed_embed(
     guild_url = _resolve_classicrank_guild_url(guild=guild)
     source_footer = format_classicrank_source_footer(timestamp=fetched_at)
     description = (
-        f"Registered **{safe_name}** (Windia) and captured its current roster as your starting baseline.\n"
-        "No announcement was posted today. Departures will begin reporting on the next `00:00 UTC` check.\n\n"
+        f"Registered **{safe_name}** (Windia) and captured its current roster as the baseline.\n"
+        "No announcement was posted today. I'll start reporting departures on the next `00:00 UTC` check.\n\n"
         f"[View on ClassicRank]({guild_url})\n\n"
         f"{source_footer}"
     )

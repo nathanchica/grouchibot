@@ -48,7 +48,7 @@ def format_timeout_error_message(*, error: TimeoutServiceError) -> str:
     ctx = error.context
     match error.code:
         case TimeoutErrorCode.INVALID_QUOTES:
-            return "Invalid quote formatting in command arguments."
+            return "Check the quotes in your command."
         case TimeoutErrorCode.MEMBER_NOT_FOUND:
             safe_token = format_code_preview(text=ctx.token or "")
             if not ctx.has_duration:
@@ -60,7 +60,7 @@ def format_timeout_error_message(*, error: TimeoutServiceError) -> str:
         case TimeoutErrorCode.SELF_TIMEOUT:
             return "You cannot time out yourself."
         case TimeoutErrorCode.MISSING_CANCEL_TARGET:
-            return "Please specify the user whose timeout you want to cancel (e.g. `@user` or user ID)."
+            return "Enter the user whose timeout you want to cancel (e.g. `@user` or user ID)."
         case TimeoutErrorCode.USER_NOT_FOUND:
             return "Could not find that user. Mention the user or provide their user ID."
         case TimeoutErrorCode.SELF_CANCEL:

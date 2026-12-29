@@ -10,7 +10,7 @@ Each Discord user can manage their own personal **grouchibot** preferences insid
 
 - **Must be run in a server channel:** Like other bot commands, `/settings` commands can only be invoked inside a Discord server channel (not Direct Messages).
 - **Private (ephemeral) slash commands:** `/settings view` and `/settings timezone <timezone>` always reply **ephemerally** so only you can see your saved values, local clock, and updates.
-- **Mention redirect:** Running `@grouchibot settings` replies without pinging anyone (`Please use /settings to view or edit your user settings.`) so personal values aren't exposed in public chat.
+- **Mention redirect:** Running `@grouchibot settings` replies without pinging anyone (`Use /settings to view or edit your settings.`) so personal values aren't exposed in public chat.
 
 ---
 

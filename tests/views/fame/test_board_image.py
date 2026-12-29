@@ -293,7 +293,7 @@ async def test_build_fame_board_payload_returns_standalone_file_or_fallback_embe
     assert isinstance(empty_payload, FameBoardPayload)
     assert empty_payload.file is None
     assert empty_payload.embed is not None
-    assert empty_payload.embed.description == "No fame has been recorded in this server yet."
+    assert empty_payload.embed.description == "No fame recorded in this server yet."
 
     populated_page = UserFameTotalsPage(
         entries=(UserFameTotalEntry(user_id=333, total_fame=25, delta=5),),
