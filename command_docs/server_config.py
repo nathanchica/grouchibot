@@ -19,7 +19,7 @@ DAILY_LEVELUP_CONFIG_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
         ),
         CommandDoc(
             name="reset",
-            summary="Reset only daily level-up settings back to defaults (with confirmation).",
+            summary="Reset only daily level-up settings to defaults (with confirmation).",
         ),
     ),
 )
@@ -37,18 +37,18 @@ GUILD_ROSTER_WATCH_CONFIG_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
         CommandDoc(
             name="edit",
             aliases=("ui",),
-            summary="Open an interactive panel to manage watched guilds and announcement channel.",
+            summary="Open an interactive panel to manage watched guilds and the announcement channel.",
         ),
         CommandDoc(
             name="reset",
-            summary="Reset only guild roster watch settings back to defaults (with confirmation).",
+            summary="Reset only guild roster watch settings to defaults (with confirmation).",
         ),
     ),
 )
 
 SERVER_CONFIG_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     name="config",
-    summary="View or configure server settings for this server.",
+    summary="View or configure settings for this server.",
     children=(
         CommandDoc(
             name="show",

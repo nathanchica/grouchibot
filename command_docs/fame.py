@@ -11,8 +11,8 @@ FAME_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
             name="@user...",
             summary=(
                 f"Raise fame by 1 for up to {MAX_FAME_TARGETS} mentioned users "
-                "(any trailing text after targets is ignored). "
-                "Others can react to your message to also raise their fame."
+                "(extra text after the mentions is ignored). "
+                "Others can react to your message to raise the mentioned users' fame too."
             ),
         ),
         CommandDoc(
@@ -35,7 +35,7 @@ DEFAME_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
             name="@user...",
             summary=(
                 f"Drop fame by 1 for up to {MAX_FAME_TARGETS} mentioned users "
-                "(any trailing text after targets is ignored)."
+                "(extra text after the mentions is ignored)."
             ),
         ),
     ),

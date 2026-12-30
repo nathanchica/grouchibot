@@ -10,7 +10,7 @@ CHARACTERS_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
         CommandDoc(
             name="add",
             args="<character_name>",
-            summary="Register a new character (up to 10 characters, max 25 characters each).",
+            summary="Register a new character (up to 10 per account, max 25 characters per name).",
         ),
         CommandDoc(
             name="remove",

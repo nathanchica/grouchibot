@@ -1,6 +1,6 @@
-# Player Rotation System: User Requirements & Flows
+# Player Rotation Guide
 
-This guide describes how the 24/7 map-holding player rotation system works from a player, leader, and server admin perspective. It focuses purely on rules, workflows, and expected behavior.
+How the 24/7 map-holding player rotation system works for players, leaders, and server admins.
 
 ---
 
@@ -18,7 +18,7 @@ This guide describes how the 24/7 map-holding player rotation system works from 
   - The auto-scheduler only assigns a player to a 30-minute block if their saved availability covers the entire 30 minutes. For example, availability of `6:00-7:15` covers `6:00-6:30` and `6:30-7:00`, but not `7:00-7:30`.
   - Manually claiming open blocks and manual leader assignments work regardless of a player's saved availability.
 - **Mid-block actions:**
-  - Starting a rotation, manually assigning someone, or claiming an open slot mid-block (for example, at `6:12`) covers the remainder of the current `6:00-6:30` block and continues cleanly onto regular `:30`/`:00` boundaries afterward.
+  - Starting a rotation, manually assigning someone, or claiming an open slot mid-block (for example, at `6:12`) covers the remainder of the current `6:00-6:30` block and continues onto regular `:30`/`:00` boundaries afterward.
   - That partial current block counts as 1 block toward the 18-hour continuous limit.
 
 ---
@@ -104,7 +104,7 @@ Additional roster rules:
   - New players, priority changes, and added availability take effect on open blocks (such as newly freed gaps or newly added future schedule hours the next day).
 - **Single-block gaps are filled:** There is no minimum shift length for auto-scheduling; if an eligible player is available for a single 30-minute open block, the scheduler can assign them.
 - **Priority preference & continuity (when filling open blocks):**
-  1. **Priority members first:** Priority members for a slot always take preference over general roster members when filling an open block. If the player from the previous block is a priority member for that slot and is still eligible, available, unbooked, not opted out, and under the 18-hour limit, they continue seamlessly; otherwise the highest-ranked available priority member is chosen. All slots evaluate their priority pools before any slot pulls from the general roster so a general slot cannot steal a priority member away from their priority slot in the same block.
+  1. **Priority members first:** Priority members for a slot always take preference over general roster members when filling an open block. If the player from the previous block is a priority member for that slot and is still eligible, available, unbooked, not opted out, and under the 18-hour limit, they stay on the slot; otherwise the highest-ranked available priority member is chosen. All slots evaluate their priority pools before any slot pulls from the general roster so a general slot cannot steal a priority member away from their priority slot in the same block.
   2. **General roster next:** If no priority member can take the block, a continuing general-roster holder from the previous block stays on the slot; otherwise the highest-ranked available general member is chosen.
 - **Candidate ranking (within the priority pool and within the general pool):**
   1. **Least rotation time over the rolling past 7 days** (combining actual tracked playtime so far plus already-scheduled upcoming blocks up to the block being filled).
@@ -142,7 +142,7 @@ The rotation tracks actual active time held by each player down to the **second*
 ## 7. Check-Ins (2-Stage Flow)
 
 - **One check-in per continuous shift:** 15 minutes before the first block of an upcoming shift starts (including future leader-assigned shifts), the bot pings the player once in the channel showing the full continuous window (for example, `7:00-9:00`) with **Confirm** and **Can't Make It** buttons.
-  - No check-in is sent if the player is already actively holding that slot and continuing seamlessly into the next block (under the 18-hour limit), starting immediately via pre-start seed, or just claimed / was manually assigned an immediate or imminent block (within 15 minutes).
+  - No check-in is sent if the player is already actively holding that slot and continuing into the next block (under the 18-hour limit), starting immediately via pre-start seed, or just claimed / was manually assigned an immediate or imminent block (within 15 minutes).
   - If a player is already scheduled for `7:30-9:00` and claims `7:00-7:30` early, they are already on the slot continuously into `7:30` and will not receive a redundant check-in at `7:15`.
 - **Confirm:** Locks the entire shift (`7:00-9:00`) to the player.
 - **Can't Make It** or **No response by 5 minutes before start:**
@@ -166,7 +166,7 @@ Any player holding an active or upcoming shift in the next 24 hours can run `/ro
   - If the requested `[when]` / `[duration]` targets block(s) not assigned to the caller, the command rejects the request and tells them they are not assigned to those blocks.
 - **Active cover (`now`, while holding the slot):**
   - Marks the **entire** requested cover window as **Needs Cover** and opens a fill search.
-  - The player remains listed as holding the slot (and keeps earning playtime) until someone claims it or they click **Drop**. Future blocks in the cover window are not auto-reassigned away while the player is still holding, so teammates can claim the whole block at once and `Keep` restores everything cleanly.
+  - The player remains listed as holding the slot (and keeps earning playtime) until someone claims it or they click **Drop**. Future blocks in the cover window are not auto-reassigned while the player is still holding, so teammates can claim the whole block at once and `Keep` restores everything.
 - **Pre-start imminent cover (within 15 minutes, not yet active):**
   - Vacates the requested blocks immediately, cancels any pending check-in, opts the player out of those blocks, auto-schedules any blocks more than 15 minutes away, and opens an `OPEN` fill search + sticky board for blocks within 15 minutes (pre-start imminent requests never enter **Needs Cover**).
 - **Future cover (more than 15 minutes away):**
@@ -216,8 +216,8 @@ All override commands run inside the rotation channel:
 - **Swap (`/rotation slot swap <slot_a> <slot_b>`):**
   - **While running only:** Immediately swaps the active holders of two slots (even across different teams), or moves one active holder into an open slot.
   - Each player brings their remaining continuous shift (capped at 18 hours) to their new slot, overwriting overlapping upcoming blocks on the destination and listing any displaced players in the public summary. Any leftover uncovered blocks more than 15 minutes away immediately auto-schedule.
-  - Playtime ends on the old slot and continues seamlessly on the new slot.
-  - If a swapped holder has an active `Needs Cover` request, the cover search moves cleanly to their new slot (replacing the old slot's fill card with a fresh one for the new slot).
+  - Playtime ends on the old slot and continues on the new slot.
+  - If a swapped holder has an active `Needs Cover` request, the cover search moves to their new slot (replacing the old slot's fill card with a fresh one for the new slot).
 
 ---
 

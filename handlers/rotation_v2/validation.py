@@ -65,12 +65,12 @@ def _check_bot_channel_permissions(
     )
     if missing:
         labels = format_rotation_missing_permissions(permissions=missing)
-        raise RotationDiscordValidationError(f"I need the following permissions in <#{channel_id}>: {labels}.")
+        raise RotationDiscordValidationError(f"I need {labels} in <#{channel_id}>.")
 
 
 def _format_missing_view_permission_error(*, channel_id: int) -> RotationDiscordValidationError:
     labels = format_rotation_missing_permissions(permissions=("view_channel",))
-    return RotationDiscordValidationError(f"I need the following permissions in <#{channel_id}>: {labels}.")
+    return RotationDiscordValidationError(f"I need {labels} in <#{channel_id}>.")
 
 
 def _resolve_channel_cache(
@@ -240,7 +240,7 @@ def validate_rotation_member_target(
         raise RotationDiscordValidationError("That user is not currently a member of this server.")
     if is_bot_or_system_user(target):
         action_label = action.replace("_", " ")
-        raise RotationDiscordValidationError(f"Bots and system accounts cannot be used with `{action_label}`.")
+        raise RotationDiscordValidationError(f"You can't use `{action_label}` on bots or system accounts.")
     return target.id
 
 

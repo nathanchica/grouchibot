@@ -100,7 +100,7 @@ def _parse_seed_block_count(*, duration: str | None, when: str | None) -> int:
     """Validates and parses stopped-rotation seed inputs into a positive block count."""
     if _is_non_now_token(when):
         raise RotationDiscordValidationError(
-            "Start time (`when`) is only used while the rotation is running; pre-start assignments begin when "
+            "Start time (`when`) only applies while the rotation is running. Pre-start assignments begin when "
             "`/rotation start` runs."
         )
     if _is_until_duration(duration):

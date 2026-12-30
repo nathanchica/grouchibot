@@ -160,7 +160,8 @@ async def test_slot_assign_stopped_seed_validation_and_running_override() -> Non
             channel_cache=stopped_cache,
         )
         assert (
-            "only used while the rotation is running" in bad_when_ix.edit_original_response.await_args.kwargs["content"]
+            "only applies while the rotation is running"
+            in bad_when_ix.edit_original_response.await_args.kwargs["content"]
         )
 
         bad_until_ix = make_interaction()

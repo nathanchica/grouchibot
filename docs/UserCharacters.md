@@ -1,12 +1,12 @@
 # User Characters Guide
 
-Each Discord user can register and display their game characters using **grouchibot** slash or mention commands, and look up Windia character stats via the **ClassicRank API**. Registered characters are tied to your Discord account and **apply globally across every server** where you use **grouchibot**.
+You can register and display your game characters using **grouchibot** slash or mention commands, and look up Windia character stats via the **ClassicRank API**. Registered characters are tied to your Discord account and **apply globally across every server** where you use **grouchibot**.
 
 ---
 
 ## Scope & Rules
 
-- **Must be run in a server channel:** Like other bot commands, `/characters`, `@grouchibot characters` (`chars`), and `@grouchibot who` commands can only be invoked inside a Discord server channel (not Direct Messages).
+- **Must be run in a server channel:** `/characters`, `@grouchibot characters` (`chars`), and `@grouchibot who` commands only work in a Discord server channel, not in Direct Messages.
 - **Global per-user list:** Characters you add in one server are visible in every server where **grouchibot** is present.
 - **Visibility:** `/characters add` and `/characters remove` (including the registration confirmation card and responses) are **ephemeral** (visible only to you). `/characters who` and `/characters noreg` reply **ephemerally** by default and post publicly in-channel (without pinging users) when `public: true` is set. `/characters list`, `/characters view`, and mention commands reply publicly in-channel (without pinging users); invalid command inputs on slash commands fail ephemerally.
 - **Capacity:** Up to **10** characters per user.
@@ -17,15 +17,15 @@ Each Discord user can register and display their game characters using **grouchi
   - Rejects immediately if the name is invalid, already registered (by you or another user), or you have already reached the 10-character limit.
   - Otherwise, looks up the character on ClassicRank and displays a confirmation card with caller-only **Confirm** and **Cancel** buttons (60-second timeout):
     - **Found on ClassicRank:** Shows the character profile card (photo, Job, Level, Guild, In-Game Fame, and ClassicRank source footer) with `'Is this your character?'`.
-    - **Not found / ClassicRank unavailable:** Notes that the character wasn't found on ClassicRank (it might not be scanned yet, or may be in another world since only Windia is supported right now) or could not be fetched right now, and asks you to double-check the spelling and confirm if you still want to register it.
+    - **Not found / ClassicRank unavailable:** Notes that the character wasn't found on ClassicRank (it might not be scanned yet, or may be in another world since only Windia is currently supported) or could not be fetched right now, and asks you to double-check the spelling and confirm if you still want to register it.
   - Clicking **Confirm** disables the buttons and updates the card to `'Character registered'`; clicking **Cancel** disables the buttons and updates the card to `'Character registration cancelled'`.
 - **Ordering & enrichment (`list`):**
-  - **Server roster (no `@user`):** `/characters list` and `@grouchibot characters list` share the same interactive paginated server-wide roster (15 characters per page, caller-only **Previous** / **Next** buttons) of all registered characters belonging to current server members, sorted by cached ClassicRank level descending (characters without cached ClassicRank data appear at the bottom). Both include caller-only role filter and job family filter dropdowns above the character lookup dropdown to filter by member role and character job family (Beginner, Bowman, Magician, Pirate, Thief, or Warrior). Filters can be combined or cleared independently, and selecting `@everyone` clears the role filter.
+  - **Server roster (no `@user`):** `/characters list` and `@grouchibot characters list` share the same interactive paginated server-wide roster (15 characters per page, caller-only **Previous** / **Next** buttons). It lists all registered characters owned by current server members, sorted by cached ClassicRank level descending, with characters without cached ClassicRank data at the bottom. Both include caller-only role and job family dropdowns above the character lookup dropdown (Beginner, Bowman, Magician, Pirate, Thief, or Warrior). Filters can be combined or cleared independently, and selecting `@everyone` clears the role filter.
   - **Single member (`@user`):** `/characters list @user` and `@grouchibot characters list @user` display that member's registered characters in **insert order (oldest first)** without pagination. When ClassicRank data is available, each entry includes a masked link to the character's ClassicRank page along with their job and level (for example, `1. grouchi (Bandit Lv. 60)`); characters without ClassicRank data omit the link and stats (`1. grouchi`).
 - **ClassicRank Character Lookup (`view`):**
   - Looks up Windia characters from the [ClassicRank API](https://classicrank.com) and caches snapshots in PostgreSQL/memory for **15 minutes** (with stale cached fallback if the API is temporarily rate-limited or unreachable).
   - Lookup names must be **single-word** (1–25 characters, no spaces or special URL/query characters such as `/`, `\`, `?`, `#`, `,`, `%`).
-  - Displays the character's **photo** as thumbnail, **Job**, **Level**, **Guild** (`N/A` when unavailable), **In-Game Fame** (labeled to distinguish from grouchibot's server fame system), a clickable **ClassicRank** source link, and the **last-checked UTC datetime** in the card footer.
+  - Displays the character's **photo** as a thumbnail, **Job**, **Level**, **Guild** (`N/A` when unavailable), **In-Game Fame** (labeled to distinguish it from grouchibot's server fame system), a clickable **ClassicRank** source link, and the **last-checked UTC datetime** in the card footer.
 - **Character Owner Lookup (`who`):**
   - Looks up which current non-bot server member owns a registered character (case-insensitive) and replies with `<character_name> is [DisplayName](<https://discord.com/users/...>)` using the stored canonical capitalization without pinging the user or unfurling a link preview.
   - Characters owned by users who are not current non-bot members of the server return the exact same message as unregistered characters: `That character is not registered.`
@@ -51,7 +51,7 @@ Server admins can add or remove characters on another member's list, for example
 - **Global lists:** Character lists are global across servers, so an admin's change is visible everywhere **grouchibot** runs.
 - **Autocomplete:** For admins, `/characters remove` autocomplete suggests the selected `user`'s characters. Non-admins get no suggestions for other members.
 - **Audit log:** Admin additions and removals are written to the bot's log with the admin, target, and character.
-- **Unregistered members list (`/characters noreg`):** Lists non-bot server members who do not have a registered character, optionally filtered by `role`, paginated 25 per page with caller-only admin **Previous** / **Next** buttons (only the admin who ran the command can turn pages) and clickable masked Discord profile links. Replies ephemerally by default; set `public: true` to post publicly in the channel. Passing `@everyone` shows all unregistered members in the server.
+- **Unregistered members list (`/characters noreg`):** Lists non-bot server members who do not have a registered character, optionally filtered by `role`, paginated 25 per page with **Previous** / **Next** buttons (only the admin who ran the command can turn pages) and clickable masked Discord profile links. Replies ephemerally by default; set `public: true` to post publicly in the channel. Passing `@everyone` shows all unregistered members in the server.
 
 ---
 

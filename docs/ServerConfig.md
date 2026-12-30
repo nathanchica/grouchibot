@@ -45,7 +45,7 @@ Mention the bot followed by `config`. Commands are case-insensitive.
 | **Embed Color** | `aqua` (`#00FFFF`) | Accent color used on the bot's embeds, cards, leaderboards, and config panels. |
 | **Admin Roles** | None *(uses Discord perms)* | Roles allowed to run admin commands (up to 25 roles). |
 | **Blocked Roles** | None | Roles blocked from interacting with the bot across commands, interactive controls, and fame reactions (up to 25 roles). |
-| **Party Divider Role** | Not set *(default position)* | Optional divider role under which newly created `Party-<alias>` roles are positioned (must sit below the bot's highest role). |
+| **Party Divider Role** | Not set *(default position)* | Optional divider role to place newly created `Party-<alias>` roles under (must sit below the bot's highest role). |
 | **Fame Emoji (+1)** | Not set *(defaults to `👍` on `@grouchibot fame`; 24h general reactions disabled)* | Emoji used for reaction join-ins on `@grouchibot fame` messages (defaults to `👍` when unset) and for silently giving `+1` fame on user messages sent within the last 24 hours. |
 | **Defame Emoji (-1)** | Not set *(disabled)* | Emoji that silently gives `-1` fame when someone reacts to a message sent within the last 24 hours. |
 
@@ -72,17 +72,17 @@ Mention the bot followed by `config`. Commands are case-insensitive.
 
 Running `@grouchibot config edit` (or `@grouchibot config ui`) posts a vertical editor card displaying your current settings and controls:
 
-1. **Embed Color dropdown:** Select any of the 14 preset colors. The setting saves immediately and updates the editor card's accent color right away.
+1. **Embed Color dropdown:** Select any of the 14 preset colors. The setting saves immediately and updates the editor card's accent color.
 2. **Admin Roles dropdown:** Search and select up to 25 server roles.
    - Selecting roles here **never pings** anyone in the server and works even if a role is not mentionable.
    - Deselecting all roles clears the custom list and falls back to Discord's `Moderate Members` / `Administrator` permission.
-   - If a previously saved role was later deleted from Discord, `config show` labels it as `Deleted role (<id>)` and it is automatically excluded from the dropdown.
+   - If a saved role is later deleted from Discord, `config show` labels it `Deleted role (<id>)` and the dropdown excludes it.
 3. **Blocked Roles dropdown:** Search and select up to 25 server roles whose members cannot interact with **grouchibot**.
    - Selecting roles here **never pings** anyone in the server.
-   - Members holding any Blocked Role are denied across slash commands, autocomplete, mention commands (auto-deleting generic reply after 10 seconds), interactive buttons/modals, and fame reactions (silently ignored), even if they have Discord admin permissions.
+   - Members holding any Blocked Role are denied across slash commands, autocomplete, mention commands (with a generic reply that auto-deletes after 10 seconds), interactive buttons/modals, and fame reactions (silently ignored), even if they have Discord admin permissions.
    - Deselecting all roles clears the blocklist (`None`).
-   - If a previously saved role was later deleted from Discord, `config show` labels it as `Deleted role (<id>)` and it is automatically excluded from the dropdown.
-4. **Party Divider Role dropdown:** Search and select a single server role under which **newly created** `Party-<alias>` roles will be placed.
+   - If a saved role is later deleted from Discord, `config show` labels it `Deleted role (<id>)` and the dropdown excludes it.
+4. **Party Divider Role dropdown:** Search and select a single server role to place **newly created** `Party-<alias>` roles under.
    - Clearing the selection resets the setting to `Not set` (new party roles use Discord's default position).
    - `@everyone` and roles at or above the bot's highest role are rejected because Discord does not allow positioning roles there.
    - Existing party roles are not repositioned when this setting changes.
@@ -102,7 +102,7 @@ Running `@grouchibot config reset` shows a summary of your current core settings
 
 - Click **Confirm Reset** to reset Embed Color to `aqua`, Admin Roles to `None`, Blocked Roles to `None`, Party Divider Role to `Not set`, and both Fame/Defame Emojis to `Not set`.
 - Click **Cancel** to abort without changing anything.
-- **Daily Level-Up and Guild Roster Watch settings are kept separate:** `@grouchibot config reset` does not clear your Daily Level-Up or Guild Roster Watch settings. Use `@grouchibot config dailylevelup reset` or `@grouchibot config guildrosterwatch reset` (or **Reset** inside their respective editors) when you only want to reset one of those features.
+- `@grouchibot config reset` does not clear Daily Level-Up or Guild Roster Watch settings. To reset one of those features, run `@grouchibot config dailylevelup reset` or `@grouchibot config guildrosterwatch reset` (or click **Reset** inside its editor).
 
 ---
 
@@ -110,7 +110,7 @@ Running `@grouchibot config reset` shows a summary of your current core settings
 
 Server admins can configure daily `00:00 UTC` level-up summary posts using `@grouchibot config dailylevelup` (alias: `levelup`). See the [Daily Level-Up Announcements Guide](DailyLevelUp.md) for how character tracking, pagination, and scheduling work.
 
-Running `@grouchibot config dailylevelup edit` (or `ui`) opens a dedicated interactive card with:
+Running `@grouchibot config dailylevelup edit` (or `ui`) opens an interactive card with:
 
 1. **Announcement Channel dropdown:** Select a text channel, announcement channel, or thread (or clear it to disable posting). The editor warns you if the bot lacks **Send Messages** (or **Send Messages in Threads**), **Embed Links**, or **Attach Files** in that channel.
 2. **Allowed Roles dropdown:** Select up to **25** roles whose members are eligible for the daily post (including `@everyone` if you want all members included).
@@ -128,11 +128,11 @@ Server admins can configure daily `00:00 UTC` Windia guild departure notices usi
 
 > **Note:** This feature requires ClassicRank API read access configured on the bot host. When unconfigured, all `@grouchibot config guildrosterwatch` commands reply with `This feature is currently disabled.` and `@grouchibot config show` displays `Currently disabled.`
 
-Running `@grouchibot config guildrosterwatch edit` (or `ui`) opens a dedicated interactive card with:
+Running `@grouchibot config guildrosterwatch edit` (or `ui`) opens an interactive card with:
 
 1. **Announcement Channel dropdown:** Select a text channel, announcement channel, or thread (or clear it to disable posting). The editor warns you if the bot lacks **View Channel**, **Send Messages** (or **Send Messages in Threads**), or **Embed Links** in that channel.
 2. **Registered Guilds (`N/10`):** Lists each watched Windia guild on its own row with a **Remove** button that immediately removes that guild and refreshes the card (no extra confirmation prompt).
-3. **Register Guild button:** Opens a modal to enter an exact in-game Windia guild name (disabled once 10/10 guilds are registered). Found guilds open a 60-second ephemeral confirmation card showing guild details and ClassicRank attribution before saving the initial baseline roster; `404` lookups list up to 5 close-match suggestions.
+3. **Register Guild button:** Opens a modal to enter an exact in-game Windia guild name (disabled once 10/10 guilds are registered). If the guild is found, a 60-second ephemeral confirmation card opens with guild details and ClassicRank attribution before saving the initial baseline roster; `404` lookups list up to 5 close-match suggestions.
 4. **Reset button:** Prompts for ephemeral confirmation and clears only Guild Roster Watch settings (leaving core server settings and Daily Level-Up settings untouched).
 5. **Done button:** Closes the editor and disables all controls.
 
@@ -187,7 +187,7 @@ The bot will block any **Admin Roles** change or **Reset** that would immediatel
 | `This command can only be used within a server.` | Run the command in a server text channel instead of Direct Messages. |
 | `You do not have permission to use this command.` | You need a configured Admin Role, or (if none are set) Discord's `Moderate Members` or `Administrator` permission. |
 | `Only the admin who ran this command can use these controls.` | You clicked someone else's editor or reset prompt. Run `@grouchibot config edit` or `@grouchibot config reset` yourself. |
-| `Can't apply this change because it would remove your own admin access...` | Ensure you hold at least one role in the new Admin Roles list (or have `Moderate Members` / `Administrator` when clearing roles or resetting). |
+| `Can't apply this change because it would remove your own admin access...` | Make sure you hold at least one role in the new Admin Roles list (or have `Moderate Members` / `Administrator` when clearing roles or resetting). |
 | `Can't add <role> to admin roles because it's in Blocked Roles...` / `Can't add <role> to blocked roles because it's already an admin role...` | **Admin Roles** and **Blocked Roles** cannot overlap. Remove the role from the other list first. |
 | `Can't add <role> to blocked roles because you have it...` | Remove that role from yourself first, or avoid blocking roles you hold. |
 | `Cannot add @everyone to blocked roles...` / `Cannot add <role> to blocked roles because it is managed by a server party.` | Select a custom non-party role instead of `@everyone` or a `Party-<alias>` role. |

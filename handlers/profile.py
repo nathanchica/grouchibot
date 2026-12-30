@@ -99,7 +99,7 @@ async def _apply_member_edit(
         logger.exception("Discord HTTPException updating bot profile in server %s", guild_id)
         await send_non_pinging_reply(
             context=context,
-            message="Failed to update my server profile due to a Discord API error. Please try again.",
+            message="Couldn't update my server profile because of a Discord API error. Please try again.",
         )
         return
 

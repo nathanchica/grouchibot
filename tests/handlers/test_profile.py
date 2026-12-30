@@ -327,7 +327,7 @@ async def test_profile_handlers_handle_forbidden_errors(call_fn, expected_forbid
     ("status", "expected_message"),
     [
         (429, RATE_LIMITED_ERROR),
-        (500, "Failed to update my server profile due to a Discord API error. Please try again."),
+        (500, "Couldn't update my server profile because of a Discord API error. Please try again."),
     ],
 )
 async def test_profile_handlers_handle_http_exceptions(status: int, expected_message: str):
