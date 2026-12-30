@@ -33,7 +33,7 @@ from views.party.formatting import (
 
 logger = logging.getLogger(__name__)
 
-_CHANNEL_EDITOR_HINT: Final[str] = "Use the selector below to attach a text channel or thread to this party."
+_CHANNEL_EDITOR_HINT: Final[str] = "Pick a text channel or thread to attach to this party."
 _CHANNEL_EDITOR_TIMEOUT_NOTE: Final[str] = "This channel editor timed out. Run `/party channel` again to continue."
 
 

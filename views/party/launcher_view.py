@@ -57,7 +57,7 @@ _PRIMARY_LABELS: Final[dict[LauncherMode, str]] = {
     "create": "Create Party",
     "edit": "Edit Party",
     "join": "Join Party",
-    "add": "Add members",
+    "add": "Add Members",
 }
 
 
@@ -205,7 +205,7 @@ class _CancelLauncherButton(discord.ui.Button["PartyLauncherView"]):
         view.disable_all()
         view.stop()
         cancelled_titles: dict[LauncherMode, tuple[str, str]] = {
-            "create": ("Creation Cancelled", "Party creation was cancelled."),
+            "create": ("Creation Cancelled", "No party was created."),
             "edit": ("Edit Cancelled", "No changes were made to the party."),
             "join": ("Join Cancelled", "You did not join the party."),
             "add": ("Add Cancelled", "No members were added to the party."),
@@ -345,12 +345,11 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
             )
         if self.mode == "add":
             return (
-                f"## [{escaped_alias}] Add members to {escaped_name}\n"
-                "Click **Add members** below to open a form to add members to this party."
+                f"## [{escaped_alias}] Add Members to {escaped_name}\nClick **Add Members** below to choose who to add."
             )
         return (
             f"## [{escaped_alias}] Join {escaped_name}\n"
-            "Click **Join Party** below to select permanent or temporary membership and an optional bio."
+            "Click **Join Party** below to choose permanent or temporary membership and add an optional bio."
         )
 
     def _build_action_row(self) -> discord.ui.ActionRow:
@@ -508,7 +507,7 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
     async def on_timeout(self) -> None:
         self.disable_all()
         self.render_status_layout(
-            title="Launcher Timed Out",
+            title="Prompt Timed Out",
             body="This party prompt timed out. Run the command again to continue.",
         )
         await self._safe_edit_view()

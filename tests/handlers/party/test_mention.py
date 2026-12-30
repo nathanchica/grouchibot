@@ -226,7 +226,7 @@ async def test_handle_mention_party_create_view_join_edit_self_delete_views():
     info_view = view_ctx.reply.await_args_list[0].kwargs["view"]
     assert isinstance(info_view, PartyInfoView)
     warn_embed = view_ctx.reply.await_args_list[1].kwargs["embed"]
-    assert "expired temporary member(s)" in warn_embed.description
+    assert "expired temporary members" in warn_embed.description
     assert is_mention_command_succeeded(context=view_ctx) is True
     info_view.stop()
 
@@ -746,7 +746,7 @@ async def test_handle_mention_party_availability_success_warnings_and_errors():
     assert ok_ctx.reply.await_count == 2
     avail_view = ok_ctx.reply.await_args_list[0].kwargs["view"]
     assert isinstance(avail_view, PartyAvailabilityView)
-    assert "expired temporary member(s)" in ok_ctx.reply.await_args_list[1].kwargs["embed"].description
+    assert "expired temporary members" in ok_ctx.reply.await_args_list[1].kwargs["embed"].description
     assert is_mention_command_succeeded(context=ok_ctx) is True
     avail_view.stop()
 
