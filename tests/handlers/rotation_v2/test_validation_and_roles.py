@@ -209,7 +209,7 @@ def test_prechecks_and_member_target_and_stop_reason_classification() -> None:
     bot_member.bot = True
     bot_member.system = False
     bot_member.guild = SimpleNamespace(id=100)
-    with pytest.raises(RotationDiscordValidationError, match="Bots"):
+    with pytest.raises(RotationDiscordValidationError, match="bots or system accounts"):
         validate_rotation_member_target(target=bot_member, guild_id=100, action="promote")
 
     with pytest.raises(RotationDiscordValidationError, match="not currently a member"):
