@@ -9,10 +9,10 @@ Commands are available as slash commands (`/`) and `@grouchibot` mention command
 ### Commands by Domain
 
 - **[Fame & Reactions](docs/Fame.md)** (`/fame`, `@grouchibot fame` / `defame`):
-  - Raise, drop, set, and check user fame levels, or view the server's paginated fame leaderboard with 7-day deltas.
+  - Raise, drop, set, and check user fame levels, or view the server's paginated fame leaderboard with 7-day changes.
   - **Reaction-Based Fame**: Reacting to a `@grouchibot fame` prompt updates the live counter, and reacting to any message within 24 hours using the server's configured fame/defame emoji silently adjusts the author's fame (+1 / -1).
 - **[Parties](docs/Party.md)** (`/party`, `@grouchibot party`):
-  - Create and manage parties, membership rosters, and leaders, and check which party members are available now or at a queried time.
+  - Create and manage parties, member lists, and leaders, and check which party members are available now or at a specific time.
 - **[Availability](docs/Availability.md)** (`/availability`, `@grouchibot availability`):
   - Manage your recurring weekly schedule and date-specific special hours/days off, pause or resume availability, and view schedules in your personal timezone or UTC.
 - **[Characters](docs/UserCharacters.md)** (`/characters`, `@grouchibot characters`):
@@ -111,7 +111,7 @@ python dev.py
 
 ### 6. Configure a Discord Server (Optional)
 
-Once the bot is running in your server, server admins can configure the server's embed color, admin roles, and fame/defame reaction emojis directly inside Discord:
+Once the bot is running in your server, admins can configure the embed color, admin roles, and fame/defame reaction emojis directly inside Discord:
 
 ```text
 @grouchibot config edit

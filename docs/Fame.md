@@ -34,7 +34,7 @@ Mention one or more users right after `fame` or `defame`:
 
 - **Target limit:** Up to **50** unique users per command. Duplicate mentions in the same command are automatically collapsed so each user is only updated once.
 - **Explicit `@mention` required:** Targets must be Discord `@user` mentions (spaces, commas, newlines, or adjacent mentions like `@Bob@Carol` all work). Plain usernames, role mentions (`@role`), `@everyone`/`@here`, bot accounts, and Discord system accounts are rejected.
-- **Trailing text ignored:** Anything written after the leading `@user` mentions (such as `@grouchibot fame @Bob for being awesome!`) is simply ignored so you can write natural shoutouts in chat without length or link restrictions.
+- **Trailing text ignored:** Anything written after the leading `@user` mentions (such as `@grouchibot fame @Bob for being awesome!`) is ignored so you can write shoutouts in chat without length or link restrictions.
 - **Atomic batch updates:** All targets in the command are validated and updated together in one database transaction. If validation fails for any target (such as mentioning a bot or exceeding 50 users), no fame changes are saved.
 - **Plain non-pinging replies:** The bot replies with a plain text message using `AllowedMentions.none()` (and `mention_author=False` on mention replies), so clickable `@user` mentions never trigger duplicate notifications when the bot posts or edits the message.
 
@@ -47,23 +47,23 @@ You cannot fame yourself **alone**, **but** you can include yourself alongside o
 ```
 
 - **Initial command:** You do **not** give yourself fame initially; only `@Bob` and `@Carol` receive `+1` fame right away, and the bot's reply lists those initial recipients (`"@Yourself has raised @Bob and @Carol's level of fame. React to @Yourself's message with ..."`).
-- **When others react:** Both `@Bob`, `@Carol`, and bystanders can react to your `@grouchibot fame` message with the prompted emoji to support the party (skipping themselves if they are in the list, so `@Bob` gives `+1` to `@Yourself` and `@Carol`, and on a 2-person `@Yourself @Bob` command, `@Bob` gives `+1` to `@Yourself`).
+- **When others react:** `@Bob`, `@Carol`, and bystanders can all react to your `@grouchibot fame` message with the prompted emoji to support the party (skipping themselves if they are in the list, so `@Bob` gives `+1` to `@Yourself` and `@Carol`, and on a 2-person `@Yourself @Bob` command, `@Bob` gives `+1` to `@Yourself`).
 - **Not allowed on `defame`:** Including yourself in `@grouchibot defame` is always rejected (`You cannot drop your own fame!`).
 
 ### Message Edits
 
 - **Failed command edited to valid syntax:** Editing within **15 minutes** re-runs the command, updates fame, and posts the reply.
-- **Already-succeeded command edited:** Editing within **15 minutes** (for example, changing targets or switching between `fame` and `defame`) is safely ignored so targets are never famed or defamed twice from the same message.
+- **Command already succeeded:** Editing within **15 minutes** (for example, changing targets or switching between `fame` and `defame`) is ignored so targets are never famed or defamed twice from the same message.
 
 ### Fame Board (`@grouchibot fame board` & `/fame board`)
 
 Replies directly with a standalone PNG graphic table of every user with tracked fame in the server, ordered from highest fame level to lowest:
 
-- **Header & Columns:** Includes a server-colored top accent bar, the server's icon and `Fame Board for <Server Name>` title inside the graphic (plus a `Page X of Y` indicator when multiple pages exist), and columns for rank (`#`), circular user **Avatar** + **Name**, **Fame** (current fame level), and **Past 7d** (color-coded net fame delta indicator: `+N`, `-N`, or `0`). If image rendering fails, it falls back cleanly to a 3-column text embed table.
+- **Header & Columns:** Includes a server-colored top accent bar, the server's icon and `Fame Board for <Server Name>` title inside the graphic (plus a `Page X of Y` indicator when multiple pages exist), and columns for rank (`#`), circular user **Avatar** + **Name**, **Fame** (current fame level), and **Past 7d** (color-coded net fame delta: `+N`, `-N`, or `0`). If image rendering fails, it falls back to a 3-column text embed table.
 - **No arguments:** Extra arguments on `@grouchibot fame board` are rejected (`Usage: fame board`).
 - **Empty state:** If no fame has been recorded in the server yet, displays `No fame recorded in this server yet.`
 - **Pagination (10 per page):**
-  - **10 or fewer** users display cleanly without pagination buttons.
+  - **10 or fewer** users display without pagination buttons.
   - **More than 10** users include **◀ Previous** and **Next ▶** buttons directly underneath the image. Only the member who ran the command can use those pagination controls, and the buttons disable automatically after **5 minutes** of inactivity.
 
 ---
@@ -83,7 +83,7 @@ Every `@grouchibot fame @user...` command seeds the fame emoji on the author's m
 - **Changing the configured fame emoji:** Updating the server's **Fame Emoji (+1)** does not update or backfill older tracked messages; reactions with the previous emoji or the newly configured emoji on older messages are ignored.
 - **One fame per user per message (one-way):** Each member can grant fame once per tracked message. Unreacting and reacting again will not grant additional fame, and removing a reaction does not revoke fame or decrement `x`, so `x` tracks how many distinct users granted fame even if Discord's reaction count badge differs.
 - **Original actor, sole target & restricted users:** Fame-emoji reactions from the original `@actor`, the sole target on a single-user command, bots/system accounts, or users who hold a **Blocked Role** or have an active **bot timeout** are silently ignored and do not increment `x` or credit the author. (On multi-target or party commands, a target reacting automatically skips themselves and grants `+1` fame to the remaining targets.)
-- **Defame emoji on `@grouchibot fame` messages:** Reacting with the server's configured **Defame Emoji (-1)** on a `@grouchibot fame` message within 24 hours falls through to general reaction fame and drops the message author's fame by `-1`.
+- **Defame emoji on `@grouchibot fame` messages:** Reacting with the server's configured **Defame Emoji (-1)** on a `@grouchibot fame` message within 24 hours counts as a general message reaction and drops the message author's fame by `-1`.
 
 ---
 

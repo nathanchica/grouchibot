@@ -4,5 +4,5 @@ from utils.documentation import CommandDoc
 
 SETTINGS_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     name="settings",
-    summary="Personal settings are managed privately via `/settings`.",
+    summary="Manage your personal settings privately with `/settings`.",
 )

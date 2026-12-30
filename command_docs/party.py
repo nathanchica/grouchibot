@@ -9,7 +9,7 @@ PARTY_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     children=(
         CommandDoc(
             name="create",
-            summary="Open a modal to create a new party.",
+            summary="Open a form to create a new party.",
         ),
         CommandDoc(
             name="list",

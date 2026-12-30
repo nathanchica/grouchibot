@@ -71,7 +71,7 @@ Each daily post uses your server's **Embed Color** (set via `@grouchibot config 
 Additional announcement behavior:
 
 - **Non-pinging links:** User links are clickable masked Discord profile links sent with mentions disabled, so nobody is ever pinged. If a registered player has already left your Discord server, their profile link is still included so admins can identify who left.
-- **Combined across your server's guilds:** Departures across all watched guilds in your server appear in one daily post, sorted alphabetically by guild name and then character name. Large departure lists split cleanly across multiple pages (`Page 1/2`, `Page 2/2`, and so on).
+- **Combined across your server's guilds:** Departures across all watched guilds in your server appear in one daily post, sorted alphabetically by guild name and then character name. Large departure lists split across multiple pages (`Page 1/2`, `Page 2/2`, and so on).
 - **Quiet days:** If nobody left any of your watched guilds (and all watched guilds were found on ClassicRank), **grouchibot** stays quiet and posts nothing that day.
 - **ClassicRank attribution:** Every post includes a visible clickable link to [ClassicRank](https://classicrank.com) with the UTC snapshot time.
 - **Guild not found notice:** If a watched guild can no longer be found on ClassicRank (for example, it was renamed, disbanded, or became empty), **grouchibot** posts a daily notice in your announcement channel (instead of falsely listing every member as having left) until the guild is removed or found again.
@@ -96,7 +96,7 @@ Additional announcement behavior:
 | Question / Situation | Why it happens & what to do |
 | :--- | :--- |
 | **"This feature is currently disabled."** | Shown on `@grouchibot config guildwatch` commands when the bot host has not enabled ClassicRank API access required for guild roster lookups. Contact the bot host if you expect this feature to be enabled. |
-| **"Someone left in game today, why weren't they in the post?"** | Roster checks rely on **ClassicRank**'s Windia guild roster data. A departure is detected once ClassicRank scans the change and removes the character from the guild's roster. Also, brand-new registered guilds establish their baseline on registration and start reporting at the next `00:00 UTC` check. |
+| **"Someone left in game today, why weren't they in the post?"** | Roster checks rely on **ClassicRank**'s Windia guild roster data. A departure is detected once ClassicRank scans the change and removes the character from the guild's roster. Also, newly registered guilds save their baseline when registered and start reporting at the next `00:00 UTC` check. |
 | **"Someone was reported as left, but they are still in the guild!"** | ClassicRank never lists hidden characters and identifies roster entries by character name. If a player hid their character on ClassicRank or renamed their character, their old name disappears from the roster and looks like a departure. |
 | **"Someone left and rejoined before reset, will they be announced?"** | No. Checks compare daily `00:00 UTC` snapshots, so leaving and rejoining before the next check will not trigger an alert. |
 | **"Why wasn't anything posted today?"** | Either nobody left any of your watched guilds, your server is missing a configured channel or registered guild, or **grouchibot** is missing channel permissions (`Send Messages` or `Send Messages in Threads`, and `Embed Links`). |

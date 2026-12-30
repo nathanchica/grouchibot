@@ -1,6 +1,6 @@
 # Personal User Settings Guide
 
-Each Discord user can manage their own personal **grouchibot** preferences inside any server channel using slash commands. Personal settings are tied to your Discord account and **apply globally across every server** where you use **grouchibot**.
+You can manage your personal **grouchibot** preferences in any server channel using slash commands. Personal settings are tied to your Discord account and **apply globally across every server** where you use **grouchibot**.
 
 > **Looking for server-wide admin configuration?** See the [Server Configuration Guide](ServerConfig.md) (`@grouchibot config`).
 
@@ -8,7 +8,7 @@ Each Discord user can manage their own personal **grouchibot** preferences insid
 
 ## Scope & Privacy
 
-- **Must be run in a server channel:** Like other bot commands, `/settings` commands can only be invoked inside a Discord server channel (not Direct Messages).
+- **Must be run in a server channel:** `/settings` commands only work in a Discord server channel, not in Direct Messages.
 - **Private (ephemeral) slash commands:** `/settings view` and `/settings timezone <timezone>` always reply **ephemerally** so only you can see your saved values, local clock, and updates.
 - **Mention redirect:** Running `@grouchibot settings` replies without pinging anyone (`Use /settings to view or edit your settings.`) so personal values aren't exposed in public chat.
 
@@ -36,6 +36,6 @@ Stores a canonical [IANA timezone identifier](https://www.iana.org/time-zones) (
 - **Common cities & countries:** e.g. `Seattle`, `New York`, `Montreal`, `Tokyo`, `London`, `Japan`, `Germany`.
 - **Unambiguous abbreviations:** e.g. `PST`, `PDT`, `EST`, `EDT`, `CET`, `CEST`, `JST`, `SGT`, `GMT`, `UTC`.
 - **Clear (`clear`):** Run `/settings timezone clear` (or choose **Clear timezone (unset)** in autocomplete) to unset your timezone. If you have active recurring weekly hours or upcoming special dates in [Availability](Availability.md), **grouchibot** prompts for confirmation before clearing your timezone and deleting your saved availability.
-- **Availability coupling:** Updating your timezone to another zone preserves your saved local wall-clock hours and special dates and re-interprets them in the new timezone.
+- **Availability coupling:** Changing your timezone keeps your saved local wall-clock hours and special dates and interprets them in the new timezone.
 
-> **Tip:** Ambiguous abbreviations (such as `CST` or `IST`) and fixed numeric offsets (such as `UTC-8` or `+05:30`) are rejected because fixed offsets do not track daylight saving time and abbreviations can overlap across regions. Use `/settings timezone` autocomplete or enter a city or IANA name instead.
+> **Tip:** Ambiguous abbreviations (such as `CST` or `IST`) and fixed numeric offsets (such as `UTC-8` or `+05:30`) are rejected because abbreviations can overlap across regions and fixed offsets do not track daylight saving time. Use `/settings timezone` autocomplete or enter a city or IANA name instead.

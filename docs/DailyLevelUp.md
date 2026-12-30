@@ -31,7 +31,7 @@ Each daily post uses your server's **Embed Color** (set in `@grouchibot config e
 
 - **Title:** `Happy Daily Reset!`
 - **Message:** Your server's custom greeting (up to 500 characters), or `"Gz to our guildies who've leveled up"` by default.
-- **Image Card:** A clean graphic listing each player who leveled up, sorted from **highest new level** down to lowest (ties broken alphabetically by Discord display name, then character name). Each row shows:
+- **Image Card:** A graphic listing each player who leveled up, sorted from **highest new level** down to lowest (ties broken alphabetically by Discord display name, then character name). Each row shows:
   - Your Discord server avatar
   - `Discord Name (Character Name)` (very long Discord display names shorten with `...` so the character name stays readable)
   - `Old Level -> New Level`
@@ -60,7 +60,7 @@ For a server to receive daily posts, both an **Announcement Channel** and at lea
 - **Restarting later in the day (`01:00 UTC` onward):** Outside that 1-hour window, the bot waits until the next `00:00 UTC` reset so it never surprises your server with old reset messages mid-day.
 - **ClassicRank outages or offline days:**
   - If ClassicRank is temporarily unavailable or rate-limited at midnight, **grouchibot** automatically retries every **10 minutes** for up to one hour (`00:00` to `01:00 UTC`).
-  - If an outage or downtime lasts past that hour, **grouchibot** compares against each character's **most recent earlier snapshot** on the following reset. That means missed days are never lost: someone who went from `50` to `53` over two days will cleanly show `50 -> 53` on the next announcement!
+  - If an outage or downtime lasts past that hour, **grouchibot** compares against each character's **most recent earlier snapshot** on the following reset, so missed days are not lost: someone who went from `50` to `53` over two days shows `50 -> 53` on the next announcement.
 
 ---
 
@@ -76,4 +76,4 @@ For a server to receive daily posts, both an **Announcement Channel** and at lea
 
 ## Known Issues
 
-- **Partial multi-message announcements (over 300 level-ups):** Up to 10 stacked cards (300 characters) are delivered atomically in a single Discord message. When more than 300 characters in one server level up on the same day, the announcement spans multiple Discord messages. If the first message sends and a later batch fails with an unretried Discord error (such as a `503` service error), **grouchibot** skips automatic retries for that server for the rest of the day to avoid duplicating the first message, leaving the remaining batches unsent. Because the day is not recorded as completed in that case, a bot restart or a retry triggered by another server during the `00:00` to `01:00 UTC` catch-up window can still re-send starting from the first message.
+- **Partial multi-message announcements (over 300 level-ups):** Up to 10 stacked cards (300 characters) are sent together in a single Discord message. When more than 300 characters in one server level up on the same day, the announcement spans multiple Discord messages. If the first message sends and a later batch fails with an unretried Discord error (such as a `503` service error), **grouchibot** skips automatic retries for that server for the rest of the day to avoid duplicating the first message, leaving the remaining batches unsent. Because the day is not recorded as completed in that case, a bot restart or a retry triggered by another server during the `00:00` to `01:00 UTC` catch-up window can still re-send starting from the first message.
