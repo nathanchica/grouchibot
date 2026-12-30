@@ -1,7 +1,7 @@
 <!-- public-docs: ignore -->
-# Deployment Guide (GCP `e2-micro` + GitHub Actions)
+# Reference Deployment Guide (GCP `e2-micro` + GitHub Actions)
 
-Grouchibot uses **GitHub Actions** to run CI checks and deploy to the GCP Ubuntu VM over SSH on demand when triggered from a merged PR or manually. Keeping CI on GitHub's runners avoids running a heavy CI server inside the `e2-micro` VM's 1 GB RAM budget.
+Grouchibot runs on any Linux host with `systemd` and PostgreSQL 15+ (managed, self-hosted, or serverless such as Neon). This setup uses GitHub Actions for CI and on-demand SSH deploys to a GCP Ubuntu VM, keeping CI off the VM's RAM budget.
 
 ## Workflow Overview
 
@@ -13,14 +13,12 @@ Grouchibot uses **GitHub Actions** to run CI checks and deploy to the GCP Ubuntu
   3. SSHs into the GCP VM, checks out/resets `main` to the exact tested commit SHA, and runs `scripts/deploy.sh`.
   4. Cleans up stale repo bytecode (`__pycache__` / `*.pyc` outside `.venv` and `.git`), `~/.cache/pip`, and user-owned `/tmp/pip-*` temp directories.
   5. Reinstalls `requirements.txt` (`--no-cache-dir`) only if `requirements.txt` changed.
-  6. Runs `alembic upgrade head` (using `DIRECT_DATABASE_URL` when configured in `.env`, otherwise falling back to `DATABASE_URL`). This is a fast idempotent no-op when the database is already at `head`, or applies any pending migrations.
+  6. Runs `alembic upgrade head` (using `DIRECT_DATABASE_URL` when configured in `.env`, otherwise falling back to `DATABASE_URL`). This applies any pending migrations, or exits quickly as a no-op when already at `head`.
   7. Restarts `grouchibot.service` and verifies systemd reports `active (running)`.
   8. On PR comment triggers, posts or updates a confirmation comment on the PR (`scripts/notify_pr_deploy.py`) showing the deployed commit, whether production is on the latest `main` head, slash command sync status (when `--sync` was requested), and database migration status (or posts a failure comment if `ci` or `deploy` failed).
   9. If `ci` or `deploy` fails on `main` (and `ALERT_WEBHOOK_URL` is configured), sends a failure alert embed to Discord.
 - **On-Demand Public Docs Publish** (`.github/workflows/docs.yml`): Triggered by commenting `!publish-docs` on a PR merged into `main` (requires write/maintain/admin permission), or manually via `workflow_dispatch`. Posts the result back to the triggering PR when run from a comment.
-- **Manual Fallback** (`workflow_dispatch` on `.github/workflows/run-tests.yml`, `.github/workflows/deploy.yml`, and `.github/workflows/docs.yml`): Lets you manually run CI checks, deploys (with an optional `sync_commands` checkbox for global slash command sync), or public docs publishing directly from the GitHub Actions tab.
-
----
+- **Manual Fallback** (`workflow_dispatch` on `.github/workflows/run-tests.yml`, `.github/workflows/deploy.yml`, and `.github/workflows/docs.yml`): Run CI checks, deploys (with an optional `sync_commands` checkbox for global slash command sync), or docs publishing from the GitHub Actions tab.
 
 ## GCP VM Instance Outline (Always Free Tier)
 
@@ -46,8 +44,6 @@ cp .env.example .env
 # Edit .env with your DISCORD_TOKEN, DATABASE_URL (and optional DIRECT_DATABASE_URL), and ALERT_WEBHOOK_URL
 ```
 
----
-
 ## One-Time GCP VM Setup
 
 Replace `your_username` below with your VM Linux username (`/home/your_username/grouchibot`), and ensure `User=` and paths in `/etc/systemd/system/grouchibot.service` (based on [grouchibot.service](../grouchibot.service)) match it.
@@ -62,7 +58,7 @@ git status
 ```
 
 Make sure:
-- `.env` exists in `/home/your_username/grouchibot/.env` with valid `DISCORD_TOKEN`, `DATABASE_URL` (pointing to a **PostgreSQL 15+** database), and `ALERT_WEBHOOK_URL` values (optionally set `DIRECT_DATABASE_URL` for DDL migrations on pooled Neon endpoints; otherwise Alembic falls back to `DATABASE_URL`).
+- `.env` exists in `/home/your_username/grouchibot/.env` with valid `DISCORD_TOKEN`, `DATABASE_URL` (pointing to a PostgreSQL 15+ database), and `ALERT_WEBHOOK_URL` values (optionally set `DIRECT_DATABASE_URL` for DDL migrations on pooled endpoints such as Neon; otherwise Alembic falls back to `DATABASE_URL`).
 - `.venv` exists (`python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt`).
 - The systemd unit is installed and enabled:
 
@@ -205,8 +201,6 @@ To get notified in a private Discord channel if the bot stops, auto-restarts, hi
 
 Default thresholds (`--mem-threshold 85`, `--swap-threshold 50`, `--disk-threshold 80`, `--cooldown 21600`) can be customized via flags (see `scripts/health_alert.sh --help`), and a **Resolved** notification is sent automatically when active alerts clear. Also consider capping `systemd` journal disk usage (`SystemMaxUse=500M` in `/etc/systemd/journald.conf`).
 
----
-
 ## GitHub Repository Configuration
 
 Go to your GitHub repository → **Settings → Secrets and variables → Actions**.
@@ -240,8 +234,6 @@ Go to your GitHub repository → **Settings → Secrets and variables → Action
 
 Note: Branch protection rules and rulesets on GitHub require either a public repository or GitHub Pro/Team on private repositories.
 
----
-
 ## Syncing Slash Commands
 
 Normal `!deploy` runs skip `sync.py` so deploys stay fast and avoid Discord command-sync rate limits. When you add, rename, or remove slash commands:
@@ -249,8 +241,6 @@ Normal `!deploy` runs skip `sync.py` so deploys stay fast and avoid Discord comm
 - Comment `!deploy --sync` on a PR merged into `main` to deploy and run `.venv/bin/python sync.py --global` (syncs globally to all servers; takes up to 1 hour to propagate).
 
 Alternatively, open **Actions → Deploy → Run workflow** in GitHub as a manual fallback and check `sync_commands`, or SSH into the VM and run `.venv/bin/python sync.py --global` (or `.venv/bin/python sync.py` for a local guild sync using `DISCORD_GUILD_ID`) manually.
-
----
 
 ## Public Documentation Publishing (Cloudflare Pages)
 
@@ -264,15 +254,15 @@ Alternatively, open **Actions → Deploy → Run workflow** in GitHub as a manua
 
 Hosting on Cloudflare Pages gives you a neutral `https://<project>.pages.dev` URL with zero reference to your GitHub profile or repo. `.github/workflows/docs.yml` skips cleanly until configured:
 
-1. In the **Cloudflare Dashboard**, go to **Workers & Pages -> Create -> Pages -> Direct Upload** (or create an empty project named e.g. `grouchibot-docs`) so Cloudflare does not connect directly to your GitHub account.
-2. Create an API Token under **My Profile -> API Tokens -> Create Token** (Custom token with **Account -> Cloudflare Pages -> Edit**).
-3. Copy your **Account ID** from the Cloudflare dashboard sidebar.
-4. In your GitHub repo under **Settings -> Secrets and variables -> Actions**, add:
+1. In the Cloudflare Dashboard, go to **Workers & Pages → Create → Pages → Direct Upload** (or create an empty project named e.g. `grouchibot-docs`) so Cloudflare does not connect directly to your GitHub account.
+2. Create an API Token under **My Profile → API Tokens → Create Token** (Custom token with **Account → Cloudflare Pages → Edit**).
+3. Copy your Account ID from the Cloudflare dashboard sidebar.
+4. In your GitHub repo under **Settings → Secrets and variables → Actions**, add:
    - Secret `CLOUDFLARE_API_TOKEN`: your Cloudflare API token
    - Secret `CLOUDFLARE_ACCOUNT_ID`: your Cloudflare Account ID
    - Variable `CLOUDFLARE_PAGES_PROJECT`: your Cloudflare Pages project name (e.g. `grouchibot-docs`)
    - *(Optional)* Variable `DOCS_BASE_URL`: defaults to `https://<CLOUDFLARE_PAGES_PROJECT>.pages.dev`
-5. Comment `!publish-docs` on a PR merged into `main` (requires repository write/maintain/admin permission), or run **Actions -> Publish Public Docs -> Run workflow** from `main` as a manual fallback. The workflow queries the project's configured `production_branch` (Dashboard Direct Upload projects default to `production`) so deploys publish directly to `https://<CLOUDFLARE_PAGES_PROJECT>.pages.dev` instead of a branch preview URL.
+5. Comment `!publish-docs` on a PR merged into `main` (requires repository write/maintain/admin permission), or run **Actions → Publish Public Docs → Run workflow** from `main` as a manual fallback. The workflow queries the project's configured `production_branch` (Dashboard Direct Upload projects default to `production`) so deploys publish directly to `https://<CLOUDFLARE_PAGES_PROJECT>.pages.dev` instead of a branch preview URL.
 6. Verify automated fetchers (such as ChatGPT) can read the published file without bot-protection blocks:
 
    ```bash
@@ -281,21 +271,17 @@ Hosting on Cloudflare Pages gives you a neutral `https://<project>.pages.dev` UR
 
    You should see `HTTP/2 200` with `content-type: text/plain; charset=utf-8`.
 
----
-
 ## Database Migrations
 
 **Minimum PostgreSQL version:** `grouchibot` requires **PostgreSQL 15 or newer** (enforced during online Alembic migrations, metadata schema creation, and bot database startup checks because schema constraints such as `ON DELETE SET NULL (shift_id)` require PostgreSQL 15+).
 
-`scripts/deploy.sh` runs `.venv/bin/python -m alembic -c alembic.ini upgrade head` on every deploy before restarting `grouchibot.service` (preferring `DIRECT_DATABASE_URL` from `.env` if set, otherwise falling back to `DATABASE_URL`). Using the database's `alembic_version` table as the source of truth makes `alembic upgrade head` a fast idempotent no-op when the database is already at `head`, while automatically catching missing revisions if `.env` is pointed to a fresh/restored database or downgraded out of band. Failed migrations roll back transactionally in PostgreSQL and abort the deploy before restarting the service.
+`scripts/deploy.sh` runs `.venv/bin/python -m alembic -c alembic.ini upgrade head` on every deploy before restarting `grouchibot.service` (preferring `DIRECT_DATABASE_URL` from `.env` if set, otherwise falling back to `DATABASE_URL`). Because Alembic checks `alembic_version`, `alembic upgrade head` is a fast no-op at `head` and still catches missing revisions if `.env` points to a fresh or restored database or is downgraded out of band. Failed migrations roll back transactionally in PostgreSQL and abort the deploy before restarting the service.
 
 ### Rules of Thumb
 
 - **Additive migrations (default):** Let deploys apply new tables, nullable/defaulted columns, and new indexes automatically.
-- **Destructive or heavy migrations:** Because migrations run briefly before `systemctl restart`, avoid dropping or renaming actively used tables/columns in a single deploy if zero-error overlap matters; split them into two PRs (add new + switch code first, drop old in a follow-up) or take a Neon snapshot/branch before merging. For large backfills or long locks, run them manually ahead of time outside the 10-minute deploy job timeout (`alembic upgrade head` is idempotent if already applied).
+- **Destructive or heavy migrations:** Because migrations run briefly before `systemctl restart`, avoid dropping or renaming actively used tables/columns in a single deploy if zero-error overlap matters; split them into two PRs (add new + switch code first, drop old in a follow-up) or take a database backup/snapshot before merging. For large backfills or long locks, run them manually ahead of time outside the 10-minute deploy job timeout (`alembic upgrade head` is idempotent if already applied).
 - **No automatic schema rollback:** If a migration succeeds but the new bot fails startup checks, the database stays upgraded; either fix forward or SSH in and run `.venv/bin/python -m alembic downgrade <rev>` manually.
-
----
 
 ## Teardown / Decommissioning
 
