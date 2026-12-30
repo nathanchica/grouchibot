@@ -277,7 +277,7 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
     )
 
     empty_list = PartyListPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1)
-    assert format_party_list_body(list_page=empty_list) == "No parties have been created in this server yet."
+    assert format_party_list_body(list_page=empty_list) == "No parties in this server yet."
     assert (
         format_party_list_body(list_page=empty_list, has_active_filters=True)
         == "No parties match the selected filters."
@@ -384,11 +384,11 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     assert created_msg == "Created party **Boss \\*Run\\* \\[1\\]** (`zak`)."
     assert (
         format_party_display_update_failed_message(confirmation=created_msg)
-        == f"{created_msg}\nThe change succeeded, but the display could not be updated."
+        == f"{created_msg}\nYour change went through, but I couldn't update the display."
     )
     assert (
         format_party_display_update_failed_message(confirmation="No changes were made.", changed=False)
-        == "No changes were made.\nThe display could not be updated."
+        == "No changes were made.\nI couldn't update the display."
     )
 
     renamed = _make_party(alias="zkm", access=PartyAccess.PRIVATE)
@@ -480,7 +480,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     )
     assert "<@200> and <@300>" in partial_added
     assert "as permanent member(s)" in partial_added
-    assert "Skipped already-joined: <@100>." in partial_added
+    assert "Already in the party: <@100>." in partial_added
 
     temp_added = format_party_members_added_message(
         outcome=AddPartyMembersOutcome(
@@ -496,7 +496,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         f"Added <@200> and <@300> to **Zakum Run** (`zak`) as temporary member(s) "
         f"(expires <t:{int(expires.timestamp())}:R>)."
     ) in temp_added
-    assert "(Skipped already-joined: <@100>.)" in temp_added
+    assert "(Already in the party: <@100>.)" in temp_added
     assert "Manage Roles" in temp_added
 
     removed_msg = format_party_member_removed_message(
@@ -555,10 +555,10 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         "Moved <@200> from **Boss \\*Src\\* \\[1\\]** (`src`) to "
         "**Boss \\*Dst\\* \\[2\\]** (`dst`) as a permanent member." in moved_normal
     )
-    assert "Could not assign the party role for `dst` due to a Discord API error." in moved_normal
+    assert "Couldn't assign the party role for `dst` because of a Discord API error." in moved_normal
     assert (
-        "Could not assign the party role for `dst` because I am missing **Manage Roles** "
-        "or the role is at/above my highest role."
+        "Couldn't assign the party role for `dst` because I'm missing **Manage Roles** "
+        "or the role is at or above my highest role."
     ) in format_party_member_moved_message(
         outcome=MovePartyMemberOutcome(
             from_party=src_party,
@@ -599,12 +599,12 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         )
     )
     assert "\u26a0" not in moved_all_warnings
-    assert "Could not remove the party role for `src` because I am missing **Manage Roles**" in moved_all_warnings
-    assert "Could not remove the party role for `src` due to a Discord API error." in moved_all_warnings
-    assert "Could not assign the party role for `dst` because I am missing **Manage Roles**" in moved_all_warnings
-    assert "Could not assign the party role for `dst` due to a Discord API error." in moved_all_warnings
-    assert "Party `dst`'s Discord role no longer exists in the server." in moved_all_warnings
-    assert "Could not remove the party role from expired temporary member(s) due to a Discord API error." in (
+    assert "Couldn't remove the party role for `src` because I'm missing **Manage Roles**" in moved_all_warnings
+    assert "Couldn't remove the party role for `src` because of a Discord API error." in moved_all_warnings
+    assert "Couldn't assign the party role for `dst` because I'm missing **Manage Roles**" in moved_all_warnings
+    assert "Couldn't assign the party role for `dst` because of a Discord API error." in moved_all_warnings
+    assert "The Discord role for `dst` no longer exists in the server." in moved_all_warnings
+    assert "Couldn't remove the party role from expired temporary members because of a Discord API error." in (
         moved_all_warnings
     )
 
@@ -622,7 +622,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     )
     assert (
         "<@200> is already in **Boss \\*Dst\\* \\[2\\]** (`dst`), "
-        "so they were removed from **Boss \\*Src\\* \\[1\\]** (`src`)." in moved_already_dest_empty
+        "so I removed them from **Boss \\*Src\\* \\[1\\]** (`src`)." in moved_already_dest_empty
     )
     assert "Party `src` is now empty." in moved_already_dest_empty
     assert (
@@ -688,7 +688,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     assert "Promoted <@200> and <@300> to leader" in promoted_msg
     assert "(Already leader(s): <@100>.)" in promoted_msg
 
-    assert "not currently party leader(s)" in format_party_leaders_demoted_message(
+    assert "not party leader(s)" in format_party_leaders_demoted_message(
         outcome=DemotePartyLeadersOutcome(
             party=party,
             demoted_user_ids=(),
@@ -741,7 +741,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     assert PARTY_BECAME_LEADERLESS_NOTICE in demoted_empty_public_msg
     assert PRIVATE_EMPTY_PARTY_NOTICE not in demoted_empty_public_msg
 
-    assert format_party_deleted_message(party=party) == "Party **Zakum Run** (`zak`) was deleted."
+    assert format_party_deleted_message(party=party) == "Deleted party **Zakum Run** (`zak`)."
 
     assert format_party_role_warnings(warnings=()) is None
     formatted_warnings = format_party_role_warnings(
@@ -784,7 +784,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     assert "role no longer exists" in format_party_edited_message(
         result=EditPartyResult(previous=party, party=renamed, role_warnings=("role_missing",)),
     )
-    assert "expired temporary member(s)" in format_party_self_updated_note(
+    assert "expired temporary members" in format_party_self_updated_note(
         result=UpdatePartySelfResult(
             party=party,
             member=perm_member,
@@ -794,7 +794,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             role_warnings=("expired_role_unassign_failed",),
         )
     )
-    assert "Could not remove the party role" in format_party_left_message(
+    assert "Couldn't remove the party role" in format_party_left_message(
         result=LeavePartyResult(
             party=party,
             is_leaderless=False,
@@ -803,7 +803,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             role_warnings=("role_unassign_failed",),
         )
     )
-    assert "Could not assign the party role" in format_party_members_added_message(
+    assert "Couldn't assign the party role" in format_party_members_added_message(
         outcome=AddPartyMembersOutcome(
             party=party,
             added_user_ids=(200,),
@@ -811,7 +811,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             role_warnings=("role_assign_failed",),
         )
     )
-    assert "expired temporary member(s)" in format_party_members_added_message(
+    assert "expired temporary members" in format_party_members_added_message(
         outcome=AddPartyMembersOutcome(
             party=party,
             added_user_ids=(),
@@ -819,7 +819,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             role_warnings=("expired_role_unassign_missing_permissions",),
         )
     )
-    assert "Could not remove the party role" in format_party_member_removed_message(
+    assert "Couldn't remove the party role" in format_party_member_removed_message(
         result=RemovePartyMemberResult(
             party=party,
             removed_user_id=200,
@@ -830,7 +830,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             role_warnings=("role_unassign_missing_permissions",),
         )
     )
-    assert "expired temporary member(s)" in format_party_leaders_promoted_message(
+    assert "expired temporary members" in format_party_leaders_promoted_message(
         outcome=PromotePartyLeadersOutcome(
             party=party,
             promoted_user_ids=(),
@@ -838,7 +838,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             role_warnings=("expired_role_unassign_failed",),
         )
     )
-    assert "expired temporary member(s)" in format_party_leaders_demoted_message(
+    assert "expired temporary members" in format_party_leaders_demoted_message(
         outcome=DemotePartyLeadersOutcome(
             party=party,
             demoted_user_ids=(100,),
@@ -847,7 +847,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             role_warnings=("expired_role_unassign_missing_permissions",),
         )
     )
-    assert "Could not delete the party role" in format_party_deleted_message(
+    assert "Couldn't delete the party role" in format_party_deleted_message(
         party=party,
         role_warnings=("role_delete_failed",),
     )
@@ -863,7 +863,7 @@ _PARTY_ERROR_FORMAT_CASES: list[tuple[Any, str]] = [
     (PartyError.guild_only(), GUILD_ONLY_ERROR),
     (PartyError.name_missing(), "cannot be empty"),
     (PartyError.name_too_long(), "50 characters or fewer"),
-    (PartyError.alias_missing(), "provide a party alias"),
+    (PartyError.alias_missing(), "Include a party alias"),
     (PartyError.alias_invalid_format(alias="bad!"), "Invalid party alias `bad!`"),
     (PartyError.alias_reserved(alias="create"), "`create` is a reserved"),
     (PartyError.description_too_long(), "50 characters or fewer"),
@@ -962,7 +962,7 @@ _PARTY_ERROR_FORMAT_CASES: list[tuple[Any, str]] = [
     (PartyError.not_found(alias="zak"), "Could not find a party with alias `zak`"),
     (PartyError.not_found(party_id="abc"), PARTY_NO_LONGER_EXISTS_ERROR),
     (PartyError.already_exists(alias="zak"), "already exists"),
-    (PartyError.permission_denied(action="edit", alias="zak", is_leaderless=True), "currently has no leaders"),
+    (PartyError.permission_denied(action="edit", alias="zak", is_leaderless=True), "has no leaders"),
     (
         PartyError.permission_denied(action="edit", alias="zak"),
         "Only a party leader or a server admin can edit `zak`",
@@ -991,11 +991,11 @@ _PARTY_ERROR_FORMAT_CASES: list[tuple[Any, str]] = [
     (PartyError.leader_capacity_reached(), "cannot exceed 25 leaders"),
     (
         PartyError.channel_invalid_type(channel_id=555),
-        "Only text channels, public threads, and private threads can be attached to a party.",
+        "You can only attach text channels, public threads, or private threads to a party.",
     ),
     (
         PartyError.channel_invalid_type(),
-        "Only text channels, public threads, and private threads can be attached to a party.",
+        "You can only attach text channels, public threads, or private threads to a party.",
     ),
     (
         PartyError.channel_already_attached(channel_id=555, conflict_alias="boss1"),

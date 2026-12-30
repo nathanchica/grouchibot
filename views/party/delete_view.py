@@ -187,7 +187,7 @@ class PartyDeleteConfirmView(ViewContextMixin, discord.ui.LayoutView):
         escaped_name = escape_discord_text(text=self.party.name, escape_brackets=True)
         self.render_status_layout(
             title="Deletion Timed Out",
-            body=f"Delete confirmation timed out. Party **{escaped_name}** (`{self.party.alias}`) was not deleted.",
+            body=f"Party **{escaped_name}** (`{self.party.alias}`) wasn't deleted.",
         )
         await safe_edit_layout_view(
             view=self,

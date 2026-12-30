@@ -627,7 +627,7 @@ async def test_party_list_view_create_button_opens_modal_and_transforms_to_info_
     fallback_msg = fail_ix.followup.send.call_args.args[0]
     assert fail_ix.followup.send.call_args.kwargs["ephemeral"] is True
     assert "Created party **Zakum Run** (`zak`)." in fallback_msg
-    assert "The change succeeded, but the display could not be updated." in fallback_msg
+    assert "Your change went through, but I couldn't update the display." in fallback_msg
     fail_list_view.stop()
 
 
@@ -779,7 +779,7 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     )
     await view.leave_button.callback(leave_warn_ix)  # type: ignore[arg-type]
     leave_warn_ix.followup.send.assert_awaited_once()
-    assert "Could not remove the party role" in leave_warn_ix.followup.send.call_args.args[0]
+    assert "Couldn't remove the party role" in leave_warn_ix.followup.send.call_args.args[0]
     assert leave_warn_ix.followup.send.call_args.kwargs["ephemeral"] is True
 
     # Handle modal mutation refresh sends ephemeral role warning for JoinPartyResult.
@@ -792,7 +792,7 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
         JoinPartyResult(party=party, member=party.members[0], role_warnings=("role_assign_missing_permissions",)),
     )
     join_warn_ix.followup.send.assert_awaited_once()
-    assert "Could not assign the party role" in join_warn_ix.followup.send.call_args.args[0]
+    assert "Couldn't assign the party role" in join_warn_ix.followup.send.call_args.args[0]
     assert join_warn_ix.followup.send.call_args.kwargs["ephemeral"] is True
 
     # Leave button on private party becoming empty with a remaining leader sends no admin-only notice.
@@ -1122,7 +1122,7 @@ async def test_party_info_view_modal_refresh_failure_reports_post_commit_display
     assert db_fail_ix.followup.send.call_args.kwargs["ephemeral"] is True
     assert db_fail_msg != GENERIC_ERROR
     assert "Joined **Zakum Run** (`zak`)" in db_fail_msg
-    assert "The change succeeded, but the display could not be updated." in db_fail_msg
+    assert "Your change went through, but I couldn't update the display." in db_fail_msg
 
     monkeypatch.setattr(
         info_module,
@@ -1146,7 +1146,7 @@ async def test_party_info_view_modal_refresh_failure_reports_post_commit_display
     not_found_ix.followup.send.assert_awaited_once()
     not_found_msg = not_found_ix.followup.send.call_args.args[0]
     assert not_found_ix.followup.send.call_args.kwargs["ephemeral"] is True
-    assert "The change succeeded, but the display could not be updated." in not_found_msg
+    assert "Your change went through, but I couldn't update the display." in not_found_msg
 
 
 async def test_party_info_view_surfaces_expired_role_warnings_on_navigation_and_self_modal(
@@ -1192,7 +1192,7 @@ async def test_party_info_view_surfaces_expired_role_warnings_on_navigation_and_
     vm_ix.response.is_done = MagicMock(return_value=True)
     await view.view_members_button.callback(vm_ix)  # type: ignore[arg-type]
     vm_ix.followup.send.assert_awaited_once()
-    assert "expired temporary member(s)" in vm_ix.followup.send.call_args.args[0]
+    assert "expired temporary members" in vm_ix.followup.send.call_args.args[0]
     assert vm_ix.followup.send.call_args.kwargs["ephemeral"] is True
 
     # Pagination button refreshes via refresh_from_interaction and forwards expired role warnings.
@@ -1212,7 +1212,7 @@ async def test_party_info_view_surfaces_expired_role_warnings_on_navigation_and_
     next_ix.response.is_done = MagicMock(return_value=True)
     await view.next_button.callback(next_ix)  # type: ignore[arg-type]
     next_ix.followup.send.assert_awaited_once()
-    assert "expired temporary member(s)" in next_ix.followup.send.call_args.args[0]
+    assert "expired temporary members" in next_ix.followup.send.call_args.args[0]
     assert next_ix.followup.send.call_args.kwargs["ephemeral"] is True
 
     # Party info return button surfaces expired role warnings from load_party_info_card.
@@ -1231,7 +1231,7 @@ async def test_party_info_view_surfaces_expired_role_warnings_on_navigation_and_
     back_ix.response.is_done = MagicMock(return_value=True)
     await view.party_info_button.callback(back_ix)  # type: ignore[arg-type]
     back_ix.followup.send.assert_awaited_once()
-    assert "expired temporary member(s)" in back_ix.followup.send.call_args.args[0]
+    assert "expired temporary members" in back_ix.followup.send.call_args.args[0]
 
     # UpdatePartySelfResult role_warnings are surfaced through handle_modal_mutation_refresh.
     monkeypatch.setattr(
@@ -1260,7 +1260,7 @@ async def test_party_info_view_surfaces_expired_role_warnings_on_navigation_and_
         ),
     )
     self_warn_ix.followup.send.assert_awaited_once()
-    assert "expired temporary member(s)" in self_warn_ix.followup.send.call_args.args[0]
+    assert "expired temporary members" in self_warn_ix.followup.send.call_args.args[0]
 
 
 async def test_party_info_view_handle_child_self_updated_refreshes_info_and_members_silently(

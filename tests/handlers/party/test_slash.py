@@ -713,7 +713,7 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
     info_view = view_ix.followup.send.await_args_list[0].kwargs["view"]
     assert isinstance(info_view, PartyInfoView)
     warn_call = view_ix.followup.send.await_args_list[1]
-    assert "expired temporary member(s)" in warn_call.args[0]
+    assert "expired temporary members" in warn_call.args[0]
     assert warn_call.kwargs["ephemeral"] is True
     info_view.stop()
 
@@ -948,8 +948,8 @@ async def test_slash_ephemeral_self_and_delete_handlers():
     confirm_ix.followup.send.assert_awaited_once()
     assert confirm_ix.followup.send.await_args.kwargs["ephemeral"] is False
     del_desc = confirm_ix.followup.send.await_args.kwargs["embed"].description
-    assert "Party **Zakum Run** (`zak`) was deleted." in del_desc
-    assert "Could not delete the party role" in del_desc
+    assert "Deleted party **Zakum Run** (`zak`)." in del_desc
+    assert "Couldn't delete the party role" in del_desc
 
     # Public confirmation HTTPException is swallowed cleanly.
     confirm_ix.followup.send = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "err"))
@@ -1100,7 +1100,7 @@ async def test_handle_slash_party_availability_success_warnings_and_errors():
     assert sent_view.message is ok_ix.followup.send.return_value
     assert sent_view.embed_color == 0x112233
     warn_call = ok_ix.followup.send.await_args_list[1]
-    assert "expired temporary member(s)" in warn_call.args[0]
+    assert "expired temporary members" in warn_call.args[0]
     assert warn_call.kwargs["ephemeral"] is True
     sent_view.stop()
 
@@ -1252,5 +1252,5 @@ async def test_slash_create_modal_on_submit_defers_before_mutation_and_cleans_up
     assert fail_ix.followup.send.await_count == 2
     fallback_call = fail_ix.followup.send.await_args_list[1]
     assert "Created party **Zakum Run** (`zak`)." in fallback_call.args[0]
-    assert "The change succeeded, but the display could not be updated." in fallback_call.args[0]
+    assert "Your change went through, but I couldn't update the display." in fallback_call.args[0]
     assert fallback_call.kwargs["ephemeral"] is True

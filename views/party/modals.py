@@ -153,7 +153,7 @@ def _build_access_options(*, selected: PartyAccess = PartyAccess.PUBLIC) -> list
         discord.RadioGroupOption(
             label="Private",
             value=PartyAccess.PRIVATE.value,
-            description="Only party leaders or admins can invite members to this party.",
+            description="Only party leaders or admins can add members.",
             default=(selected == PartyAccess.PRIVATE),
         ),
     ]
@@ -467,7 +467,7 @@ class _PartyMetadataModalBase(_BasePartyModal):
         self.name_label = discord.ui.Label(text="Name", component=self.name_input)
         self.alias_label = discord.ui.Label(
             text="Alias",
-            description="1-8 chars (letters, numbers, - or _); saved in lowercase.",
+            description="1-8 characters: letters, numbers, - or _. Saved in lowercase.",
             component=self.alias_input,
         )
         self.category_label = discord.ui.Label(text="Category", component=self.category_select)
@@ -686,7 +686,7 @@ class AddPartyMembersModal(_BasePartyModal):
     ) -> None:
         party_ref = _resolve_modal_party_ref(party=party, party_id=party_id)
         super().__init__(
-            title=f"[{party_alias}] Add members",
+            title=f"[{party_alias}] Add Members",
             author_id=author_id,
             response_mode=_resolve_modal_response_mode(
                 response_mode=response_mode,
@@ -717,7 +717,7 @@ class AddPartyMembersModal(_BasePartyModal):
 
         self.members_label = discord.ui.Label(
             text="Members",
-            description="Select up to 25 server members to add.",
+            description="Up to 25 server members.",
             component=self.members_select,
         )
         self.membership_label = discord.ui.Label(text="Membership Type", component=self.membership_radio)
@@ -733,7 +733,7 @@ class AddPartyMembersModal(_BasePartyModal):
         interaction: discord.Interaction,
     ) -> _ModalPostCommitAction | None:
         if not self.members_select.values:
-            raise _ModalValidationError("Please select at least one server member to add.")
+            raise _ModalValidationError("Select at least one member.")
 
         resolved_targets = await _resolve_modal_selected_members(
             values=self.members_select.values,

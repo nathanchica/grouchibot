@@ -82,7 +82,7 @@ MAX_PARTY_AVAILABILITY_NAME_LENGTH: Final[int] = 32
 PARTY_SELF_PASSPORT_MIN_WIDTH_CHARS: Final[int] = 32
 
 PARTY_NO_LONGER_EXISTS_ERROR: Final[str] = "This party no longer exists."
-LEADERLESS_PARTY_NOTICE: Final[str] = "This party currently has no leaders."
+LEADERLESS_PARTY_NOTICE: Final[str] = "This party has no leaders."
 PARTY_BECAME_LEADERLESS_NOTICE: Final[str] = (
     "This party now has no leaders. A server admin will need to promote a new leader."
 )
@@ -106,7 +106,7 @@ _ROLE_WARNING_MESSAGES: Final[dict[PartyRoleWarningCode, str]] = {
     "role_create_missing_permissions": (
         "Could not create a Discord role for this party because I am missing the **Manage Roles** permission."
     ),
-    "role_create_failed": "Could not create a Discord role for this party due to a Discord API error.",
+    "role_create_failed": "Couldn't create a Discord role for this party because of a Discord API error.",
     "divider_role_missing": (
         "Created the party role at the default position because the configured party divider role no longer exists."
     ),
@@ -118,28 +118,32 @@ _ROLE_WARNING_MESSAGES: Final[dict[PartyRoleWarningCode, str]] = {
         "Created the party role, but could not position it under the configured party divider role."
     ),
     "role_assign_missing_permissions": (
-        "Could not assign the party role because I am missing **Manage Roles** or the role is at/above my highest role."
+        "Couldn't assign the party role because I'm missing **Manage Roles** "
+        "or the role is at or above my highest role."
     ),
-    "role_assign_failed": "Could not assign the party role due to a Discord API error.",
+    "role_assign_failed": "Couldn't assign the party role because of a Discord API error.",
     "role_unassign_missing_permissions": (
-        "Could not remove the party role because I am missing **Manage Roles** or the role is at/above my highest role."
+        "Couldn't remove the party role because I'm missing **Manage Roles** "
+        "or the role is at or above my highest role."
     ),
-    "role_unassign_failed": "Could not remove the party role due to a Discord API error.",
+    "role_unassign_failed": "Couldn't remove the party role because of a Discord API error.",
     "expired_role_unassign_missing_permissions": (
-        "Could not remove the party role from expired temporary member(s) because I am missing **Manage Roles** "
-        "or the role is at/above my highest role."
+        "Couldn't remove the party role from expired temporary members because I'm missing **Manage Roles** "
+        "or the role is at or above my highest role."
     ),
     "expired_role_unassign_failed": (
-        "Could not remove the party role from expired temporary member(s) due to a Discord API error."
+        "Couldn't remove the party role from expired temporary members because of a Discord API error."
     ),
     "role_rename_missing_permissions": (
-        "Could not rename the party role because I am missing **Manage Roles** or the role is at/above my highest role."
+        "Couldn't rename the party role because I'm missing **Manage Roles** "
+        "or the role is at or above my highest role."
     ),
-    "role_rename_failed": "Could not rename the party role due to a Discord API error.",
+    "role_rename_failed": "Couldn't rename the party role because of a Discord API error.",
     "role_delete_missing_permissions": (
-        "Could not delete the party role because I am missing **Manage Roles** or the role is at/above my highest role."
+        "Couldn't delete the party role because I'm missing **Manage Roles** "
+        "or the role is at or above my highest role."
     ),
-    "role_delete_failed": "Could not delete the party role due to a Discord API error.",
+    "role_delete_failed": "Couldn't delete the party role because of a Discord API error.",
     "role_missing": "This party's Discord role no longer exists in the server.",
 }
 
@@ -171,16 +175,16 @@ def _format_move_role_warnings(
         return None
     move_messages: dict[PartyRoleWarningCode, str] = {
         "role_unassign_missing_permissions": (
-            f"Could not remove the party role for `{from_alias}` because I am missing **Manage Roles** "
-            "or the role is at/above my highest role."
+            f"Couldn't remove the party role for `{from_alias}` because I'm missing **Manage Roles** "
+            "or the role is at or above my highest role."
         ),
-        "role_unassign_failed": f"Could not remove the party role for `{from_alias}` due to a Discord API error.",
+        "role_unassign_failed": f"Couldn't remove the party role for `{from_alias}` because of a Discord API error.",
         "role_assign_missing_permissions": (
-            f"Could not assign the party role for `{to_alias}` because I am missing **Manage Roles** "
-            "or the role is at/above my highest role."
+            f"Couldn't assign the party role for `{to_alias}` because I'm missing **Manage Roles** "
+            "or the role is at or above my highest role."
         ),
-        "role_assign_failed": f"Could not assign the party role for `{to_alias}` due to a Discord API error.",
-        "role_missing": f"Party `{to_alias}`'s Discord role no longer exists in the server.",
+        "role_assign_failed": f"Couldn't assign the party role for `{to_alias}` because of a Discord API error.",
+        "role_missing": f"The Discord role for `{to_alias}` no longer exists in the server.",
     }
     return "\n".join(move_messages.get(code, _ROLE_WARNING_MESSAGES[code]) for code in deduped)
 
@@ -375,7 +379,7 @@ def format_party_list_body(*, list_page: PartyListPage, has_active_filters: bool
     if list_page.total_count <= 0 or not list_page.entries:
         if has_active_filters:
             return "No parties match the selected filters."
-        return "No parties have been created in this server yet."
+        return "No parties in this server yet."
     return "\n".join(format_party_list_row(entry=entry) for entry in list_page.entries)
 
 
@@ -577,9 +581,7 @@ def format_party_created_message(
 def format_party_display_update_failed_message(*, confirmation: str, changed: bool = True) -> str:
     """Appends a notice that the submission succeeded even though the display could not be updated."""
     suffix = (
-        "The change succeeded, but the display could not be updated."
-        if changed
-        else "The display could not be updated."
+        "Your change went through, but I couldn't update the display." if changed else "I couldn't update the display."
     )
     return f"{confirmation}\n{suffix}"
 
@@ -679,7 +681,7 @@ def format_party_members_added_message(*, outcome: AddPartyMembersOutcome) -> st
     parts: list[str] = [f"Added {added_mentions} to **{escaped_name}** (`{outcome.party.alias}`) {mode_text}."]
     if outcome.skipped_user_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_user_ids])
-        parts.append(f"(Skipped already-joined: {skipped_mentions}.)")
+        parts.append(f"(Already in the party: {skipped_mentions}.)")
     return _append_role_warnings(text=" ".join(parts), warnings=outcome.role_warnings)
 
 
@@ -716,7 +718,7 @@ def format_party_member_moved_message(*, outcome: MovePartyMemberOutcome) -> str
     else:
         parts = [
             f"<@{outcome.target_user_id}> is already in **{escaped_to_name}** (`{outcome.to_party.alias}`), "
-            f"so they were removed from **{escaped_from_name}** (`{outcome.from_party.alias}`)."
+            f"so I removed them from **{escaped_from_name}** (`{outcome.from_party.alias}`)."
         ]
 
     if outcome.source_became_empty:
@@ -762,10 +764,7 @@ def format_party_leaders_demoted_message(*, outcome: DemotePartyLeadersOutcome) 
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_non_leader_ids])
         verb = "is" if len(outcome.skipped_non_leader_ids) == 1 else "are"
         return _append_role_warnings(
-            text=(
-                f"{skipped_mentions} {verb} not currently party leader(s) of "
-                f"**{escaped_name}** (`{outcome.party.alias}`)."
-            ),
+            text=f"{skipped_mentions} {verb} not party leader(s) of **{escaped_name}** (`{outcome.party.alias}`).",
             warnings=outcome.role_warnings,
         )
 
@@ -790,7 +789,7 @@ def format_party_deleted_message(
     """Formats confirmation text after deleting a party."""
     escaped_name = escape_discord_text(text=party.name, escape_brackets=True)
     return _append_role_warnings(
-        text=f"Party **{escaped_name}** (`{party.alias}`) was deleted.",
+        text=f"Deleted party **{escaped_name}** (`{party.alias}`).",
         warnings=role_warnings,
     )
 
@@ -837,7 +836,7 @@ def format_party_error_message(*, error: PartyError) -> str:
             return f"Party name must be {max_len} characters or fewer."
         case PartyErrorCode.ALIAS_MISSING:
             max_len = ctx.limit if ctx.limit is not None else PARTY_ALIAS_MAX_LENGTH
-            return f"Please provide a party alias (1-{max_len} characters: letters, numbers, `-`, or `_`)."
+            return f"Include a party alias (1-{max_len} characters: letters, numbers, `-`, or `_`)."
         case PartyErrorCode.ALIAS_INVALID_FORMAT:
             max_len = ctx.limit if ctx.limit is not None else PARTY_ALIAS_MAX_LENGTH
             safe_alias = format_code_preview(text=ctx.alias or "")
@@ -857,10 +856,10 @@ def format_party_error_message(*, error: PartyError) -> str:
         case PartyErrorCode.PARSE_MISSING_ALIAS:
             if ctx.action == "move":
                 return (
-                    "Please provide both source and destination party aliases "
+                    "Include both source and destination party aliases "
                     "(Usage: `party move @user <from_alias> <to_alias>`)."
                 )
-            return f"Please provide a party alias (Usage: `party {ctx.action} <alias>`)."
+            return f"Include a party alias (Usage: `party {ctx.action} <alias>`)."
         case PartyErrorCode.PARSE_ALIAS_FIRST_USAGE:
             if ctx.action == "availability":
                 verb = ctx.token or "availability"
@@ -931,24 +930,18 @@ def format_party_error_message(*, error: PartyError) -> str:
         case PartyErrorCode.PERMISSION_DENIED:
             if ctx.action == "move":
                 if ctx.is_leaderless and ctx.alias is not None:
-                    return (
-                        f"Party `{ctx.alias}` currently has no leaders, so "
-                        "only a server admin can move members into it."
-                    )
+                    return f"Party `{ctx.alias}` has no leaders, so only a server admin can move members into it."
                 if ctx.alias is not None:
                     return f"Only a party leader or a server admin can move members into `{ctx.alias}`."
                 return "Only a party leader or a server admin can move members into this party."
             if ctx.action == "channel":
                 if ctx.is_leaderless and ctx.alias is not None:
-                    return (
-                        f"Party `{ctx.alias}` currently has no leaders, so "
-                        "only a server admin can manage the channel for it."
-                    )
+                    return f"Party `{ctx.alias}` has no leaders, so only a server admin can manage the channel for it."
                 if ctx.alias is not None:
                     return f"Only a party leader or a server admin can manage the channel for `{ctx.alias}`."
                 return "Only a party leader or a server admin can manage the channel for this party."
             if ctx.is_leaderless and ctx.alias is not None:
-                return f"Party `{ctx.alias}` currently has no leaders, so only a server admin can {ctx.action} it."
+                return f"Party `{ctx.alias}` has no leaders, so only a server admin can {ctx.action} it."
             if ctx.alias is not None:
                 return f"Only a party leader or a server admin can {ctx.action} `{ctx.alias}`."
             return f"Only a party leader or a server admin can {ctx.action} this party."
@@ -975,7 +968,7 @@ def format_party_error_message(*, error: PartyError) -> str:
             max_leaders = ctx.limit if ctx.limit is not None else PARTY_MAX_LEADERS
             return f"This party cannot exceed {max_leaders} leaders."
         case PartyErrorCode.CHANNEL_INVALID_TYPE:
-            return "Only text channels, public threads, and private threads can be attached to a party."
+            return "You can only attach text channels, public threads, or private threads to a party."
         case PartyErrorCode.CHANNEL_ALREADY_ATTACHED:
             channel_label = f"<#{ctx.channel_id}>" if ctx.channel_id else "That channel"
             if ctx.conflict_alias:

@@ -249,7 +249,7 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     assert create_modal.alias_input.placeholder == "e.g. kpq"
     assert [opt.description for opt in create_modal.access_radio.options] == [
         "Anyone in the server can join.",
-        "Only party leaders or admins can invite members to this party.",
+        "Only party leaders or admins can add members.",
     ]
     payload = create_modal.to_components()
     assert len(payload) == 5
@@ -533,7 +533,7 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
     create_ix.response.defer.assert_awaited_once_with(ephemeral=False, thinking=True)
     create_ix.delete_original_response.assert_awaited_once_with()
     create_ix.followup.send.assert_awaited_once_with(
-        "Created party **Zakum Run** (`zak`).\nThe change succeeded, but the display could not be updated.",
+        "Created party **Zakum Run** (`zak`).\nYour change went through, but I couldn't update the display.",
         ephemeral=True,
     )
 
@@ -569,7 +569,7 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
     on_deleted.assert_not_awaited()
     edit_msg = edit_ix.followup.send.call_args.args[0]
     assert "Updated party **Zakum Run** (`zak`)" in edit_msg
-    assert "The change succeeded, but the display could not be updated." in edit_msg
+    assert "Your change went through, but I couldn't update the display." in edit_msg
 
     # 3. JoinPartyModal: post-commit failure after interaction response was already done uses followup.send.
     curr_time = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
@@ -599,7 +599,7 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
     join_msg = join_ix.followup.send.call_args.args[0]
     assert join_ix.followup.send.call_args.kwargs["ephemeral"] is True
     assert "Joined **Zakum Run** (`zak`) as a **permanent** member." in join_msg
-    assert "The change succeeded, but the display could not be updated." in join_msg
+    assert "Your change went through, but I couldn't update the display." in join_msg
 
     # 4. PartySelfModal: distinguishes changed=True vs changed=False in post-commit display failure notice.
     monkeypatch.setattr(
@@ -627,7 +627,7 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
     unchanged_ix.response.defer.assert_awaited_once_with()
     unchanged_ix.delete_original_response.assert_not_awaited()
     unchanged_ix.followup.send.assert_awaited_once_with(
-        "No changes were made.\nThe display could not be updated.",
+        "No changes were made.\nI couldn't update the display.",
         ephemeral=True,
     )
 
@@ -648,11 +648,11 @@ async def test_add_party_members_modal_layout_resolution_and_submission_paths(
         on_success=on_added,
         on_party_deleted=on_deleted,
     )
-    assert modal.title == "[zak] Add members"
+    assert modal.title == "[zak] Add Members"
     payload = modal.to_components()
     assert len(payload) == 3
     assert [row["label"] for row in payload] == ["Members", "Membership Type", "Temporary Duration"]
-    assert payload[0]["description"] == "Select up to 25 server members to add."
+    assert payload[0]["description"] == "Up to 25 server members."
     members_component = payload[0]["component"]
     assert members_component["type"] == discord.ComponentType.user_select.value
     assert members_component["min_values"] == 1
@@ -666,7 +666,7 @@ async def test_add_party_members_modal_layout_resolution_and_submission_paths(
     await modal.on_submit(empty_ix)  # type: ignore[arg-type]
     empty_ix.delete_original_response.assert_awaited_once_with()
     empty_ix.followup.send.assert_awaited_once_with(
-        "Please select at least one server member to add.",
+        "Select at least one member.",
         ephemeral=True,
     )
     add_mock.assert_not_awaited()
@@ -831,7 +831,7 @@ async def test_add_party_members_modal_layout_resolution_and_submission_paths(
     await skipped_modal.on_submit(skipped_ix)  # type: ignore[arg-type]
     skipped_ix.delete_original_response.assert_awaited_once_with()
     assert skipped_ix.followup.send.call_args.args[0] == (
-        "<@201> is already in **Zakum Run** (`zak`).\nThe display could not be updated."
+        "<@201> is already in **Zakum Run** (`zak`).\nI couldn't update the display."
     )
 
 
@@ -1096,7 +1096,7 @@ async def test_join_and_add_modals_support_party_ref_by_alias_and_self_modal_not
     await post_commit_modal.on_submit(post_ix)  # type: ignore[arg-type]
     on_not_member.assert_not_awaited()
     assert (
-        "Updated your bio.\nThe change succeeded, but the display could not be updated."
+        "Updated your bio.\nYour change went through, but I couldn't update the display."
         in (post_ix.followup.send.call_args.args[0])
     )
 

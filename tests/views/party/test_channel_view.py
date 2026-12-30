@@ -173,7 +173,7 @@ def test_party_channel_edit_view_initial_layouts_and_uncached_channel_rendering(
 
     unset_text = _collect_text(unset_view.container)
     assert unset_text.startswith("## [zak] Zakum Run\n")
-    assert "Use the selector below to attach a text channel or thread to this party." in unset_text
+    assert "Pick a text channel or thread to attach to this party." in unset_text
     assert "**Attached Channel**\nNot set" in unset_text
     assert unset_view.content_length() < 4000
 
@@ -278,7 +278,7 @@ async def test_party_channel_edit_view_select_replace_noop_clear_and_caller_enfo
     assert "No changes were made." in _collect_text(view.container)
     _assert_non_pinging_view_edit(noop_ix.edit_original_response, view)
     noop_ix.followup.send.assert_awaited_once()
-    assert "expired temporary member(s)" in noop_ix.followup.send.call_args.args[0]
+    assert "expired temporary members" in noop_ix.followup.send.call_args.args[0]
     assert noop_ix.followup.send.call_args.kwargs["ephemeral"] is True
 
     # Clearing via dropdown (values=[]) clears channel_id and disables Clear Channel.
@@ -391,7 +391,10 @@ async def test_party_channel_edit_view_handles_conflict_invalid_type_and_unexpec
     assert [dv.id for dv in view.channel_select.default_values] == [555]
     _assert_non_pinging_view_edit(invalid_ix.edit_original_response, view)
     invalid_ix.followup.send.assert_awaited_once()
-    assert "Only text channels, public threads, and private threads" in invalid_ix.followup.send.call_args.args[0]
+    assert (
+        "You can only attach text channels, public threads, or private threads"
+        in invalid_ix.followup.send.call_args.args[0]
+    )
 
     # Unexpected DB error sends GENERIC_ERROR ephemerally without editing the card.
     monkeypatch.setattr(
@@ -458,7 +461,7 @@ async def test_party_channel_edit_view_handles_deleted_demoted_done_and_timeout(
     demoted_text = _collect_text(demoted_view.container)
     assert demoted_text.startswith("## [zak] Zakum Run (Closed)\n")
     assert "Only a party leader or a server admin can manage the channel for `zak`." in demoted_text
-    assert "Use the selector below" not in demoted_text
+    assert "Pick a text channel or thread" not in demoted_text
     _assert_non_pinging_view_edit(demoted_ix.edit_original_response, demoted_view)
     demoted_ix.followup.send.assert_awaited_once()
     assert "Only a party leader or a server admin" in demoted_ix.followup.send.call_args.args[0]
@@ -474,7 +477,7 @@ async def test_party_channel_edit_view_handles_deleted_demoted_done_and_timeout(
     assert done_view.done_button.disabled is True
     done_text = _collect_text(done_view.container)
     assert done_text.startswith("## [zak] Zakum Run (Closed)\nFinished editing party channel.")
-    assert "Use the selector below" not in done_text
+    assert "Pick a text channel or thread" not in done_text
     assert "**Attached Channel**\n<#555>" in done_text
     _assert_non_pinging_view_edit(done_ix.response.edit_message, done_view)
 
@@ -493,7 +496,7 @@ async def test_party_channel_edit_view_handles_deleted_demoted_done_and_timeout(
     assert timeout_view.done_button.disabled is True
     timeout_text = _collect_text(timeout_view.container)
     assert timeout_text.startswith("## [zak] Zakum Run (Timed Out)\n")
-    assert "Use the selector below" not in timeout_text
+    assert "Pick a text channel or thread" not in timeout_text
     assert "**Attached Channel**\n<#555>" in timeout_text
     timeout_msg.edit.assert_not_awaited()
     _assert_non_pinging_view_edit(timeout_ix.edit_original_response, timeout_view)

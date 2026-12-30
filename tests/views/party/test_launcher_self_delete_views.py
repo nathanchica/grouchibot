@@ -372,7 +372,7 @@ async def test_party_edit_and_join_launchers_handle_permissions_missing_cancel_a
     assert delete_edit_launcher.is_finished() is True
     assert all(btn.disabled for btn in _collect_action_buttons(delete_edit_launcher.container))
     assert "Party Deleted" in _collect_text(delete_edit_launcher.container)
-    assert "Could not delete the party role" in _collect_text(delete_edit_launcher.container)
+    assert "Couldn't delete the party role" in _collect_text(delete_edit_launcher.container)
     _assert_non_pinging_view_edit(delete_msg.edit, delete_edit_launcher)
 
     # Join launcher: private rejection, external deletion, cancel, and timeout.
@@ -434,14 +434,14 @@ async def test_party_add_launcher_opens_fresh_modals_updates_in_place_and_handle
         PartyLauncherView(view_ctx=ViewContext(author_id=100), mode="add", party=None)
 
     add_launcher = PartyLauncherView.for_add(view_ctx=ViewContext(author_id=100), party=party)
-    assert _collect_text(add_launcher.container).startswith("## [zak] Add members to Zakum Run\n")
+    assert _collect_text(add_launcher.container).startswith("## [zak] Add Members to Zakum Run\n")
     assert add_launcher.delete_button is None
-    assert [btn.label for btn in _collect_action_buttons(add_launcher.container)] == ["Add members", "Cancel"]
+    assert [btn.label for btn in _collect_action_buttons(add_launcher.container)] == ["Add Members", "Cancel"]
 
     escaped_party = _copy_party(party, alias="__mcu__", name="MCU *Watchparty* [1]")
     assert _collect_text(
         PartyLauncherView.for_add(view_ctx=ViewContext(author_id=100), party=escaped_party).container
-    ).startswith("## [\\_\\_mcu\\_\\_] Add members to MCU \\*Watchparty\\* \\[1\\]\n")
+    ).startswith("## [\\_\\_mcu\\_\\_] Add Members to MCU \\*Watchparty\\* \\[1\\]\n")
 
     # Non-caller blocked.
     monkeypatch.setattr(launcher_module, "authorize_caller_interaction", AsyncMock(return_value=False))
@@ -575,7 +575,7 @@ async def test_party_self_view_opens_modal_refreshes_and_handles_missing_and_eph
     assert view.thumbnail.media.url == "https://cdn.example/100.png"
     assert "Arch Mage" in rendered
     submit_ix.followup.send.assert_awaited_once()
-    assert "expired temporary member(s)" in submit_ix.followup.send.call_args.args[0]
+    assert "expired temporary members" in submit_ix.followup.send.call_args.args[0]
     assert submit_ix.followup.send.call_args.kwargs["ephemeral"] is True
     on_updated.assert_awaited_once_with(submit_ix, submit_result)
 
