@@ -481,7 +481,7 @@ async def test_party_add_launcher_opens_fresh_modals_updates_in_place_and_handle
     assert add_launcher.cancel_button.disabled is True
     rendered = _collect_text(add_launcher.container)
     assert rendered.startswith("## Members Added\n")
-    assert "as temporary member(s)" in rendered
+    assert "as a temporary member" in rendered
 
     skipped_launcher = PartyLauncherView.for_add(view_ctx=ViewContext(author_id=100), party=party)
     await skipped_launcher.handle_add_submitted(

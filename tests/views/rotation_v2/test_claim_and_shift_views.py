@@ -443,7 +443,7 @@ async def test_dynamic_button_callbacks_and_drop_confirm_flow():
         await FillClaimButton(rotation_id=rot.id, fill_request_id=fill.id).callback(_make_interaction())
     mock_fill_empty_err.assert_awaited_once()
     assert mock_fill_empty_err.await_args is not None
-    assert "not available for you to claim right now" in mock_fill_empty_err.await_args.kwargs["message"]
+    assert "can't claim that opening right now" in mock_fill_empty_err.await_args.kwargs["message"]
 
     sticky_claim_interaction = _make_interaction()
     with (
@@ -689,7 +689,7 @@ async def test_post_commit_http_errors_still_run_callbacks_and_terminal_claim_co
     on_dropped.assert_awaited_once()
     mock_drop_fallback.assert_awaited_once()
 
-    # Leader cancel/timeout copy says "The shift remains active." instead of "Your shift remains active."
+    # Leader cancel/timeout copy says "The shift is still active." instead of "Your shift is still active."
     leader_cancel_view = CoverDropConfirmView(view_ctx=ViewContext(author_id=99), context=drop_ctx)
     with (
         patch("views.rotation_v2.shift_views.authorize_caller_interaction", new=AsyncMock(return_value=True)),
@@ -697,15 +697,15 @@ async def test_post_commit_http_errors_still_run_callbacks_and_terminal_claim_co
     ):
         await leader_cancel_view.cancel_button.callback(_make_interaction(user_id=99))
     cancel_rendered = str(leader_cancel_view.to_components())
-    assert "The shift remains active." in cancel_rendered
-    assert "Your shift remains active." not in cancel_rendered
+    assert "The shift is still active." in cancel_rendered
+    assert "Your shift is still active." not in cancel_rendered
 
     leader_timeout_view = CoverDropConfirmView(view_ctx=ViewContext(author_id=99), context=drop_ctx)
     with patch("views.rotation_v2.shift_views.safe_edit_layout_view", new=AsyncMock()):
         await leader_timeout_view.on_timeout()
     timeout_rendered = str(leader_timeout_view.to_components())
-    assert "The shift remains active." in timeout_rendered
-    assert "Your shift remains active." not in timeout_rendered
+    assert "The shift is still active." in timeout_rendered
+    assert "Your shift is still active." not in timeout_rendered
 
     holder_cancel_view = CoverDropConfirmView(view_ctx=ViewContext(author_id=10), context=drop_ctx)
     with (
@@ -713,7 +713,7 @@ async def test_post_commit_http_errors_still_run_callbacks_and_terminal_claim_co
         patch("views.rotation_v2.shift_views.edit_view_from_interaction", new=AsyncMock()),
     ):
         await holder_cancel_view.cancel_button.callback(_make_interaction(user_id=10))
-    assert "Your shift remains active." in str(holder_cancel_view.to_components())
+    assert "Your shift is still active." in str(holder_cancel_view.to_components())
 
 
 async def test_claim_view_guards_custom_duration_and_select_errors():

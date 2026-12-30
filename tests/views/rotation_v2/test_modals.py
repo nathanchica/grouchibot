@@ -275,8 +275,8 @@ async def test_edit_rotation_modal_passes_changed_flag_and_records_deleted_defer
     ):
         await ok_modal.on_submit(_make_interaction())
     assert mock_notice.await_args is not None
-    assert "The change succeeded" not in mock_notice.await_args.kwargs["message"]
-    assert "display could not be updated" in mock_notice.await_args.kwargs["message"]
+    assert "Your change went through" not in mock_notice.await_args.kwargs["message"]
+    assert "couldn't update the display" in mock_notice.await_args.kwargs["message"]
 
     seen_modes: list[DeferredNoticeMode] = []
 

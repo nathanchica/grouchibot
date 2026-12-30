@@ -145,7 +145,7 @@ class _SlotPriorityUserSelect(discord.ui.UserSelect["SlotPriorityEditorView"]):
 
     def __init__(self, *, priority_user_ids: Sequence[int]) -> None:
         super().__init__(
-            placeholder="Select priority members (clear all to empty)...",
+            placeholder="Select priority members (deselect all to clear)...",
             min_values=0,
             max_values=MAX_SLOT_PRIORITIES,
             default_values=_build_default_priority_values(user_ids=priority_user_ids),
@@ -285,7 +285,7 @@ class SlotPriorityEditorView(GuardedRotationViewMixin, ViewContextMixin, discord
         count = len(self.priority_user_ids)
         section_header = f"**Current Priority Members ({count}/{MAX_SLOT_PRIORITIES})**"
         if not self.priority_user_ids:
-            return f"{section_header}\n*No priority members configured.*"
+            return f"{section_header}\n*No priority members set.*"
 
         rows = [
             f"• {

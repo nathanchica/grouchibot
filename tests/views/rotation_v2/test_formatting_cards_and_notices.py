@@ -56,6 +56,7 @@ from services.rotation_v2.slots import (
 )
 from services.rotation_v2.teams import CreateTeamResult, DeleteTeamResult, RenameTeamResult
 from services.rotation_v2.vacate import VacateBlocksResult
+from tests.handlers.rotation_v2.helpers import make_opened_fill
 from tests.views.rotation_v2.helpers import (
     BASE_NOW,
     BASE_WINDOW_START,
@@ -288,10 +289,17 @@ def test_notices_all_crud_roster_and_skipped_seeds():
             effect_result=fx,
         )
     )
-    assert "deleted" in format_rotation_deleted_message(
+    assert "Deleted rotation" in format_rotation_deleted_message(
         result=DeleteRotationResult(rotation=rot, closed_sessions=(), effect_result=fx)
     )
-    assert "display could not be updated" in format_rotation_display_update_failed_message(confirmation="Saved.")
+    assert (
+        format_rotation_display_update_failed_message(confirmation="Saved.")
+        == "Saved.\nYour change went through, but I couldn't update the display."
+    )
+    assert (
+        format_rotation_display_update_failed_message(confirmation="No changes.", changed=False)
+        == "No changes.\nI couldn't update the display."
+    )
     assert "NightLord" in format_rotation_joined_message(
         result=JoinRotationResult(rotation=rot, user_id=10, primary_character_name="NightLord")
     )
@@ -325,11 +333,57 @@ def test_notices_all_crud_roster_and_skipped_seeds():
     assert "Promoted" in format_rotation_leaders_promoted_message(
         result=PromoteLeadersResult(rotation=rot, promoted_user_ids=(10,), skipped_leader_ids=(), leader_ids=(10,))
     )
+    assert "<@10> is already a rotation leader of" in format_rotation_leaders_promoted_message(
+        result=PromoteLeadersResult(rotation=rot, promoted_user_ids=(), skipped_leader_ids=(10,), leader_ids=(10,))
+    )
+    assert "<@10> and <@11> are already rotation leaders of" in format_rotation_leaders_promoted_message(
+        result=PromoteLeadersResult(
+            rotation=rot,
+            promoted_user_ids=(),
+            skipped_leader_ids=(10, 11),
+            leader_ids=(10, 11),
+        )
+    )
+    assert "(Already leader: <@11>.)" in format_rotation_leaders_promoted_message(
+        result=PromoteLeadersResult(
+            rotation=rot,
+            promoted_user_ids=(10,),
+            skipped_leader_ids=(11,),
+            leader_ids=(10, 11),
+        )
+    )
     assert "now has no leaders" in format_rotation_leaders_demoted_message(
         result=DemoteLeadersResult(
             rotation=rot,
             demoted_user_ids=(10,),
             skipped_non_leader_ids=(),
+            remaining_leader_ids=(),
+            became_leaderless=True,
+        )
+    )
+    assert "<@10> is not a rotation leader of" in format_rotation_leaders_demoted_message(
+        result=DemoteLeadersResult(
+            rotation=rot,
+            demoted_user_ids=(),
+            skipped_non_leader_ids=(10,),
+            remaining_leader_ids=(11,),
+            became_leaderless=False,
+        )
+    )
+    assert "<@10> and <@11> are not rotation leaders of" in format_rotation_leaders_demoted_message(
+        result=DemoteLeadersResult(
+            rotation=rot,
+            demoted_user_ids=(),
+            skipped_non_leader_ids=(10, 11),
+            remaining_leader_ids=(12,),
+            became_leaderless=False,
+        )
+    )
+    assert "(Not leader: <@11>.)" in format_rotation_leaders_demoted_message(
+        result=DemoteLeadersResult(
+            rotation=rot,
+            demoted_user_ids=(10,),
+            skipped_non_leader_ids=(11,),
             remaining_leader_ids=(),
             became_leaderless=True,
         )
@@ -404,6 +458,33 @@ def test_lifecycle_start_and_stop_cards():
     sections = build_rotation_started_sections(result=start_res)
     assert sections.mention_user_ids == (10,)
     assert sum_section_chars(sections=(sections.header_text, sections.assignments_text, sections.warnings_text)) < 4000
+
+    one_open_fill = make_opened_fill(rotation=rot, slot=make_slot(rotation_id=rot.id, team_id=team.id))
+    two_open_fill = make_opened_fill(rotation=rot, slot=make_slot(rotation_id=rot.id, team_id=team.id))
+    single_open_sections = build_rotation_started_sections(
+        result=StartRotationResult(
+            rotation=rot,
+            accepted_seeds=(),
+            skipped_seeds=(),
+            fill_result=None,
+            opened_fills=(one_open_fill,),
+            has_imminent_open_gaps=True,
+            effect_result=EffectDispatchResult(),
+        )
+    )
+    assert "1 opening starting now or soon is open for claims below." in single_open_sections.assignments_text
+    multi_open_sections = build_rotation_started_sections(
+        result=StartRotationResult(
+            rotation=rot,
+            accepted_seeds=(),
+            skipped_seeds=(),
+            fill_result=None,
+            opened_fills=(one_open_fill, two_open_fill),
+            has_imminent_open_gaps=True,
+            effect_result=EffectDispatchResult(),
+        )
+    )
+    assert "2 openings starting now or soon are open for claims below." in multi_open_sections.assignments_text
 
     for reason in RotationStopReason:
         stop_card = format_rotation_stopped_card(
@@ -492,7 +573,7 @@ def test_overrides_seeds_assign_unassign_and_swap():
             has_future_blocks=True,
         )
     )
-    assert "Warning:" in confirm_card and "Fill pings" in confirm_card
+    assert "Warning:" in confirm_card and "I'll ping eligible teammates" in confirm_card
 
     unassign_card = format_rotation_slot_unassigned_card(
         result=UnassignSlotResult(

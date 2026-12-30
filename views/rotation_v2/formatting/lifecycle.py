@@ -136,16 +136,17 @@ def _format_start_assignments_with_mentions(
         if result.has_imminent_open_gaps:
             if imminent_open_count > 0:
                 slot_noun = pluralize(count=imminent_open_count, singular="opening")
+                verb = "is" if imminent_open_count == 1 else "are"
                 return (
                     f"### Starting Shifts\n*No pre-assigned holders. "
-                    f"{imminent_open_count} immediate/imminent {slot_noun} are open for claims below.*",
+                    f"{imminent_open_count} {slot_noun} starting now or soon {verb} open for claims below.*",
                     (),
                 )
             return (
-                "### Starting Shifts\n*No pre-assigned holders. Immediate/imminent openings are open for claims.*",
+                "### Starting Shifts\n*No pre-assigned holders. Openings starting now or soon are open for claims.*",
                 (),
             )
-        return "### Starting Shifts\n*No pre-assigned holders. Auto-scheduling has populated upcoming blocks.*", ()
+        return "### Starting Shifts\n*No pre-assigned holders. The auto-scheduler filled upcoming blocks.*", ()
 
     grouped = _group_accepted_seeds_by_team(seeds=result.accepted_seeds)
     if len(result.accepted_seeds) <= MAX_ROTATION_INLINE_SLOTS:
@@ -167,7 +168,7 @@ def _format_start_assignments_with_mentions(
                 end_ts = format_discord_timestamp(timestamp=seed.end_utc, style="t")
                 lines.append(f"• **{escaped_slot}** - <@{seed.user_id}> (until {end_ts})")
         if result.has_imminent_open_gaps:
-            lines.append("-# Unseeded immediate/imminent slots are open for claims on the board below.")
+            lines.append("-# Unassigned slots starting now or soon are open for claims on the board below.")
         rendered_mentions = seed_user_ids[:MAX_DISCORD_ALLOWED_USER_MENTIONS]
         return "\n".join(lines), rendered_mentions
 
@@ -181,7 +182,7 @@ def _format_start_assignments_with_mentions(
         shift_noun = pluralize(count=len(team_seeds), singular="shift")
         team_lines.append(f"• **{escaped_team}** - {len(team_seeds)} active {shift_noun}")
     if result.has_imminent_open_gaps:
-        team_lines.append("-# Unseeded immediate/imminent slots are open for claims on the board below.")
+        team_lines.append("-# Unassigned slots starting now or soon are open for claims on the board below.")
 
     team_section = "\n".join(team_lines)
     mention_budget = (

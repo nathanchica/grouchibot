@@ -647,8 +647,8 @@ class CoverDropConfirmView(GuardedRotationViewMixin, ViewContextMixin, discord.u
 
     def _shift_remains_active_message(self) -> str:
         if self.author_id == self.context.fill_request.holder_user_id:
-            return "Your shift remains active."
-        return "The shift remains active."
+            return "Your shift is still active."
+        return "The shift is still active."
 
     async def _apply_timeout(self) -> None:
         if self._resolved:
@@ -656,7 +656,7 @@ class CoverDropConfirmView(GuardedRotationViewMixin, ViewContextMixin, discord.u
         self._mark_resolved()
         self.disable_all()
         self._mount_text_layout(
-            content=f"## Drop Timed Out\nConfirmation timed out. {self._shift_remains_active_message()}",
+            content=f"## Drop Timed Out\n{self._shift_remains_active_message()}",
             include_controls=False,
         )
         await safe_edit_layout_view(
@@ -874,7 +874,7 @@ class FillClaimButton(
             interaction=interaction,
             rotation_id=self.rotation_id,
             has_multiple_teams=self.has_multiple_teams,
-            empty_message="That opening is not available for you to claim right now.",
+            empty_message="You can't claim that opening right now.",
             context_label=f"fill claim options {self.fill_request_id}",
             fill_request_id=self.fill_request_id,
         )
@@ -917,7 +917,7 @@ class StickyClaimButton(
             interaction=interaction,
             rotation_id=self.rotation_id,
             has_multiple_teams=self.has_multiple_teams,
-            empty_message="There are no active or imminent openings available for you to claim right now.",
+            empty_message="There are no active or imminent openings you can claim right now.",
             context_label=f"sticky claim options {self.rotation_id}",
         )
 

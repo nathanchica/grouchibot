@@ -336,7 +336,7 @@ class RotationSlotUnassignConfirmView(GuardedRotationViewMixin, ViewContextMixin
         if error.code is RotationV2ErrorCode.SLOT_NOT_FOUND:
             self._finish_with_status(
                 title="Slot Unavailable",
-                body=f"The target {self._slot_label()} no longer exists in this rotation.",
+                body=f"The {self._slot_label()} no longer exists in this rotation.",
             )
             await safe_edit_view_from_interaction(
                 interaction=interaction,
@@ -356,7 +356,7 @@ class RotationSlotUnassignConfirmView(GuardedRotationViewMixin, ViewContextMixin
             RotationV2ErrorCode.SLOT_ALREADY_OPEN,
             RotationV2ErrorCode.WHEN_OUTSIDE_HORIZON,
         ):
-            self._finish_with_status(title="Unassign Unavailable", body=formatted)
+            self._finish_with_status(title="Cannot Unassign", body=formatted)
             await safe_edit_view_from_interaction(
                 interaction=interaction,
                 view=self,
@@ -381,9 +381,7 @@ class RotationSlotUnassignConfirmView(GuardedRotationViewMixin, ViewContextMixin
             return
         self._mark_resolved()
         self.disable_all()
-        self._mount_text_layout(
-            content=(f"## Unassign Timed Out\nConfirmation timed out. No changes were made to {self._slot_label()}.")
-        )
+        self._mount_text_layout(content=f"## Unassign Timed Out\nNo changes were made to {self._slot_label()}.")
         await safe_edit_layout_view(
             view=self,
             is_ephemeral=self.is_ephemeral,

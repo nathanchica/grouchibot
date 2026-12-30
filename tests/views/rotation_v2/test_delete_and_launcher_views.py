@@ -459,7 +459,7 @@ async def test_edit_launcher_rejects_stale_cancelled_and_concurrent_modal_submis
         await modal_1.on_submit(_make_interaction())
     mock_edit_done.assert_not_awaited()
     assert mock_done_notice.await_args is not None
-    assert "already been completed" in mock_done_notice.await_args.kwargs["message"]
+    assert "already done" in mock_done_notice.await_args.kwargs["message"]
 
     # 3. While a modal submission is in flight, Cancel/Edit are deferred and timeout is deferred until commit.
     busy_launcher = RotationEditLauncherView(view_ctx=ViewContext(author_id=1), rotation=rot)

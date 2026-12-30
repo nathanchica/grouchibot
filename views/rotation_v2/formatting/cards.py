@@ -296,7 +296,7 @@ def format_rotation_info_teams(
         summary_text = format_rotation_team_status_summary(team=team, status=summary.rotation.status)
         rows.append(f"• **{escaped_team}** - {summary_text}")
 
-    rows.append("-# Select a team below to inspect individual team slots.")
+    rows.append("-# Select a team below to view its slots.")
     return "### Teams\n" + "\n".join(rows)
 
 
@@ -540,7 +540,7 @@ def format_rotation_list_row(*, entry: RotationListEntry) -> str:
 def format_rotation_list_body(*, list_page: RotationListPage) -> str:
     """Formats the body of a paginated rotation list card."""
     if list_page.total_count <= 0 or not list_page.entries:
-        return "No rotations have been created in this server yet."
+        return "No rotations in this server yet."
     return "\n".join(format_rotation_list_row(entry=entry) for entry in list_page.entries)
 
 

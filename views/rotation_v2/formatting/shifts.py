@@ -147,9 +147,9 @@ def format_checkin_declined_card(
     )
     window = format_rotation_time_range(start_utc=checkin.shift_start_utc, end_utc=checkin.shift_end_utc)
     suffix = (
-        "Immediate/imminent blocks are open for claims."
+        "Blocks starting now or soon are open for claims."
         if result.vacate_result.has_imminent_open_gaps
-        else "Upcoming blocks were offered to the auto-scheduler."
+        else "Sent upcoming blocks to the auto-scheduler."
     )
     return f"### Check-In Declined - {slot_label}\n<@{checkin.user_id}> released {window}.\n-# {suffix}"
 
@@ -167,8 +167,8 @@ def format_checkin_expired_card(
     escaped_alias = escape_discord_text(text=rotation.alias, escape_brackets=True)
     return (
         f"### Check-In Expired - [{escaped_alias}] {slot_label}\n"
-        f"No response received from <@{checkin.user_id}> for {window}. "
-        "The shift was released for teammates."
+        f"<@{checkin.user_id}> didn't respond for {window}. "
+        "Released the shift for teammates."
     )
 
 
@@ -217,7 +217,7 @@ def format_cover_future_released_notice(
         team_name=result.team_name if has_multiple_teams else None,
     )
     window = format_rotation_time_range(start_utc=result.start_utc, end_utc=result.end_utc)
-    return f"-# <@{requester_user_id}> released {slot_label} ({window}). Auto-scheduling has updated upcoming blocks."
+    return f"-# <@{requester_user_id}> released {slot_label} ({window}). The auto-scheduler updated upcoming blocks."
 
 
 def format_cover_kept_card(
@@ -254,9 +254,9 @@ def format_cover_dropped_card(
         else f"<@{dropped_by_user_id}> dropped <@{fill.holder_user_id}>'s shift ({window})."
     )
     tail = (
-        "Remaining immediate/imminent blocks are now OPEN for claims."
+        "Remaining blocks starting now or soon are OPEN for claims."
         if result.vacate_result.has_imminent_open_gaps
-        else "Upcoming blocks were offered to the auto-scheduler."
+        else "Sent upcoming blocks to the auto-scheduler."
     )
     return f"### Shift Dropped - {slot_label}\n{actor_note}\n-# {tail}"
 
@@ -309,7 +309,7 @@ def format_fill_request_card(
     if not deduped_pings:
         return FillPromptCardContent(
             text=truncate_section_to_budget(
-                text=f"{header_block}\n-# No additional eligible candidates waiting to be pinged.",
+                text=f"{header_block}\n-# No other eligible teammates left to ping.",
                 max_chars=MAX_LAYOUT_VIEW_TEXT_CHARS - 1,
             ),
             mention_user_ids=(),
@@ -425,7 +425,7 @@ def format_sticky_board_card(
     escaped_name = escape_discord_text(text=rotation.name, escape_brackets=True)
     heading = f"## Open Slots - [{escaped_alias}] {escaped_name}"
     if not claimable_gaps:
-        return f"{heading}\n-# All immediate and imminent slots are currently covered."
+        return f"{heading}\n-# All slots starting now or soon are covered."
 
     visible = claimable_gaps[:MAX_STICKY_DISPLAY_GAPS]
     overflow = max(0, len(claimable_gaps) - len(visible))

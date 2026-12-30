@@ -207,7 +207,7 @@ def _format_swap_summary(
 
     if result.migrated_fills:
         fill_noun = pluralize(count=len(result.migrated_fills), singular="cover search", plural="cover searches")
-        lines.append(f"-# Moved {len(result.migrated_fills)} active {fill_noun} to the destination slot.")
+        lines.append(f"-# Moved {len(result.migrated_fills)} active {fill_noun} to the new slot.")
     return "\n".join(lines)
 
 
@@ -295,7 +295,7 @@ def format_rotation_slot_assigned_card(
     if replaced_note is not None:
         lines.append(replaced_note)
     if not result.is_immediate and not result.is_imminent:
-        lines.append("-# A check-in prompt will be sent 15 minutes before the shift starts.")
+        lines.append("-# I'll send a check-in prompt 15 minutes before the shift starts.")
 
     rendered = "\n".join(lines)
     if len(rendered) >= MAX_LAYOUT_VIEW_TEXT_CHARS:
@@ -330,12 +330,12 @@ def format_rotation_slot_unassign_confirm_card(
         lines.append(spans_section)
     if context.has_active_or_imminent_blocks:
         lines.append(
-            "**Warning:** This opens immediate or imminent blocks. "
-            "Fill pings will be sent to eligible teammates and the sticky claim board will update."
+            "**Warning:** This opens blocks starting now or soon. "
+            "I'll ping eligible teammates and update the claim board."
         )
     if context.has_future_blocks:
-        lines.append("-# Future blocks more than 15 minutes away will be auto-scheduled for teammates.")
-    lines.append("-# Affected players will be opted out of only the removed blocks.")
+        lines.append("-# Blocks more than 15 minutes away will be auto-scheduled.")
+    lines.append("-# Affected players are only opted out of the removed blocks.")
 
     rendered = "\n".join(lines)
     if len(rendered) >= MAX_LAYOUT_VIEW_TEXT_CHARS:
@@ -377,7 +377,7 @@ def format_rotation_slot_unassigned_card(
         lines.append(spans_section)
 
     if result.vacate_result.has_imminent_open_gaps:
-        lines.append("-# Immediate/imminent openings are now on the claim board.")
+        lines.append("-# Openings starting now or soon are on the claim board.")
     else:
         lines.append("-# Upcoming blocks more than 15 minutes away were auto-scheduled.")
 
