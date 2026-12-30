@@ -133,7 +133,7 @@ def _build_rotation_access_options(
         discord.RadioGroupOption(
             label="Private",
             value=RotationAccess.PRIVATE.value,
-            description="Only rotation leaders or admins can add members to this rotation.",
+            description="Only rotation leaders or admins can add members.",
             default=(selected is RotationAccess.PRIVATE),
         ),
     ]
@@ -500,7 +500,7 @@ class CreateRotationModal(_RotationMetadataModalBase):
             else extract_positive_snowflake(value=getattr(interaction.channel, "id", None))
         )
         if target_channel_id is None:
-            raise _ModalValidationError("Could not determine which channel to bind this rotation to.")
+            raise _ModalValidationError("Couldn't tell which channel to bind this rotation to.")
 
         access_value = _selected_radio_value(radio=self.access_radio) or RotationAccess.PUBLIC.value
         actor = await resolve_rotation_actor(server_id=guild.id, user=interaction.user)

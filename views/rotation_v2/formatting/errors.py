@@ -241,7 +241,7 @@ def format_rotation_eligibility_failure(
         case RotationEligibilityFailure.TIMED_OUT:
             return "You are currently timed out from rotations." if for_self else "currently timed out"
         case RotationEligibilityFailure.BLOCKED_ROLE:
-            return "You have a server-configured blocked role." if for_self else "holds a blocked role"
+            return "You have a blocked role on this server." if for_self else "holds a blocked role"
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -387,11 +387,8 @@ def format_rotation_v2_error_message(*, error: RotationV2ServiceError) -> str:
                         for name in ctx.available_team_names
                     ]
                 )
-                return (
-                    f"This rotation has multiple teams ({teams_list}). "
-                    "Please specify `team` (or pick from `team` autocomplete)."
-                )
-            return "This rotation has multiple teams. Please specify `team` (or pick from `team` autocomplete)."
+                return f"This rotation has multiple teams ({teams_list}). Specify `team` or pick one from autocomplete."
+            return "This rotation has multiple teams. Specify `team` or pick one from autocomplete."
         case RotationV2ErrorCode.SLOT_NOT_FOUND:
             if ctx.slot_name and ctx.team_name:
                 escaped_slot = escape_discord_text(text=ctx.slot_name, escape_brackets=True)
@@ -479,8 +476,8 @@ def format_rotation_v2_error_message(*, error: RotationV2ServiceError) -> str:
             )
         case RotationV2ErrorCode.NOT_IN_ACTIVE_SHIFT:
             return (
-                "You are not currently holding an active shift. "
-                "Specify `when` and `duration` to release an upcoming portion of your shift, "
+                "You aren't in an active shift right now. "
+                "Pass `when` and `duration` to release part of an upcoming shift, "
                 "or click **Can't Make It** on your check-in prompt."
             )
         case RotationV2ErrorCode.COVER_BLOCKS_NOT_ASSIGNED:
@@ -515,8 +512,8 @@ def format_rotation_v2_error_message(*, error: RotationV2ServiceError) -> str:
             return f"That opening on {slot_label} is no longer available to claim."
         case RotationV2ErrorCode.CLAIM_WINDOW_NOT_IMMINENT:
             return (
-                "Claims are only available for active or imminent openings (within 15 minutes). "
-                "Update `/availability` to be scheduled for later open hours."
+                "You can only claim openings starting now or within 15 minutes. "
+                "Update `/availability` to get scheduled for later open hours."
             )
         case RotationV2ErrorCode.CLAIM_ALREADY_HOLDER:
             return "You already hold this opening."
@@ -538,10 +535,10 @@ def format_rotation_v2_error_message(*, error: RotationV2ServiceError) -> str:
             if ctx.end_utc is not None:
                 horizon_ts = format_discord_timestamp(timestamp=ctx.end_utc, style="f")
                 return (
-                    f"That time is outside the current schedule horizon (through {horizon_ts}). "
+                    f"That time is outside the current schedule (through {horizon_ts}). "
                     "Choose `now` or an earlier time."
                 )
-            return "That time is outside the current schedule horizon. Choose `now` or an earlier time."
+            return "That time is outside the current schedule. Choose `now` or an earlier time."
         case RotationV2ErrorCode.ASSIGN_USER_CONFLICT:
             target = f"<@{ctx.user_id}>" if ctx.user_id is not None else "That player"
             details: list[str] = []

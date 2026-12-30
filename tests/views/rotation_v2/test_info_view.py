@@ -267,7 +267,7 @@ async def test_info_view_join_leave_send_confirmation_on_refresh_failure_and_orp
     join_msg = mock_join_notice.await_args.kwargs["message"]
     assert "Joined rotation" in join_msg
     assert "Manage Roles" in join_msg
-    assert "display could not be updated" in join_msg
+    assert "couldn't update the display" in join_msg
 
     leave_res = RemoveMemberResult(
         rotation=summary.rotation,
@@ -302,7 +302,7 @@ async def test_info_view_join_leave_send_confirmation_on_refresh_failure_and_orp
     assert mock_leave_notice.await_args is not None
     leave_msg = mock_leave_notice.await_args.kwargs["message"]
     assert "You left rotation" in leave_msg
-    assert "display could not be updated" in leave_msg
+    assert "couldn't update the display" in leave_msg
 
     # Ephemeral card with self.interaction=None still disables controls via the active MESSAGE_UPDATE interaction.
     active_inter = _make_interaction(user_id=1)

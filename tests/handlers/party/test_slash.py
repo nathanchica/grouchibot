@@ -610,7 +610,7 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
         )
     add_embed = add_submit_ix.response.send_message.await_args.kwargs["embed"]
     assert "<@333> and <@444>" in add_embed.description
-    assert "as temporary member(s)" in add_embed.description
+    assert "as temporary members" in add_embed.description
     add_allowed = add_submit_ix.response.send_message.await_args.kwargs["allowed_mentions"]
     assert not add_allowed.users and not add_allowed.roles and not add_allowed.everyone
 

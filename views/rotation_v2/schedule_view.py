@@ -346,7 +346,7 @@ class RotationScheduleView(ViewContextMixin, discord.ui.View):
         if settings_snapshot.timezone_info is None:
             await edit_ephemeral_deferred_error(
                 interaction=interaction,
-                message="Set your personal timezone with `/settings timezone` to view the schedule in your local time.",
+                message="Set your timezone with `/settings timezone` to view the schedule in your local time.",
             )
             return
 

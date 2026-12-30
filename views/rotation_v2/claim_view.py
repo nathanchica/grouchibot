@@ -257,7 +257,7 @@ class _ClaimCustomDurationButton(discord.ui.Button["RotationClaimView"]):
         if view.is_busy:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message="A claim request is already in progress. Please wait for it to finish.",
+                message="A claim is already in progress. Wait for it to finish.",
             )
             return
 
@@ -334,7 +334,7 @@ class ClaimCustomDurationModal(discord.ui.Modal):
         )
         self.duration_label = discord.ui.Label(
             text="Duration",
-            description="Must cover at least 30m; partial overhangs beyond whole blocks are dropped.",
+            description="At least 30m. Rounded down to full 30m blocks.",
             component=self.duration_input,
         )
         self.add_item(self.duration_label)
@@ -368,7 +368,7 @@ class ClaimCustomDurationModal(discord.ui.Modal):
             await send_deferred_ephemeral_notice(
                 interaction=interaction,
                 message=(
-                    "This claim prompt has expired or already been completed. "
+                    "This claim prompt has expired or already finished. "
                     "Click **Claim** on the board or fill card to try again."
                 ),
                 deferred_mode=DeferredNoticeMode.MESSAGE_UPDATE,
@@ -377,7 +377,7 @@ class ClaimCustomDurationModal(discord.ui.Modal):
         if self.claim_view.is_busy:
             await send_deferred_ephemeral_notice(
                 interaction=interaction,
-                message="A claim is already in progress for this prompt. Please wait a moment.",
+                message="A claim is already in progress. Wait for it to finish.",
                 deferred_mode=DeferredNoticeMode.MESSAGE_UPDATE,
             )
             return

@@ -381,7 +381,7 @@ class RotationDeleteConfirmView(_BaseGuardedDeleteConfirmView[DeleteRotationResu
 
     def _timed_out_body(self) -> str:
         escaped_name = escape_discord_text(text=self.rotation.name, escape_brackets=True)
-        return f"Delete confirmation timed out. Rotation **{escaped_name}** (`{self.rotation.alias}`) was not deleted."
+        return f"Rotation **{escaped_name}** (`{self.rotation.alias}`) wasn't deleted."
 
     def _log_delete_failure(self, *, guild_id: int) -> None:
         logger.exception("Failed to delete rotation %s in server %s", self.rotation_id, guild_id)
@@ -395,10 +395,10 @@ class RotationDeleteConfirmView(_BaseGuardedDeleteConfirmView[DeleteRotationResu
         member_noun = pluralize(count=member_count, singular="member")
         prompt = (
             f"## Delete Rotation `{self.rotation.alias}`?\n"
-            f"Are you sure you want to permanently delete **{escaped_name}** "
+            f"Are you sure you want to delete **{escaped_name}** "
             f"(`{self.rotation.alias}`, bound to <#{self.rotation.channel_id}>, "
             f"{team_count} {team_noun}, {member_count} roster {member_noun})?\n"
-            "This will permanently delete all teams, slots, and shifts for this rotation and cannot be undone."
+            "This permanently deletes all teams, slots, and shifts for this rotation and can't be undone."
         )
         self._mount_text_layout(content=prompt)
 
@@ -487,10 +487,7 @@ class TeamDeleteConfirmView(_BaseGuardedDeleteConfirmView[DeleteTeamResult]):
     def _timed_out_body(self) -> str:
         escaped_team = escape_discord_text(text=self.team.name, escape_brackets=True)
         escaped_rotation = escape_discord_text(text=self.rotation.name, escape_brackets=True)
-        return (
-            f"Delete confirmation timed out. Team **{escaped_team}** in "
-            f"**{escaped_rotation}** (`{self.rotation.alias}`) was not deleted."
-        )
+        return f"Team **{escaped_team}** in **{escaped_rotation}** (`{self.rotation.alias}`) wasn't deleted."
 
     def _log_delete_failure(self, *, guild_id: int) -> None:
         logger.exception(
@@ -507,10 +504,10 @@ class TeamDeleteConfirmView(_BaseGuardedDeleteConfirmView[DeleteTeamResult]):
         slot_noun = pluralize(count=self.slot_count, singular="slot")
         prompt = (
             f"## Delete Team {escaped_team}?\n"
-            f"Are you sure you want to permanently remove **{escaped_team}** "
+            f"Are you sure you want to remove **{escaped_team}** "
             f"({self.slot_count} {slot_noun}) from **{escaped_rotation}** (`{self.rotation.alias}`)?\n"
-            "This will permanently delete this team's slots, priority lists, shifts, and fill requests "
-            "and cannot be undone."
+            "This permanently deletes this team's slots, priority lists, shifts, and fill requests "
+            "and can't be undone."
         )
         self._mount_text_layout(content=prompt)
 
@@ -612,8 +609,8 @@ class SlotDeleteConfirmView(_BaseGuardedDeleteConfirmView[DeleteSlotResult]):
         escaped_team = escape_discord_text(text=self.team.name, escape_brackets=True)
         escaped_rotation = escape_discord_text(text=self.rotation.name, escape_brackets=True)
         return (
-            f"Delete confirmation timed out. Slot **{escaped_slot}** in team **{escaped_team}** "
-            f"(**{escaped_rotation}**, `{self.rotation.alias}`) was not deleted."
+            f"Slot **{escaped_slot}** in team **{escaped_team}** "
+            f"(**{escaped_rotation}**, `{self.rotation.alias}`) wasn't deleted."
         )
 
     def _log_delete_failure(self, *, guild_id: int) -> None:
@@ -632,10 +629,10 @@ class SlotDeleteConfirmView(_BaseGuardedDeleteConfirmView[DeleteSlotResult]):
         priority_noun = pluralize(count=self.priority_count, singular="priority member")
         prompt = (
             f"## Delete Slot {escaped_slot}?\n"
-            f"Are you sure you want to permanently remove slot **{escaped_slot}** "
+            f"Are you sure you want to remove slot **{escaped_slot}** "
             f"({self.priority_count} {priority_noun}) from team **{escaped_team}** in "
             f"**{escaped_rotation}** (`{self.rotation.alias}`)?\n"
-            "This will permanently delete this slot's priority list, shifts, and fill requests "
-            "and cannot be undone."
+            "This permanently deletes this slot's priority list, shifts, and fill requests "
+            "and can't be undone."
         )
         self._mount_text_layout(content=prompt)

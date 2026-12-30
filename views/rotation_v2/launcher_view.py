@@ -190,8 +190,8 @@ class RotationEditLauncherView(GuardedRotationViewMixin, ViewContextMixin, disco
         self._mark_resolved()
         self.disable_all()
         self.render_status_layout(
-            title="Launcher Timed Out",
-            body="This rotation edit prompt timed out. Run `/rotation edit` again to continue.",
+            title="Edit Timed Out",
+            body="Run `/rotation edit` again to continue.",
         )
         await self._safe_edit_view()
 
@@ -230,15 +230,13 @@ class RotationEditLauncherView(GuardedRotationViewMixin, ViewContextMixin, disco
             yield "This rotation edit prompt was already cancelled. Run `/rotation edit` again to make changes."
             return
         if self._completed:
-            yield (
-                "This rotation edit prompt has already been completed. Run `/rotation edit` again to make more changes."
-            )
+            yield "This rotation edit prompt is already done. Run `/rotation edit` again to make more changes."
             return
         if self._is_busy:
-            yield "Another rotation edit submission is already in progress."
+            yield "Another edit is already in progress."
             return
         if modal_token != self._active_modal_token:
-            yield "This edit form is outdated because a newer edit form was opened."
+            yield "This edit form is outdated because you opened a newer one."
             return
 
         # Hold the busy guard across the DB edit and launcher update so Cancel or timeout cannot interleave.

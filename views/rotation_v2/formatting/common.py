@@ -33,7 +33,7 @@ MAX_COMPACT_START_MENTIONS_CHARS: Final[int] = 1500
 ROTATION_NO_LONGER_EXISTS_ERROR: Final[str] = "This rotation no longer exists."
 LEADERLESS_ROTATION_NOTICE: Final[str] = "This rotation currently has no leaders."
 ROTATION_BECAME_LEADERLESS_NOTICE: Final[str] = (
-    "This rotation now has no leaders. Server admins retain full management permissions and can promote a new leader."
+    "This rotation now has no leaders. Server admins can still manage it and promote a new leader."
 )
 
 

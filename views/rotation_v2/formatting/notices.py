@@ -69,7 +69,7 @@ def _format_skipped_seed_reason(
         case SkippedSeedReason.DUPLICATE_USER:
             return "already assigned on another slot"
         case SkippedSeedReason.INVALID_DURATION:
-            return "invalid seed duration"
+            return "invalid pre-start duration"
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -112,9 +112,7 @@ def format_rotation_created_message(
 def format_rotation_display_update_failed_message(*, confirmation: str, changed: bool = True) -> str:
     """Appends a notice that the submission succeeded even though the display could not be updated."""
     suffix = (
-        "The change succeeded, but the display could not be updated."
-        if changed
-        else "The display could not be updated."
+        "Your change went through, but I couldn't update the display." if changed else "I couldn't update the display."
     )
     return f"{confirmation}\n{suffix}"
 
@@ -163,7 +161,7 @@ def format_rotation_deleted_message(
     """Formats confirmation text after deleting a rotation."""
     escaped_name = escape_discord_text(text=result.rotation.name, escape_brackets=True)
     return _append_role_warnings(
-        text=f"Rotation **{escaped_name}** (`{result.rotation.alias}`) was deleted.",
+        text=f"Deleted rotation **{escaped_name}** (`{result.rotation.alias}`).",
         warnings=role_warnings,
     )
 
@@ -268,16 +266,17 @@ def format_rotation_leaders_promoted_message(*, result: PromoteLeadersResult) ->
     escaped_name = escape_discord_text(text=result.rotation.name, escape_brackets=True)
     if not result.promoted_user_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in result.skipped_leader_ids])
-        verb = "is" if len(result.skipped_leader_ids) == 1 else "are"
-        return (
-            f"{skipped_mentions} {verb} already rotation leader(s) of **{escaped_name}** (`{result.rotation.alias}`)."
-        )
+        is_single = len(result.skipped_leader_ids) == 1
+        verb = "is" if is_single else "are"
+        role_phrase = "a rotation leader" if is_single else "rotation leaders"
+        return f"{skipped_mentions} {verb} already {role_phrase} of **{escaped_name}** (`{result.rotation.alias}`)."
 
     promoted_mentions = format_english_list(items=[f"<@{uid}>" for uid in result.promoted_user_ids])
     parts: list[str] = [f"Promoted {promoted_mentions} to leader of **{escaped_name}** (`{result.rotation.alias}`)."]
     if result.skipped_leader_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in result.skipped_leader_ids])
-        parts.append(f"(Already leader(s): {skipped_mentions}.)")
+        leader_noun = pluralize(count=len(result.skipped_leader_ids), singular="leader")
+        parts.append(f"(Already {leader_noun}: {skipped_mentions}.)")
     return " ".join(parts)
 
 
@@ -286,17 +285,17 @@ def format_rotation_leaders_demoted_message(*, result: DemoteLeadersResult) -> s
     escaped_name = escape_discord_text(text=result.rotation.name, escape_brackets=True)
     if not result.demoted_user_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in result.skipped_non_leader_ids])
-        verb = "is" if len(result.skipped_non_leader_ids) == 1 else "are"
-        return (
-            f"{skipped_mentions} {verb} not currently rotation leader(s) of "
-            f"**{escaped_name}** (`{result.rotation.alias}`)."
-        )
+        is_single = len(result.skipped_non_leader_ids) == 1
+        verb = "is" if is_single else "are"
+        role_phrase = "a rotation leader" if is_single else "rotation leaders"
+        return f"{skipped_mentions} {verb} not {role_phrase} of **{escaped_name}** (`{result.rotation.alias}`)."
 
     demoted_mentions = format_english_list(items=[f"<@{uid}>" for uid in result.demoted_user_ids])
     parts: list[str] = [f"Demoted {demoted_mentions} from leader of **{escaped_name}** (`{result.rotation.alias}`)."]
     if result.skipped_non_leader_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in result.skipped_non_leader_ids])
-        parts.append(f"(Not leader(s): {skipped_mentions}.)")
+        leader_noun = pluralize(count=len(result.skipped_non_leader_ids), singular="leader")
+        parts.append(f"(Not {leader_noun}: {skipped_mentions}.)")
     if result.became_leaderless:
         parts.append(ROTATION_BECAME_LEADERLESS_NOTICE)
     return " ".join(parts)

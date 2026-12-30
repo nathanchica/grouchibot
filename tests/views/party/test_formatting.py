@@ -479,7 +479,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         )
     )
     assert "<@200> and <@300>" in partial_added
-    assert "as permanent member(s)" in partial_added
+    assert "as permanent members" in partial_added
     assert "Already in the party: <@100>." in partial_added
 
     temp_added = format_party_members_added_message(
@@ -493,7 +493,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         )
     )
     assert (
-        f"Added <@200> and <@300> to **Zakum Run** (`zak`) as temporary member(s) "
+        f"Added <@200> and <@300> to **Zakum Run** (`zak`) as temporary members "
         f"(expires <t:{int(expires.timestamp())}:R>)."
     ) in temp_added
     assert "(Already in the party: <@100>.)" in temp_added
@@ -658,7 +658,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             role_warnings=("role_assign_missing_permissions",),
         )
     )
-    assert "Added <@200> to **Boss \\*Dst\\* \\[2\\]** (`dst`) as permanent member(s)." in moved_absent_added
+    assert "Added <@200> to **Boss \\*Dst\\* \\[2\\]** (`dst`) as a permanent member." in moved_absent_added
     assert "Manage Roles" in moved_absent_added
 
     moved_absent_already_dest = format_party_member_moved_message(
@@ -675,7 +675,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     )
     assert moved_absent_already_dest == "<@200> is already in **Boss \\*Dst\\* \\[2\\]** (`dst`)."
 
-    assert "already party leader(s)" in format_party_leaders_promoted_message(
+    assert "already a party leader" in format_party_leaders_promoted_message(
         outcome=PromotePartyLeadersOutcome(party=party, promoted_user_ids=(), skipped_leader_ids=(100,))
     )
     promoted_msg = format_party_leaders_promoted_message(
@@ -686,9 +686,9 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         )
     )
     assert "Promoted <@200> and <@300> to leader" in promoted_msg
-    assert "(Already leader(s): <@100>.)" in promoted_msg
+    assert "(Already leader: <@100>.)" in promoted_msg
 
-    assert "not party leader(s)" in format_party_leaders_demoted_message(
+    assert "not a party leader" in format_party_leaders_demoted_message(
         outcome=DemotePartyLeadersOutcome(
             party=party,
             demoted_user_ids=(),
@@ -705,7 +705,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         )
     )
     assert "Demoted <@100> from leader" in demoted_msg
-    assert "(Not leader(s): <@200>.)" in demoted_msg
+    assert "(Not leader: <@200>.)" in demoted_msg
     assert PARTY_BECAME_LEADERLESS_NOTICE in demoted_msg
 
     demoted_empty_private_msg = format_party_leaders_demoted_message(

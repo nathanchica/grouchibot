@@ -104,7 +104,7 @@ CATEGORY_DISPLAY_NAMES: Final[dict[PartyCategory, str]] = {
 
 _ROLE_WARNING_MESSAGES: Final[dict[PartyRoleWarningCode, str]] = {
     "role_create_missing_permissions": (
-        "Could not create a Discord role for this party because I am missing the **Manage Roles** permission."
+        "Couldn't create a Discord role for this party because I'm missing the **Manage Roles** permission."
     ),
     "role_create_failed": "Couldn't create a Discord role for this party because of a Discord API error.",
     "divider_role_missing": (
@@ -115,7 +115,7 @@ _ROLE_WARNING_MESSAGES: Final[dict[PartyRoleWarningCode, str]] = {
         "my highest role."
     ),
     "role_position_failed": (
-        "Created the party role, but could not position it under the configured party divider role."
+        "Created the party role, but couldn't position it under the configured party divider role."
     ),
     "role_assign_missing_permissions": (
         "Couldn't assign the party role because I'm missing **Manage Roles** "
@@ -672,11 +672,14 @@ def format_party_members_added_message(*, outcome: AddPartyMembersOutcome) -> st
         )
 
     added_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.added_user_ids])
+    is_single_added = len(outcome.added_user_ids) == 1
     if outcome.membership_type == PartyMembershipType.TEMPORARY and outcome.expires_at is not None:
         expiry_rel = format_discord_timestamp(timestamp=outcome.expires_at, style="R")
-        mode_text = f"as temporary member(s) (expires {expiry_rel})"
+        member_phrase = "a temporary member" if is_single_added else "temporary members"
+        mode_text = f"as {member_phrase} (expires {expiry_rel})"
     else:
-        mode_text = "as permanent member(s)"
+        member_phrase = "a permanent member" if is_single_added else "permanent members"
+        mode_text = f"as {member_phrase}"
 
     parts: list[str] = [f"Added {added_mentions} to **{escaped_name}** (`{outcome.party.alias}`) {mode_text}."]
     if outcome.skipped_user_ids:
@@ -743,9 +746,11 @@ def format_party_leaders_promoted_message(*, outcome: PromotePartyLeadersOutcome
     escaped_name = escape_discord_text(text=outcome.party.name, escape_brackets=True)
     if not outcome.promoted_user_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_leader_ids])
-        verb = "is" if len(outcome.skipped_leader_ids) == 1 else "are"
+        is_single = len(outcome.skipped_leader_ids) == 1
+        verb = "is" if is_single else "are"
+        role_phrase = "a party leader" if is_single else "party leaders"
         return _append_role_warnings(
-            text=f"{skipped_mentions} {verb} already party leader(s) of **{escaped_name}** (`{outcome.party.alias}`).",
+            text=f"{skipped_mentions} {verb} already {role_phrase} of **{escaped_name}** (`{outcome.party.alias}`).",
             warnings=outcome.role_warnings,
         )
 
@@ -753,7 +758,8 @@ def format_party_leaders_promoted_message(*, outcome: PromotePartyLeadersOutcome
     parts: list[str] = [f"Promoted {promoted_mentions} to leader of **{escaped_name}** (`{outcome.party.alias}`)."]
     if outcome.skipped_leader_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_leader_ids])
-        parts.append(f"(Already leader(s): {skipped_mentions}.)")
+        leader_noun = "leader" if len(outcome.skipped_leader_ids) == 1 else "leaders"
+        parts.append(f"(Already {leader_noun}: {skipped_mentions}.)")
     return _append_role_warnings(text=" ".join(parts), warnings=outcome.role_warnings)
 
 
@@ -762,9 +768,11 @@ def format_party_leaders_demoted_message(*, outcome: DemotePartyLeadersOutcome) 
     escaped_name = escape_discord_text(text=outcome.party.name, escape_brackets=True)
     if not outcome.demoted_user_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_non_leader_ids])
-        verb = "is" if len(outcome.skipped_non_leader_ids) == 1 else "are"
+        is_single = len(outcome.skipped_non_leader_ids) == 1
+        verb = "is" if is_single else "are"
+        role_phrase = "a party leader" if is_single else "party leaders"
         return _append_role_warnings(
-            text=f"{skipped_mentions} {verb} not party leader(s) of **{escaped_name}** (`{outcome.party.alias}`).",
+            text=f"{skipped_mentions} {verb} not {role_phrase} of **{escaped_name}** (`{outcome.party.alias}`).",
             warnings=outcome.role_warnings,
         )
 
@@ -772,7 +780,8 @@ def format_party_leaders_demoted_message(*, outcome: DemotePartyLeadersOutcome) 
     parts: list[str] = [f"Demoted {demoted_mentions} from leader of **{escaped_name}** (`{outcome.party.alias}`)."]
     if outcome.skipped_non_leader_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_non_leader_ids])
-        parts.append(f"(Not leader(s): {skipped_mentions}.)")
+        leader_noun = "leader" if len(outcome.skipped_non_leader_ids) == 1 else "leaders"
+        parts.append(f"(Not {leader_noun}: {skipped_mentions}.)")
     if outcome.became_leaderless:
         if outcome.party.access == PartyAccess.PRIVATE and not outcome.party.members:
             parts.append(PRIVATE_EMPTY_PARTY_NOTICE)
