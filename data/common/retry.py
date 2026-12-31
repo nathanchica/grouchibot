@@ -13,10 +13,9 @@ from data.common.errors import (
     is_retryable_database_error,
     mark_commit_ambiguous,
 )
-from data.common.validators import validate_non_negative_float
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from utils.metrics import increment_metric
-from utils.validation import is_strict_int
+from utils.validation import require_non_negative_float, require_positive_int
 
 logger = logging.getLogger("grouchibot.data.retry")
 
@@ -38,19 +37,20 @@ def _resolve_retry_config(
     max_wait_seconds: float | None,
     jitter_seconds: float | None,
 ) -> tuple[int, float, float, float]:
-    resolved_attempts = DEFAULT_DB_RETRY_MAX_ATTEMPTS if max_attempts is None else max_attempts
-    if not is_strict_int(resolved_attempts) or resolved_attempts < 1:
-        raise ValueError("max_attempts must be an integer of at least 1")
+    resolved_attempts = require_positive_int(
+        value=DEFAULT_DB_RETRY_MAX_ATTEMPTS if max_attempts is None else max_attempts,
+        name="max_attempts",
+    )
 
-    resolved_initial = validate_non_negative_float(
+    resolved_initial = require_non_negative_float(
         value=DEFAULT_DB_RETRY_INITIAL_WAIT_SECONDS if initial_wait_seconds is None else initial_wait_seconds,
         name="initial_wait_seconds",
     )
-    resolved_max = validate_non_negative_float(
+    resolved_max = require_non_negative_float(
         value=DEFAULT_DB_RETRY_MAX_WAIT_SECONDS if max_wait_seconds is None else max_wait_seconds,
         name="max_wait_seconds",
     )
-    resolved_jitter = validate_non_negative_float(
+    resolved_jitter = require_non_negative_float(
         value=DEFAULT_DB_RETRY_JITTER_SECONDS if jitter_seconds is None else jitter_seconds,
         name="jitter_seconds",
     )

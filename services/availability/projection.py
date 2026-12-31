@@ -24,9 +24,8 @@ from services.availability.types import (
     UtcAvailabilityInterval,
     WeeklyAvailabilityWindow,
     coerce_zoneinfo,
-    require_plain_date,
-    require_positive_int,
 )
+from utils.validation import require_plain_date, require_positive_int
 
 _BATCH_OVERRIDE_DATE_BUFFER_DAYS: Final[int] = 2
 

@@ -24,19 +24,10 @@ from services.rotation_v2.grid import (
     iter_30m_blocks,
     order_slots_with_teams,
 )
-from utils.validation import is_strict_int
+from utils.validation import require_non_negative_int, require_positive_int, require_strict_int
 
 type CandidateRankKey = tuple[int, int, int, int, datetime, int, int]
 type SlotRank = tuple[int, UUID, int, UUID]
-
-
-def _validate_strict_int(*, value: int, field_name: str, min_value: int | None = None) -> int:
-    """Rejects booleans (subtypes of int) and enforces an optional inclusive lower bound."""
-    if not is_strict_int(value):
-        raise ValueError(f"{field_name} must be an integer, not bool")
-    if min_value is not None and value < min_value:
-        raise ValueError(f"{field_name} must be at least {min_value}")
-    return value
 
 
 def _empty_playtime_map() -> Mapping[int, int]:
@@ -48,10 +39,9 @@ def _freeze_playtime_map(*, raw_map: Mapping[int, int]) -> Mapping[int, int]:
     frozen: dict[int, int] = {}
     for uid, seconds in raw_map.items():
         validate_positive_snowflake(value=uid, field_name="rolling_7d_playtime_seconds key")
-        frozen[uid] = _validate_strict_int(
+        frozen[uid] = require_non_negative_int(
             value=seconds,
-            field_name="rolling_7d_playtime_seconds value",
-            min_value=0,
+            name="rolling_7d_playtime_seconds value",
         )
     return MappingProxyType(frozen)
 
@@ -73,8 +63,8 @@ class EngineSlotSpec:
 
     def __post_init__(self) -> None:
         """Validates non-boolean sort orders and positive snowflake priority IDs."""
-        _validate_strict_int(value=self.team_sort_order, field_name="team_sort_order")
-        _validate_strict_int(value=self.slot_sort_order, field_name="slot_sort_order")
+        require_strict_int(value=self.team_sort_order, name="team_sort_order")
+        require_strict_int(value=self.slot_sort_order, name="slot_sort_order")
         for uid in self.priority_user_ids:
             validate_positive_snowflake(value=uid, field_name="priority_user_id")
         object.__setattr__(self, "priority_user_ids", frozenset(self.priority_user_ids))
@@ -100,9 +90,9 @@ class EngineCandidateSpec:
         """Validates snowflake/numeric fields and normalizes block sets to UTC 30-minute ticks."""
         validate_positive_snowflake(value=self.user_id, field_name="user_id")
         object.__setattr__(self, "joined_at", ensure_utc_datetime(self.joined_at))
-        _validate_strict_int(value=self.sort_order, field_name="sort_order")
+        require_strict_int(value=self.sort_order, name="sort_order")
         if self.character_level is not None:
-            _validate_strict_int(value=self.character_level, field_name="character_level", min_value=0)
+            require_non_negative_int(value=self.character_level, name="character_level")
         object.__setattr__(
             self,
             "available_blocks",
@@ -973,7 +963,7 @@ def select_next_fill_ping_batch(
     batch_size: int = FILL_PING_BATCH_SIZE,
 ) -> FillPingBatch:
     """Selects up to `batch_size` unpinged candidates in ranked order and reports the remainder."""
-    resolved_batch_size = _validate_strict_int(value=batch_size, field_name="batch_size", min_value=1)
+    resolved_batch_size = require_positive_int(value=batch_size, name="batch_size")
     pinged: set[int] = set()
     for uid in already_pinged_user_ids:
         validate_positive_snowflake(value=uid, field_name="already_pinged_user_id")

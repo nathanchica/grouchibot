@@ -110,7 +110,7 @@ def test_scheduling_request_enforces_imminent_cutoff_and_strict_validation():
             slots=(slot,),
         )
 
-    with pytest.raises(ValueError, match="not bool"):
+    with pytest.raises(ValueError, match="rolling_7d_playtime_seconds value must be a non-negative integer"):
         SchedulingRequest(
             now_utc=_utc(6, 16),
             schedule_start_utc=_utc(7, 0),
@@ -801,7 +801,7 @@ def test_engine_external_busy_empty_windows_and_validation_errors():
         )
     with pytest.raises(ValueError, match="already_pinged_user_id"):
         select_next_fill_ping_batch(ranked=(), already_pinged_user_ids=(True,))
-    with pytest.raises(ValueError, match="not bool"):
+    with pytest.raises(ValueError, match="team_sort_order must be an integer"):
         EngineSlotSpec(slot_id=uuid4(), team_id=uuid4(), team_sort_order=True, slot_sort_order=1)
     with pytest.raises(ValueError, match="character_level"):
         EngineCandidateSpec(user_id=1, joined_at=_utc(0, 0), sort_order=1, character_level=-1)

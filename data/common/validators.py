@@ -1,4 +1,3 @@
-import math
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, date, datetime, timedelta
@@ -12,7 +11,7 @@ from pydantic_core import PydanticCustomError
 from utils.constants import MAX_BIGINT, MIN_BIGINT
 from utils.emoji import normalize_emoji
 from utils.types import UnsetType
-from utils.validation import is_datetime, is_strict_int, is_strict_number
+from utils.validation import is_datetime, is_plain_date, is_strict_int
 
 
 def ensure_utc_datetime(value: datetime) -> datetime:
@@ -33,26 +32,6 @@ def validate_positive_snowflake(*, value: int, field_name: str) -> None:
     """Checks that a Discord snowflake ID is a whole number between 1 and PostgreSQL `BIGINT` max."""
     if not is_strict_int(value) or value <= 0 or value > MAX_BIGINT:
         raise ValueError(f"{field_name} must be a positive integer up to {MAX_BIGINT}")
-
-
-def validate_positive_float(*, value: float, name: str) -> float:
-    """Checks that `value` is a finite positive number (rejecting booleans) and returns it as `float`."""
-    if not is_strict_number(value) or not math.isfinite(value) or value <= 0:
-        raise ValueError(f"{name} must be a positive finite number")
-    return float(value)
-
-
-def validate_non_negative_float(*, value: object, name: str) -> float:
-    """Checks that `value` is a finite non-negative number (rejecting booleans and overflow)."""
-    if not is_strict_number(value):
-        raise ValueError(f"{name} must be a non-negative finite number")
-    try:
-        result = float(value)
-    except OverflowError as err:
-        raise ValueError(f"{name} must be a non-negative finite number") from err
-    if not math.isfinite(result) or result < 0:
-        raise ValueError(f"{name} must be a non-negative finite number")
-    return result
 
 
 def build_field_error(
@@ -91,7 +70,7 @@ def coerce_non_string_iterable(value: object, *, error_message: str) -> tuple[ob
 
 
 def _validate_plain_date(value: object) -> date:
-    if isinstance(value, datetime) or not isinstance(value, date):
+    if not is_plain_date(value):
         raise ValueError("must be a date (not a datetime)")
     return value
 

@@ -6,7 +6,7 @@ from typing import Final
 
 import pytimeparse2
 
-from utils.validation import is_strict_int
+from utils.validation import require_positive_int
 
 DEFAULT_MIN_DURATION_SECONDS: Final[int] = 60
 DEFAULT_MAX_DURATION_SECONDS: Final[int] = 5 * 365 * 24 * 60 * 60
@@ -58,8 +58,7 @@ class InvalidDurationError(ValueError):
 def _validate_bound(*, value: int | None, name: str) -> None:
     if value is None:
         return
-    if not is_strict_int(value) or value <= 0:
-        raise ValueError(f"{name} must be a positive integer or None")
+    require_positive_int(value=value, name=name)
 
 
 def is_unitless_number(*, value: str) -> bool:

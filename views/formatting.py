@@ -17,7 +17,7 @@ from utils.text import (
     format_discord_timestamp,
     normalize_single_line,
 )
-from utils.validation import is_strict_int
+from utils.validation import require_positive_int
 
 MAX_USER_DISPLAY_NAME_LENGTH: Final[int] = 16
 DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH: Final[int] = 100
@@ -38,13 +38,6 @@ def _format_duration_bound(*, seconds: int) -> str:
             return f"{count} {unit_label}"
     unit_label = "second" if seconds == 1 else "seconds"
     return f"{seconds} {unit_label}"
-
-
-def require_positive_int(*, value: int, name: str) -> int:
-    """Validates that `value` is a non-boolean positive `int` (`> 0`) and returns it."""
-    if not is_strict_int(value) or value <= 0:
-        raise ValueError(f"{name} must be positive (expected integer > 0)")
-    return value
 
 
 def sanitize_db_error_message(*, err: BaseException, fallback: str) -> str:

@@ -31,7 +31,6 @@ from data.server_config.constants import DEFAULT_EMBED_COLOR
 from services.availability.types import (
     AVAILABILITY_FIND_LOOKAHEAD_DAYS,
     MINUTES_PER_DAY,
-    require_positive_int,
 )
 from services.errors import CommonErrorCode
 from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
@@ -61,6 +60,7 @@ from utils.text import (
     format_english_list,
     normalize_single_line,
 )
+from utils.validation import require_positive_int
 from views.formatting import (
     MAX_USER_DISPLAY_NAME_LENGTH,
     format_duration_error,

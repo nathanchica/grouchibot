@@ -62,7 +62,7 @@ from services.rotation_v2.errors import RotationV2ErrorCode, RotationV2ServiceEr
 from services.rotation_v2.grid import BlockGapSpan, compute_open_block_gaps, derive_shift_runs, resolve_utc_now
 from services.rotation_v2.types import RotationShiftRun
 from utils.constants import MAX_BIGINT
-from utils.validation import is_enum_member, is_strict_int
+from utils.validation import is_enum_member, is_strict_int, require_positive_int
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,8 +138,7 @@ class RotationScheduleViewResult:
 
 def _clamp_autocomplete_limit(*, limit: int) -> int:
     """Validates a positive autocomplete limit and clamps it to Discord's 25-choice ceiling."""
-    if not is_strict_int(limit) or limit < 1:
-        raise ValueError("limit must be a positive integer")
+    require_positive_int(value=limit, name="limit")
     return min(limit, MAX_AUTOCOMPLETE_LIMIT)
 
 
@@ -450,8 +449,7 @@ async def get_rotation_availability(
     """Lists roster members available at `raw_when` (default now), ranked by character level."""
     build_get_rotation_input(server_id=server_id, ref=rotation)
     validate_positive_snowflake(value=requester_user_id, field_name="requester_user_id")
-    if not is_strict_int(lookahead_days) or lookahead_days < 1:
-        raise ValueError("lookahead_days must be a positive integer")
+    require_positive_int(value=lookahead_days, name="lookahead_days")
 
     now = resolve_utc_now(curr_time=now_utc)
     settings = await get_user_settings(user_id=requester_user_id, use_cache=use_cache)
@@ -550,8 +548,7 @@ async def get_rotation_schedule(
 ) -> RotationScheduleViewResult:
     """Projects a team's schedule window into merged player shift runs and OPEN gaps."""
     build_get_rotation_input(server_id=server_id, ref=rotation)
-    if not is_strict_int(window_hours) or window_hours < 1:
-        raise ValueError("window_hours must be a positive integer")
+    require_positive_int(value=window_hours, name="window_hours")
 
     now = resolve_utc_now(curr_time=now_utc)
     window_start = floor_30m(ts=now)

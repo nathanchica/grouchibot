@@ -39,7 +39,7 @@ from services.classicrank.guild_roster_watch_types import (
 )
 from services.common import resolve_now
 from utils.user import resolve_display_names
-from utils.validation import is_plain_date
+from utils.validation import require_plain_date
 
 logger = logging.getLogger(__name__)
 
@@ -73,9 +73,7 @@ def _resolve_target_day(*, curr_time: datetime, utc_day: date | None) -> date:
     """Returns `utc_day` after strict plain-date validation, defaulting to `curr_time`'s UTC date."""
     if utc_day is None:
         return curr_time.date()
-    if not is_plain_date(utc_day):
-        raise ValueError("utc_day must be a date (not a datetime)")
-    return utc_day
+    return require_plain_date(value=utc_day, name="utc_day")
 
 
 def _deduplicate_raw_guild_targets(

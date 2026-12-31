@@ -54,9 +54,9 @@ from services.availability.types import (
     MinuteRange,
     RawLocalWindow,
     Weekday,
-    require_positive_int,
     validate_weekday_index,
 )
+from utils.validation import require_positive_int
 
 AVAILABILITY_GRAMMAR: Final[str] = (
     r"""

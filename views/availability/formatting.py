@@ -42,7 +42,6 @@ from services.availability.types import (
     SaveAvailabilityResult,
     UpdateAvailabilityPauseResult,
     UserAvailabilityState,
-    require_positive_int,
 )
 from services.errors import CommonErrorCode
 from utils.constants import GUILD_ONLY_ERROR
@@ -53,6 +52,7 @@ from utils.text import (
     format_english_list,
     normalize_single_line,
 )
+from utils.validation import require_positive_int
 
 AVAILABILITY_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
 AVAILABILITY_VIEW_TIMEOUT_SECONDS: Final[float] = 300.0

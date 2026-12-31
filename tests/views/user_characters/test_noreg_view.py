@@ -101,7 +101,7 @@ async def test_noreg_view_validation_empty_single_and_worst_case() -> None:
     view_ctx = ViewContext(author_id=222, embed_color=0x336699)
 
     for bad_size in (0, -1, True):
-        with pytest.raises(ValueError, match="page_size must be positive"):
+        with pytest.raises(ValueError, match="page_size must be a positive integer"):
             UnregisteredMembersListView(
                 view_ctx=view_ctx,
                 snapshot=_make_snapshot(count=0),

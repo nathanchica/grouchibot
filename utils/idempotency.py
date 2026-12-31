@@ -6,7 +6,7 @@ from typing import Final, TypeGuard
 
 from utils.lock import KeyedAsyncLock
 from utils.types import UNSET, UnsetType
-from utils.validation import is_strict_int, is_strict_int_or_str
+from utils.validation import is_strict_int_or_str, require_positive_int
 
 DEFAULT_IDEMPOTENCY_TTL: Final[timedelta] = timedelta(minutes=20)
 DEFAULT_IDEMPOTENCY_MAXSIZE: Final[int] = 4096
@@ -74,8 +74,7 @@ class IdempotencyCache[K: Hashable]:
     ) -> None:
         if not _is_timedelta(ttl) or ttl <= timedelta(0):
             raise ValueError("ttl must be positive")
-        if not is_strict_int(maxsize) or maxsize <= 0:
-            raise ValueError("maxsize must be a positive integer")
+        require_positive_int(value=maxsize, name="maxsize")
         self.ttl = ttl
         self.maxsize = maxsize
         self._entries: OrderedDict[K, datetime] = OrderedDict()

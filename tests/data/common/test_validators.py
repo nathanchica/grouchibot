@@ -1,6 +1,5 @@
 """Unit tests for shared runtime, Pydantic, and normalization validators in `data.common.validators`."""
 
-import math
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from enum import StrEnum
 from types import SimpleNamespace
@@ -42,7 +41,6 @@ from data.common.validators import (
     str_enum_validator,
     strip_unsafe_chars,
     unset_aware_before_validator,
-    validate_positive_float,
     validate_positive_snowflake,
 )
 from utils.constants import MAX_BIGINT, MIN_BIGINT
@@ -86,19 +84,6 @@ def test_validate_positive_snowflake():
     for bad in bad_snowflakes:
         with pytest.raises(ValueError, match="user_id must be a positive integer"):
             validate_positive_snowflake(value=bad, field_name="user_id")
-
-
-def test_validate_positive_float():
-    result_int = validate_positive_float(value=3, name="timeout")
-    assert result_int == 3.0
-    assert isinstance(result_int, float)
-
-    assert validate_positive_float(value=0.25, name="timeout") == 0.25
-
-    bad_floats: tuple[Any, ...] = (0, 0.0, -1.5, math.nan, math.inf, -math.inf, True, False, "1.5", None)
-    for bad in bad_floats:
-        with pytest.raises(ValueError, match="timeout must be a positive finite number"):
-            validate_positive_float(value=bad, name="timeout")
 
 
 def test_coerce_non_string_iterable():

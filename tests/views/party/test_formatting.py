@@ -105,7 +105,7 @@ def test_category_access_and_member_name_formatting() -> None:
     assert format_party_access_label(access=PartyAccess.PUBLIC) == "Public"
     assert format_party_access_label(access=PartyAccess.PRIVATE) == "Invite-only"
 
-    with pytest.raises(ValueError, match="max_length must be positive"):
+    with pytest.raises(ValueError, match="max_length must be a positive integer"):
         format_party_member_name(user_id="100", max_length=0)
 
     assert format_party_member_name(user_id="100", display_name="Alice") == "Alice"

@@ -553,7 +553,7 @@ def test_resolve_avatar_urls_and_decode_circular_avatar_custom_size():
 
     bad_sizes: tuple[Any, ...] = (0, -1, True, 38.5, float("nan"), "38")
     for bad_size in bad_sizes:
-        with pytest.raises(ValueError, match="size must be positive"):
+        with pytest.raises(ValueError, match="size must be a positive integer"):
             _decode_circular_avatar(raw_bytes=_make_png_bytes(), size=bad_size)
     with pytest.raises(ValueError, match=f"size must not exceed {AVATAR_MAX_ASSET_SIZE}"):
         _decode_circular_avatar(raw_bytes=_make_png_bytes(), size=AVATAR_MAX_ASSET_SIZE + 1)
@@ -569,7 +569,7 @@ async def test_fetch_circular_avatars_handles_empty_fallbacks_caching_and_concur
     with patch("utils.avatars._download_avatar_url", new=AsyncMock()) as mock_dl:
         bad_sizes: tuple[Any, ...] = (0, -1, True, 38.5, float("nan"), "38")
         for bad_size in bad_sizes:
-            with pytest.raises(ValueError, match="size must be positive"):
+            with pytest.raises(ValueError, match="size must be a positive integer"):
                 await fetch_circular_avatars(
                     avatar_urls_by_key={"1": ["https://example.com/a.png"]},
                     size=bad_size,
@@ -666,9 +666,9 @@ def test_extract_asset_url_and_resolve_avatar_urls_custom_size_normalization():
 
     bad_sizes: tuple[Any, ...] = (0, -1, True, 128.5, float("nan"), "128")
     for bad_size in bad_sizes:
-        with pytest.raises(ValueError, match="size must be positive"):
+        with pytest.raises(ValueError, match="size must be a positive integer"):
             extract_asset_url(asset=None, size=bad_size)
-        with pytest.raises(ValueError, match="size must be positive"):
+        with pytest.raises(ValueError, match="size must be a positive integer"):
             resolve_avatar_urls(member=member, size=bad_size)
 
 
@@ -677,7 +677,7 @@ async def test_fetch_member_avatar_image_handles_square_crop_fallbacks_and_error
     with patch("utils.avatars._download_avatar_url", new=AsyncMock()) as mock_dl:
         bad_sizes: tuple[Any, ...] = (0, -5, True, 64.5, float("nan"), "64")
         for bad_size in bad_sizes:
-            with pytest.raises(ValueError, match="size must be positive"):
+            with pytest.raises(ValueError, match="size must be a positive integer"):
                 await fetch_member_avatar_image(member=member, size=bad_size)
         with pytest.raises(ValueError, match=f"size must not exceed {AVATAR_MAX_ASSET_SIZE}"):
             await fetch_member_avatar_image(member=member, size=AVATAR_MAX_ASSET_SIZE + 1)

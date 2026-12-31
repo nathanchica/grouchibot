@@ -280,19 +280,19 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
     )
 
     for bad_index in (0, -1, True):
-        with pytest.raises(ValueError, match="index must be positive"):
+        with pytest.raises(ValueError, match="index must be a positive integer"):
             format_character_roster_row(
                 user_id=100,
                 character_name="Hero",
                 index=bad_index,
             )
-        with pytest.raises(ValueError, match="index_width must be positive"):
+        with pytest.raises(ValueError, match="index_width must be a positive integer"):
             format_character_roster_row(
                 user_id=100,
                 character_name="Hero",
                 index_width=bad_index,
             )
-        with pytest.raises(ValueError, match="start_index must be positive"):
+        with pytest.raises(ValueError, match="start_index must be a positive integer"):
             format_character_roster_entries(
                 entries=(),
                 empty_text="*Empty*",
@@ -362,11 +362,11 @@ def test_compute_and_format_roster_index_helpers() -> None:
     assert format_roster_index_code(index=99, index_width=3) == f"`{ROSTER_INDEX_PAD_CHAR}99`"
 
     for bad_value in (0, -1, True):
-        with pytest.raises(ValueError, match="start_index must be positive"):
+        with pytest.raises(ValueError, match="start_index must be a positive integer"):
             compute_roster_index_width(start_index=bad_value, count=10)
-        with pytest.raises(ValueError, match="index must be positive"):
+        with pytest.raises(ValueError, match="index must be a positive integer"):
             format_roster_index_code(index=bad_value)
-        with pytest.raises(ValueError, match="index_width must be positive"):
+        with pytest.raises(ValueError, match="index_width must be a positive integer"):
             format_roster_index_code(index=1, index_width=bad_value)
 
 
@@ -405,7 +405,7 @@ def test_roster_select_option_and_builder() -> None:
     assert long_opt.value == "99"
 
     for bad_row_index in (0, -1, True):
-        with pytest.raises(ValueError, match="row_index must be positive"):
+        with pytest.raises(ValueError, match="row_index must be a positive integer"):
             format_character_roster_select_option(
                 entry=CharacterRosterEntry(user_id=1, display_name="Alice", character_name="CharA"),
                 row_index=bad_row_index,
@@ -437,7 +437,7 @@ async def test_character_roster_view_validation_empty_single_and_worst_case() ->
     view_ctx = ViewContext(author_id=100, embed_color=0x336699)
 
     for bad_size in (0, -1, True):
-        with pytest.raises(ValueError, match="page_size must be positive"):
+        with pytest.raises(ValueError, match="page_size must be a positive integer"):
             CharacterRosterView(
                 view_ctx=view_ctx,
                 header_text="## Server Characters",

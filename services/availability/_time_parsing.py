@@ -19,10 +19,9 @@ from services.availability.types import (
     WEEKEND_DAYS,
     MinuteRange,
     Weekday,
-    require_plain_int,
-    require_positive_int,
 )
 from utils.text import strip_unsafe_chars
+from utils.validation import require_positive_int, require_strict_int
 
 Meridiem = Literal["am", "pm"]
 
@@ -648,7 +647,7 @@ class TimeAtomTransformerMixin:
 
 def format_minute_12h(*, minute: int) -> str:
     """Formats a minute-of-day integer (`0..1440`) as `H:MM AM/PM` (`0` and `1440` -> `12:00 AM`)."""
-    minute_int = require_plain_int(value=minute, name="minute")
+    minute_int = require_strict_int(value=minute, name="minute")
     if not (0 <= minute_int <= MINUTES_PER_DAY):
         raise ValueError(f"minute must be in 0..{MINUTES_PER_DAY}, got {minute_int!r}")
     if minute_int in {0, MINUTES_PER_DAY}:

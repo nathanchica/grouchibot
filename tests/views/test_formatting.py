@@ -1,5 +1,4 @@
 from datetime import UTC, datetime
-from typing import Any
 
 import pytest
 
@@ -17,7 +16,6 @@ from views.formatting import (
     format_user_profile_link,
     format_user_restriction_notice,
     format_validation_error_messages,
-    require_positive_int,
     sanitize_db_error_message,
 )
 
@@ -111,15 +109,9 @@ def test_format_duration_error_covers_every_enum_code() -> None:
 
 
 def test_shared_user_display_pagination_and_select_text_helpers() -> None:
-    assert require_positive_int(value=5, name="page_size") == 5
-    bad_positive_ints: tuple[Any, ...] = (0, -1, True, "5", 5.5, float("nan"), None)
-    for bad in bad_positive_ints:
-        with pytest.raises(ValueError, match="page_size must be positive"):
-            require_positive_int(value=bad, name="page_size")
-
-    with pytest.raises(ValueError, match="max_length must be positive"):
+    with pytest.raises(ValueError, match="max_length must be a positive integer"):
         format_user_display_name(user_id=100, max_length=0)
-    with pytest.raises(ValueError, match="max_length must be positive"):
+    with pytest.raises(ValueError, match="max_length must be a positive integer"):
         format_user_display_name(user_id=100, max_length=True)
 
     assert format_user_display_name(user_id=100, display_name="Alice") == "Alice"
@@ -147,7 +139,7 @@ def test_shared_user_display_pagination_and_select_text_helpers() -> None:
     assert format_select_option_text(text="A" * 120, fallback="Fallback") == ("A" * 99) + "…"
     assert format_select_option_text(text="Long", fallback="Fallback", max_length=1) == "…"
     for bad_max_len in (0, -1, True):
-        with pytest.raises(ValueError, match="max_length must be positive"):
+        with pytest.raises(ValueError, match="max_length must be a positive integer"):
             format_select_option_text(
                 text="Hello",
                 fallback="Fallback",

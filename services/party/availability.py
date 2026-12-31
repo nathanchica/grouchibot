@@ -13,7 +13,7 @@ from data.user_settings.queries import get_user_settings
 from services.availability.errors import AvailabilityError
 from services.availability.find_parser import parse_availability_find_time
 from services.availability.projection import resolve_available_users_at_utc
-from services.availability.types import AVAILABILITY_FIND_LOOKAHEAD_DAYS, require_positive_int
+from services.availability.types import AVAILABILITY_FIND_LOOKAHEAD_DAYS
 from services.classicrank.actions import lookup_classicrank_characters
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 from services.classicrank.types import ClassicRankBatchLookupResult
@@ -28,6 +28,7 @@ from services.party.queries import build_party_summary
 from services.party.role_sync import unassign_expired_entries_reconciled
 from services.party.types import AvailablePartyMemberEntry, PartyAvailabilityResult, PartyRef
 from utils.user import resolve_display_names
+from utils.validation import require_positive_int
 
 logger = logging.getLogger(__name__)
 

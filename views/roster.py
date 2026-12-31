@@ -9,7 +9,7 @@ import discord
 from data.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
 from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
 from utils.text import escape_discord_text, format_bounded_discord_text, normalize_single_line
-from utils.validation import is_strict_int
+from utils.validation import is_strict_int, require_positive_int
 from views.components import (
     MAX_DISCORD_SELECT_OPTIONS,
     build_paginated_card_items,
@@ -17,7 +17,7 @@ from views.components import (
     safe_edit_layout_view,
 )
 from views.context import ViewContext, ViewContextMixin
-from views.formatting import DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH, format_select_option_text, require_positive_int
+from views.formatting import DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH, format_select_option_text
 from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR, defer_and_authorize_caller_interaction
 
 DEFAULT_ROSTER_PAGE_SIZE: Final[int] = 15

@@ -23,10 +23,6 @@ from services.availability.types import (
     RawLocalWindow,
     RawOverrideWindow,
     Weekday,
-    require_non_negative_int,
-    require_plain_date,
-    require_plain_int,
-    require_positive_int,
 )
 
 
@@ -42,14 +38,6 @@ def test_local_availability_window_validates_bounds_and_granularity():
         LocalAvailabilityWindow(day_of_week=1.5, start_minute=0, end_minute=60)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="integer"):
         LocalAvailabilityWindow(day_of_week="0", start_minute=0, end_minute=60)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="integer"):
-        require_plain_int(value=1.5, name="minute")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="integer"):
-        require_positive_int(value=1.5, name="days")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="integer"):
-        require_non_negative_int(value="0", name="offset")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="start_date must be a date"):
-        require_plain_date(value="2026-12-24", name="start_date")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="day_of_week"):
         LocalAvailabilityWindow(day_of_week=-1, start_minute=0, end_minute=60)
     with pytest.raises(ValueError, match="day_of_week"):
