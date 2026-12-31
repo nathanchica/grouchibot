@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator, Iterator
 
 import pytest
 
+from data.guild_applications.cache.lifecycle import clear_guild_applications_caches
 from data.rotation_v2.cache import clear_rotation_channel_cache as clear_rotation_v2_channel_cache
 from data.server_config.cache import clear_server_config_cache
 from data.timeout.cache import clear_user_timeout_cache
@@ -104,6 +105,14 @@ def _reset_avatar_cache() -> Iterator[None]:
     clear_avatar_cache()
     yield
     clear_avatar_cache()
+
+
+@pytest.fixture(autouse=True)
+def _reset_guild_applications_caches() -> Iterator[None]:
+    """Ensures startup-preloaded guild applications caches and indexes never leak across tests."""
+    clear_guild_applications_caches()
+    yield
+    clear_guild_applications_caches()
 
 
 @pytest.fixture(autouse=True)

@@ -71,6 +71,8 @@ class MetricName(StrEnum):
     CACHE_AVATAR_MISS = "cache.avatar.miss"
     CACHE_ROTATION_CHANNEL_HIT = "cache.rotation_channel.hit"
     CACHE_ROTATION_CHANNEL_MISS = "cache.rotation_channel.miss"
+    CACHE_GUILD_APPLICATIONS_CONFIG_HIT = "cache.guild_applications_config.hit"
+    CACHE_GUILD_APPLICATIONS_CONFIG_MISS = "cache.guild_applications_config.miss"
 
     # Reliability & safety
     DB_RETRY_OPERATIONS = "db.retry.operations"
@@ -142,6 +144,7 @@ PASSIVE_METRIC_KEYS: Final[frozenset[str]] = frozenset(
         MetricName.CACHE_CLASSICRANK_HIT,
         MetricName.CACHE_AVATAR_HIT,
         MetricName.CACHE_ROTATION_CHANNEL_HIT,
+        MetricName.CACHE_GUILD_APPLICATIONS_CONFIG_HIT,
         MetricName.SAFETY_MENTION_IDEMPOTENCY_DEDUPLICATED,
         MetricName.CLASSICRANK_LOOKUP_CACHE_HIT,
         MetricName.CLASSICRANK_LOOKUP_NEGATIVE_HIT,
