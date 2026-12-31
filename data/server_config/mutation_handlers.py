@@ -7,9 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data.common.errors import RoleOverlapError, is_check_violation, is_unique_violation
 from data.server_config import executors
 from data.server_config.cache import (
-    delete_cached_server_config,
-    put_cached_server_config,
-    run_server_config_mutation,
+    delete_server_config_through_cache,
+    save_server_config_through_cache,
 )
 from data.server_config.constants import EmbedColor
 from data.server_config.models import ServerConfig
@@ -91,10 +90,9 @@ async def handle_update_server_config(
 
         return saved
 
-    return await run_server_config_mutation(
+    return await save_server_config_through_cache(
         server_id=params.server_id,
         operation=_write,
-        on_commit=lambda saved, scope: put_cached_server_config(config=saved, scope=scope),
         idempotent=True,
     )
 
@@ -106,8 +104,7 @@ async def handle_delete_server_config(*, server_id: int) -> ServerConfig | None:
     async def _write(session: AsyncSession) -> ServerConfig | None:
         return await executors.delete_server_config_row(session=session, server_id=params.server_id)
 
-    return await run_server_config_mutation(
+    return await delete_server_config_through_cache(
         server_id=params.server_id,
         operation=_write,
-        on_commit=lambda _deleted, scope: delete_cached_server_config(server_id=params.server_id, scope=scope),
     )

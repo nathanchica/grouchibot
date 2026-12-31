@@ -1,17 +1,13 @@
-import logging
-from collections.abc import Awaitable, Callable, Hashable, Mapping
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Awaitable, Callable, Hashable, Mapping
+from contextlib import asynccontextmanager
 from enum import Enum
 from typing import Final, Literal
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from data import client
 from data.client import ClientCacheScope
-from data.common.errors import is_commit_ambiguous_error
-from data.common.retry import run_transaction
 from utils.lock import KeyedAsyncLock
-
-logger = logging.getLogger("grouchibot.data.cache")
 
 
 class _Missing(Enum):
@@ -22,9 +18,85 @@ class _Missing(Enum):
 _MISSING: Final[_Missing] = _Missing.TOKEN
 
 
-def should_invalidate_cache_on_error(*, exc: BaseException) -> bool:
-    """Returns True when `exc` is a non-Exception (e.g., cancellation) or ambiguous commit failure."""
-    return not isinstance(exc, Exception) or is_commit_ambiguous_error(exc=exc)
+class ScopedKeyMutation[K: Hashable, V]:
+    """Mutation handle bound to one key and scope inside `AuthoritativeCache.mutation_scope`."""
+
+    __slots__ = ("_cache", "_key", "_scope")
+
+    def __init__(
+        self,
+        *,
+        cache: AuthoritativeCache[K, V],
+        key: K,
+        scope: ClientCacheScope,
+    ) -> None:
+        self._cache = cache
+        self._key = key
+        self._scope = scope
+
+    @property
+    def key(self) -> K:
+        """Returns the cache key locked for this mutation scope."""
+        return self._key
+
+    @property
+    def scope(self) -> ClientCacheScope:
+        """Returns the client cache scope captured when the mutation lock was acquired."""
+        return self._scope
+
+    def set(self, value: V) -> bool:
+        """Stores `value` for the locked key when the captured scope still matches."""
+        return self._cache.set(self._key, value=value, scope=self._scope)
+
+    def delete(self) -> bool:
+        """Removes the locked key's persisted entry (reverting to default) when scope matches."""
+        return self._cache.delete(self._key, scope=self._scope)
+
+    def update_if_cached(self, *, updater: Callable[[V], V | None]) -> bool:
+        """Applies a partial update for the locked key when clean or cached in the captured scope."""
+        return self._cache.update_if_cached(self._key, updater=updater, scope=self._scope)
+
+    def invalidate(self) -> bool:
+        """Marks the locked key dirty (or evicts its fallback entry) when the captured scope matches."""
+        return self._cache.invalidate(self._key, scope=self._scope)
+
+
+class ScopedGlobalMutation[K: Hashable, V]:
+    """Mutation handle bound to a scope inside `AuthoritativeCache.global_mutation_scope`."""
+
+    __slots__ = ("_cache", "_invalidate_concurrent", "_scope")
+
+    def __init__(
+        self,
+        *,
+        cache: AuthoritativeCache[K, V],
+        scope: ClientCacheScope,
+        invalidate_concurrent: Callable[[], int],
+    ) -> None:
+        self._cache = cache
+        self._scope = scope
+        self._invalidate_concurrent = invalidate_concurrent
+
+    @property
+    def scope(self) -> ClientCacheScope:
+        """Returns the client cache scope captured when the global mutation scope opened."""
+        return self._scope
+
+    def peek_active_entries(self) -> list[tuple[K, V]]:
+        """Returns `(key, value)` pairs currently stored in the captured scope without mutating cache."""
+        return self._cache.peek_active_entries(scope=self._scope)
+
+    def transform_active_entries(self, *, updater: Callable[[V], V | None]) -> int:
+        """Transforms stored entries in the captured scope, returning how many entries were updated."""
+        return self._cache.transform_active_entries(updater=updater, scope=self._scope)
+
+    def clear(self) -> bool:
+        """Clears all authoritative and fallback cache state when the captured scope still matches."""
+        return self._cache.clear(scope=self._scope)
+
+    def invalidate_concurrent_mutations(self) -> int:
+        """Invalidates every key with an overlapping same-scope mutation and returns the count of tainted keys."""
+        return self._invalidate_concurrent()
 
 
 class AuthoritativeCache[K: Hashable, V]:
@@ -35,9 +107,11 @@ class AuthoritativeCache[K: Hashable, V]:
         *,
         default_factory: Callable[[K], V],
         is_default: Callable[[V], bool] | None = None,
+        scope_provider: Callable[[], ClientCacheScope] | None = None,
     ) -> None:
         self._default_factory = default_factory
         self._is_default = is_default
+        self._scope_provider = scope_provider
         self._locks: KeyedAsyncLock[K] = KeyedAsyncLock()
         self._loaded_scope: ClientCacheScope | None = None
         self._entries: dict[K, V] = {}
@@ -45,22 +119,24 @@ class AuthoritativeCache[K: Hashable, V]:
         self._fallback: dict[tuple[ClientCacheScope, K], V] = {}
         self._inflight: dict[K, object] = {}
         self._active_mutations: dict[K, ClientCacheScope] = {}
-        self._global_op_watchers: list[tuple[ClientCacheScope, set[K]]] = []
+        self._global_op_watchers: dict[object, tuple[ClientCacheScope, set[K]]] = {}
+
+    def _current_scope(self) -> ClientCacheScope:
+        if self._scope_provider is not None:
+            return self._scope_provider()
+        # Look up dynamically so tests monkeypatching data.client affect existing singleton caches.
+        return client.get_client_cache_scope()
 
     def _record_mutation(self, *, key: K, scope: ClientCacheScope) -> None:
-        for watcher_scope, touched in self._global_op_watchers:
+        for watcher_scope, touched in self._global_op_watchers.values():
             if watcher_scope == scope:
                 touched.add(key)
 
     def _active_mutations_in_scope(self, *, scope: ClientCacheScope) -> set[K]:
         return {key for key, mut_scope in self._active_mutations.items() if mut_scope == scope}
 
-    def is_loaded(self) -> bool:
-        """Returns True when the authoritative snapshot is loaded for the active client scope."""
-        return self._loaded_scope == client.get_client_cache_scope()
-
     def _matches_active_scope(self, *, scope: ClientCacheScope | None) -> ClientCacheScope | None:
-        active_scope = client.get_client_cache_scope()
+        active_scope = self._current_scope()
         if scope is not None and active_scope != scope:
             return None
         return active_scope
@@ -102,9 +178,13 @@ class AuthoritativeCache[K: Hashable, V]:
             return "bypass", None
         return "miss", None
 
+    def is_loaded(self) -> bool:
+        """Returns True when the authoritative snapshot is loaded for the active client scope."""
+        return self._loaded_scope == self._current_scope()
+
     def peek(self, key: K) -> tuple[Literal[True], V] | tuple[Literal[False], None]:
         """Synchronously returns `(found, value)` for `key` in the active scope, or `(False, None)`."""
-        cached = self._lookup_in_scope(scope=client.get_client_cache_scope(), key=key)
+        cached = self._lookup_in_scope(scope=self._current_scope(), key=key)
         if isinstance(cached, _Missing):
             return False, None
         return True, cached
@@ -130,13 +210,14 @@ class AuthoritativeCache[K: Hashable, V]:
 
     async def load_all(self, *, loader: Callable[[], Awaitable[Mapping[K, V]]]) -> bool:
         """Loads the authoritative snapshot for the active client scope, returning False if scope changed."""
-        scope = client.get_client_cache_scope()
+        scope = self._current_scope()
         touched = self._active_mutations_in_scope(scope=scope)
-        watcher = (scope, touched)
-        self._global_op_watchers.append(watcher)
+        # Key each watcher by a unique identity token so overlapping global ops remove only themselves.
+        token = object()
+        self._global_op_watchers[token] = (scope, touched)
         try:
             loaded = await loader()
-            if client.get_client_cache_scope() != scope:
+            if self._current_scope() != scope:
                 return False
 
             tainted = touched | self._active_mutations_in_scope(scope=scope)
@@ -150,7 +231,7 @@ class AuthoritativeCache[K: Hashable, V]:
                 self._dirty.add(key)
             return True
         finally:
-            self._global_op_watchers.remove(watcher)
+            self._global_op_watchers.pop(token, None)
 
     async def get_or_load(
         self,
@@ -162,7 +243,7 @@ class AuthoritativeCache[K: Hashable, V]:
         on_miss: Callable[[], None] | None = None,
     ) -> V:
         """Returns a cached value for `key`, or runs `loader()` while guarding against stale writes."""
-        scope = client.get_client_cache_scope()
+        scope = self._current_scope()
         probe = self._probe(scope=scope, key=key, is_valid=is_valid)
         if probe[0] == "hit":
             if on_hit is not None:
@@ -172,7 +253,7 @@ class AuthoritativeCache[K: Hashable, V]:
         bypass = probe[0] == "bypass"
         if not bypass:
             async with self._locks.acquire(key):
-                scope = client.get_client_cache_scope()
+                scope = self._current_scope()
                 probe = self._probe(scope=scope, key=key, is_valid=is_valid)
                 if probe[0] == "hit":
                     if on_hit is not None:
@@ -193,7 +274,7 @@ class AuthoritativeCache[K: Hashable, V]:
                             self._inflight.pop(key, None)
 
                     resolved = self._default_factory(key) if loaded is None else loaded
-                    if still_current and client.get_client_cache_scope() == scope:
+                    if still_current and self._current_scope() == scope:
                         if self._loaded_scope == scope:
                             if loaded is None:
                                 self._entries.pop(key, None)
@@ -351,110 +432,41 @@ class AuthoritativeCache[K: Hashable, V]:
         self._inflight.clear()
         return True
 
-    @staticmethod
-    def _invoke_ambiguous_error_safely(
-        *,
-        on_ambiguous_error: Callable[[ClientCacheScope], object] | None,
-        scope: ClientCacheScope,
-    ) -> None:
-        if on_ambiguous_error is None:
-            return
-        try:
-            on_ambiguous_error(scope)
-        except Exception:
-            # Never mask the original database, cancellation, or on_commit failure.
-            logger.warning("Failed to run cache on_ambiguous_error callback", exc_info=True)
-
-    async def run_serialized_mutation[R](
-        self,
-        key: K,
-        *,
-        runner: Callable[[], Awaitable[R]],
-        on_commit: Callable[[R, ClientCacheScope], object],
-        on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
-    ) -> R:
-        """Serializes an arbitrary transactional runner under `key`'s lock and updates or invalidates cache."""
+    @asynccontextmanager
+    async def mutation_scope(self, key: K) -> AsyncIterator[ScopedKeyMutation[K, V]]:
+        """Acquires `key`'s mutation lock, tracks concurrent mutations, and yields a scoped handle."""
         # Lock boundary: serialize all mutations on `key` so write-throughs stay ordered.
         async with self._locks.acquire(key):
-            scope = client.get_client_cache_scope()
+            scope = self._current_scope()
             self._active_mutations[key] = scope
             self._record_mutation(key=key, scope=scope)
             try:
-                try:
-                    result = await runner()
-                except BaseException as err:
-                    # Clean rollbacks leave Postgres unchanged, so keep the cached state intact;
-                    # ambiguous commits and cancellations mark only this key dirty for next-read reload.
-                    if should_invalidate_cache_on_error(exc=err):
-                        self.invalidate(key, scope=scope)
-                        self._invoke_ambiguous_error_safely(
-                            on_ambiguous_error=on_ambiguous_error,
-                            scope=scope,
-                        )
-                    raise
-                try:
-                    on_commit(result, scope)
-                except BaseException:
-                    # The runner has already completed; if on_commit fails, invalidate so stale
-                    # pre-commit cache state cannot survive.
-                    self.invalidate(key, scope=scope)
-                    self._invoke_ambiguous_error_safely(
-                        on_ambiguous_error=on_ambiguous_error,
-                        scope=scope,
-                    )
-                    raise
-                return result
+                yield ScopedKeyMutation(cache=self, key=key, scope=scope)
             finally:
                 self._active_mutations.pop(key, None)
 
-    async def run_mutation[R](
-        self,
-        key: K,
-        *,
-        operation: Callable[[AsyncSession], Awaitable[R]],
-        on_commit: Callable[[R, ClientCacheScope], object],
-        idempotent: bool = False,
-        operation_name: str | None = None,
-        on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
-    ) -> R:
-        """Serializes a transactional mutation under `key`'s lock and writes through or invalidates safely."""
-        return await self.run_serialized_mutation(
-            key,
-            runner=lambda: run_transaction(
-                operation,
-                idempotent=idempotent,
-                operation_name=operation_name,
-            ),
-            on_commit=on_commit,
-            on_ambiguous_error=on_ambiguous_error,
-        )
-
-    async def run_global_mutation[R](
-        self,
-        *,
-        operation: Callable[[AsyncSession], Awaitable[R]],
-        on_commit: Callable[[R, ClientCacheScope], bool],
-        on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
-        idempotent: bool = False,
-    ) -> R:
-        """Runs a cross-key transaction, invalidating keys with concurrent mutations when `on_commit` mutates cache."""
-        scope = client.get_client_cache_scope()
+    @asynccontextmanager
+    async def global_mutation_scope(self) -> AsyncIterator[ScopedGlobalMutation[K, V]]:
+        """Watches overlapping same-scope key mutations and yields a scoped global mutation handle."""
+        scope = self._current_scope()
         touched = self._active_mutations_in_scope(scope=scope)
-        watcher = (scope, touched)
-        self._global_op_watchers.append(watcher)
+        # Key each watcher by a unique identity token so overlapping global ops remove only themselves.
+        token = object()
+        self._global_op_watchers[token] = (scope, touched)
+
+        def _invalidate_concurrent() -> int:
+            if self._matches_active_scope(scope=scope) is None:
+                return 0
+            tainted = touched | self._active_mutations_in_scope(scope=scope)
+            for key in tainted:
+                self.invalidate(key, scope=scope)
+            return len(tainted)
+
         try:
-            try:
-                result = await run_transaction(operation, idempotent=idempotent)
-            except BaseException as err:
-                if should_invalidate_cache_on_error(exc=err):
-                    if on_ambiguous_error is not None:
-                        on_ambiguous_error(scope)
-                    else:
-                        self.clear(scope=scope)
-                raise
-            if on_commit(result, scope):
-                for key in touched | self._active_mutations_in_scope(scope=scope):
-                    self.invalidate(key, scope=scope)
-            return result
+            yield ScopedGlobalMutation(
+                cache=self,
+                scope=scope,
+                invalidate_concurrent=_invalidate_concurrent,
+            )
         finally:
-            self._global_op_watchers.remove(watcher)
+            self._global_op_watchers.pop(token, None)

@@ -17,6 +17,7 @@ from data.timeout.cache import (
     load_user_timeout_cache,
 )
 from data.timeout.models import UserTimeout
+from data.timeout.mutation_handlers import handle_delete_expired_user_timeouts
 from data.timeout.mutations import delete_expired_user_timeouts, delete_user_timeout, update_user_timeout
 from data.timeout.queries import get_user_timeout, get_user_timeouts
 from tests.data.helpers import await_kwargs
@@ -852,3 +853,25 @@ async def test_delete_expired_user_timeouts_invalidates_concurrently_mutated_ser
     loaded_333 = await get_user_timeout(server_id=333, user_id=777, curr_time=t0 + timedelta(minutes=6))
     assert loaded_333 is not None and loaded_333.user_id == 777
     select_server_mock.assert_awaited_once()
+
+
+async def test_handle_delete_expired_user_timeouts_clears_loaded_at_on_ambiguous_commit(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(executors, "select_all_active_user_timeouts", AsyncMock(return_value=[]))
+    await load_user_timeout_cache(curr_time=t0)
+    assert timeout_cache.is_user_timeout_cache_loaded() is True
+    assert timeout_cache._loaded_at is not None
+
+    # Active-scope ambiguous commit clears via tx.clear() first, then clear_user_timeout_cache(scope=scope)
+    monkeypatch.setattr(
+        executors,
+        "delete_expired_user_timeout_rows",
+        AsyncMock(side_effect=mark_commit_ambiguous(ConnectionResetError("prune ack dropped"))),
+    )
+    with pytest.raises(ConnectionResetError, match="prune ack dropped"):
+        await handle_delete_expired_user_timeouts(curr_time=t0)
+
+    assert timeout_cache.is_user_timeout_cache_loaded() is False
+    assert timeout_cache._loaded_at is None
