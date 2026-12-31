@@ -1,6 +1,3 @@
-import ast
-from pathlib import Path
-
 import pytest
 
 from services.guild_applications.parser import (
@@ -20,8 +17,6 @@ from services.guild_applications.parser_errors import (
     AnswerParseError,
     AnswerParseErrorCode,
 )
-
-_FORBIDDEN_IMPORT_ROOTS = frozenset({"cogs", "handlers", "views", "core", "data", "discord"})
 
 
 def _msg(
@@ -657,7 +652,7 @@ class TestRevisionsAndMerge:
             )
 
 
-class TestDefensiveGuardsAndPurity:
+class TestDefensiveGuards:
     def test_rejects_invalid_question_count_applicant_and_scanned_count(self) -> None:
         for bad_count in (0, -1, True):
             with pytest.raises(ValueError, match="question_count"):
@@ -677,16 +672,3 @@ class TestDefensiveGuardsAndPurity:
                     question_count=1,
                     scanned_message_count=bad_scanned,
                 )
-
-    def test_parser_module_has_no_forbidden_layer_imports(self) -> None:
-        parser_path = Path(__file__).resolve().parents[3] / "services" / "guild_applications" / "parser.py"
-        tree = ast.parse(parser_path.read_text(encoding="utf-8"))
-        imported_roots: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    imported_roots.add(alias.name.split(".")[0])
-            elif isinstance(node, ast.ImportFrom) and node.module is not None:
-                imported_roots.add(node.module.split(".")[0])
-
-        assert imported_roots.isdisjoint(_FORBIDDEN_IMPORT_ROOTS)

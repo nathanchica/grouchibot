@@ -1,12 +1,12 @@
 """Pure numbered-answer and revision parser for guild application thread scans."""
 
 import re
-import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
 from services.guild_applications.parser_errors import AnswerLengthViolation, AnswerParseError
+from utils.text import clean_multiline, has_visible_chars, normalize_multiline, normalize_single_line
 from utils.validation import is_strict_int
 
 MAX_SCANNED_MESSAGES: Final[int] = 500
@@ -14,9 +14,6 @@ MAX_ANSWER_LENGTH: Final[int] = 4_000
 MAX_TOTAL_ANSWERS_LENGTH: Final[int] = 100_000
 
 _DEFAULT_ATTACHMENT_FILENAME: Final[str] = "file"
-_ZERO_WIDTH_JOINER: Final[str] = "\u200d"
-# Unicode general category prefixes for control/format (C), separator (Z), and combining mark (M) characters.
-_INVISIBLE_CATEGORY_PREFIXES: Final[frozenset[str]] = frozenset({"C", "Z", "M"})
 # Clamp digit prefixes longer than 1,000 digits (reachable inside a 2,000-character Discord message)
 # to guard int() conversion against Python's int_max_str_digits limit.
 _MAX_PARSED_QUESTION_NUMBER_DIGITS: Final[int] = 1_000
@@ -48,38 +45,6 @@ class _RawNumberedEntry:
 
     question_number: int
     lines: list[str]
-
-
-def _strip_unsafe_chars(*, text: str) -> str:
-    """Removes control characters (except whitespace) and Unicode Cf characters except ZWJ."""
-    cleaned_chars: list[str] = []
-    for ch in text:
-        category = unicodedata.category(ch)
-        # Keep ZWJ (U+200D) so multi-codepoint emojis stay intact.
-        if category == "Cf" and ch != _ZERO_WIDTH_JOINER:
-            continue
-        if category == "Cc" and not ch.isspace():
-            continue
-        cleaned_chars.append(ch)
-    return "".join(cleaned_chars)
-
-
-def _normalize_multiline_text(*, text: str) -> str:
-    """Strips unsafe characters and normalizes CRLF/CR line endings to LF."""
-    return _strip_unsafe_chars(text=text).replace("\r\n", "\n").replace("\r", "\n")
-
-
-def _has_visible_chars(*, text: str) -> bool:
-    """Returns True when text contains at least one visible non-format, non-mark character."""
-    return any(unicodedata.category(ch)[0] not in _INVISIBLE_CATEGORY_PREFIXES for ch in text)
-
-
-def _normalize_answer_text(*, text: str) -> str | None:
-    """Cleans unsafe characters, normalizes line endings, and returns None if no visible text remains."""
-    cleaned = _normalize_multiline_text(text=text).strip()
-    if not cleaned or not _has_visible_chars(text=cleaned):
-        return None
-    return cleaned
 
 
 def _parse_question_number(*, raw_digits: str, question_count: int) -> int:
@@ -184,7 +149,7 @@ def _validate_and_normalize_entries(
     blank_numbers: list[int] = []
     normalized_by_number: dict[int, str] = {}
     for question_number, raw_text in entries:
-        normalized = _normalize_answer_text(text=raw_text)
+        normalized = normalize_multiline(text=raw_text)
         if normalized is None:
             blank_numbers.append(question_number)
         else:
@@ -235,8 +200,8 @@ def _parse_messages(
             content=message.content,
             attachment_filenames=message.attachment_filenames,
         )
-        cleaned = _normalize_multiline_text(text=combined)
-        if not cleaned or not _has_visible_chars(text=cleaned):
+        cleaned = clean_multiline(text=combined)
+        if not cleaned or not has_visible_chars(text=cleaned):
             continue
 
         for line in cleaned.split("\n"):
@@ -257,7 +222,7 @@ def _parse_messages(
     # Phase 3: Handle plain-text fallback when there is only one question and no numbered prefix.
     if not raw_entries:
         if question_count == 1:
-            plain_text = _normalize_answer_text(text="\n".join(all_lines))
+            plain_text = normalize_multiline(text="\n".join(all_lines))
             if plain_text is not None:
                 single_answer = (ParsedAnswer(question_number=1, answer=plain_text),)
                 _validate_answer_lengths(answers=single_answer, is_revision=is_revision)
@@ -290,9 +255,7 @@ def _parse_messages(
 def format_attachment_notation(*, filename: str) -> str:
     """Formats a single attachment filename into a safe single-line `[Attachment: <name>]` tag."""
     # Collapse whitespace and strip control chars so crafted filenames cannot inject newline prefixes.
-    cleaned = " ".join(_strip_unsafe_chars(text=filename).split())
-    if not cleaned or not _has_visible_chars(text=cleaned):
-        cleaned = _DEFAULT_ATTACHMENT_FILENAME
+    cleaned = normalize_single_line(text=filename) or _DEFAULT_ATTACHMENT_FILENAME
     return f"[Attachment: {cleaned}]"
 
 
@@ -302,9 +265,9 @@ def append_attachment_notations(*, content: str, attachment_filenames: Sequence[
         return content
 
     notation_block = "\n".join(format_attachment_notation(filename=name) for name in attachment_filenames)
-    cleaned_content = _normalize_multiline_text(text=content)
+    cleaned_content = clean_multiline(text=content)
     # Treat messages containing only whitespace, format chars, or combining marks as attachment-only.
-    if not cleaned_content.strip() or not _has_visible_chars(text=cleaned_content):
+    if not cleaned_content.strip() or not has_visible_chars(text=cleaned_content):
         return notation_block
     return f"{cleaned_content.rstrip()}\n{notation_block}"
 
