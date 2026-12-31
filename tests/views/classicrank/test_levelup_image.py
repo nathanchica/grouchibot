@@ -8,6 +8,7 @@ from PIL import Image
 
 from tests.views.helpers import rgba_pixel
 from views.card_image import (
+    COLOR_CARD_HEADER_BG,
     COLOR_CARD_HEADER_BORDER,
     COLOR_CARD_ROW_EVEN,
     COLOR_CARD_ROW_ODD,
@@ -16,22 +17,24 @@ from views.card_image import (
     load_card_font_stack,
 )
 from views.classicrank.levelup_image import (
+    DAILY_LEVELUP_ACCENT_HEIGHT,
     DAILY_LEVELUP_AVATAR_SIZE,
     DAILY_LEVELUP_BOTTOM_PADDING,
     DAILY_LEVELUP_IMAGE_WIDTH,
     DAILY_LEVELUP_PAGE_SIZE,
     DAILY_LEVELUP_ROW_HEIGHT,
     DAILY_LEVELUP_SINGLE_COL_MAX_ROWS,
-    DAILY_LEVELUP_TOP_ACCENT_HEIGHT,
     DAILY_LEVELUP_TOP_PADDING,
     DAILY_LEVELUP_TWO_COL_AVATAR_SIZE,
     DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH,
     DAILY_LEVELUP_TWO_COL_ROW_HEIGHT,
+    DailyLevelUpAccentEdge,
     DailyLevelUpRow,
     build_daily_levelup_filename,
     build_daily_levelup_image_file,
     fit_levelup_name_parts,
     render_daily_levelup_png,
+    resolve_levelup_accent_edge,
     resolve_levelup_column_count,
 )
 
@@ -89,8 +92,36 @@ def test_render_daily_levelup_png_validates_row_bounds_and_columns() -> None:
     assert resolve_levelup_column_count(row_count=15, columns=2) == 2
 
 
+def test_resolve_levelup_accent_edge() -> None:
+    with pytest.raises(ValueError, match="total_pages must be positive"):
+        resolve_levelup_accent_edge(page=0, total_pages=0)
+    with pytest.raises(ValueError, match="0 <= page < total_pages"):
+        resolve_levelup_accent_edge(page=-1, total_pages=2)
+    with pytest.raises(ValueError, match="0 <= page < total_pages"):
+        resolve_levelup_accent_edge(page=2, total_pages=2)
+
+    assert [resolve_levelup_accent_edge(page=i, total_pages=1) for i in range(1)] == [
+        DailyLevelUpAccentEdge.TOP,
+    ]
+    assert [resolve_levelup_accent_edge(page=i, total_pages=2) for i in range(2)] == [
+        DailyLevelUpAccentEdge.TOP,
+        DailyLevelUpAccentEdge.BOTTOM,
+    ]
+    assert [resolve_levelup_accent_edge(page=i, total_pages=3) for i in range(3)] == [
+        DailyLevelUpAccentEdge.TOP,
+        DailyLevelUpAccentEdge.NONE,
+        DailyLevelUpAccentEdge.BOTTOM,
+    ]
+    assert [resolve_levelup_accent_edge(page=i, total_pages=4) for i in range(4)] == [
+        DailyLevelUpAccentEdge.TOP,
+        DailyLevelUpAccentEdge.NONE,
+        DailyLevelUpAccentEdge.NONE,
+        DailyLevelUpAccentEdge.BOTTOM,
+    ]
+
+
 def test_render_daily_levelup_png_dimensions_and_layout_for_1_and_15_rows() -> None:
-    rows_top = DAILY_LEVELUP_TOP_ACCENT_HEIGHT + DAILY_LEVELUP_TOP_PADDING
+    rows_top = DAILY_LEVELUP_ACCENT_HEIGHT + DAILY_LEVELUP_TOP_PADDING
 
     single_row = [_make_row(user_id=101, display_name="Alice", char_name="Alice", old_level=50, new_level=53)]
     single_png = render_daily_levelup_png(
@@ -157,8 +188,69 @@ def test_render_daily_levelup_png_dimensions_and_layout_for_1_and_15_rows() -> N
         assert rgba_pixel(rendered_fifteen, x=row2_avatar_center[0], y=row2_avatar_center[1])[3] == 255
 
 
+def test_render_daily_levelup_png_accent_edges() -> None:
+    row = [_make_row(user_id=101, display_name="Alice", char_name="Alice", old_level=50, new_level=53)]
+    avatar = {"101": _make_avatar_image(color=(220, 60, 60, 255), size=(64, 64), mode="RGB")}
+    accent_color = 0x112233
+    accent_rgba_expected = (0x11, 0x22, 0x33, 255)
+    avatar_x = 24 + DAILY_LEVELUP_AVATAR_SIZE // 2
+
+    # First/only card: accent bar along top edge only.
+    top_png = render_daily_levelup_png(
+        rows=row,
+        avatars=avatar,
+        embed_color=accent_color,
+        accent_edge=DailyLevelUpAccentEdge.TOP,
+    )
+    top_rows_top = DAILY_LEVELUP_ACCENT_HEIGHT + DAILY_LEVELUP_TOP_PADDING
+    top_height = top_rows_top + DAILY_LEVELUP_ROW_HEIGHT + DAILY_LEVELUP_BOTTOM_PADDING
+    with Image.open(io.BytesIO(top_png)) as img:
+        assert img.size == (DAILY_LEVELUP_IMAGE_WIDTH, top_height)
+        assert rgba_pixel(img, x=0, y=0)[3] == 0
+        assert rgba_pixel(img, x=DAILY_LEVELUP_IMAGE_WIDTH - 1, y=top_height - 1)[3] == 0
+        assert rgba_pixel(img, x=DAILY_LEVELUP_IMAGE_WIDTH // 2, y=2) == accent_rgba_expected
+        assert rgba_pixel(img, x=DAILY_LEVELUP_IMAGE_WIDTH // 2, y=top_height - 3) == COLOR_CARD_HEADER_BG
+        assert rgba_pixel(img, x=avatar_x, y=top_rows_top + 26)[:3] == (220, 60, 60)
+
+    # Middle card: no accent bar on either top or bottom edge.
+    none_png = render_daily_levelup_png(
+        rows=row,
+        avatars=avatar,
+        embed_color=accent_color,
+        accent_edge=DailyLevelUpAccentEdge.NONE,
+    )
+    none_rows_top = DAILY_LEVELUP_TOP_PADDING
+    none_height = none_rows_top + DAILY_LEVELUP_ROW_HEIGHT + DAILY_LEVELUP_BOTTOM_PADDING
+    with Image.open(io.BytesIO(none_png)) as img:
+        assert img.size == (DAILY_LEVELUP_IMAGE_WIDTH, none_height)
+        assert rgba_pixel(img, x=0, y=0)[3] == 0
+        assert rgba_pixel(img, x=DAILY_LEVELUP_IMAGE_WIDTH - 1, y=none_height - 1)[3] == 0
+        assert rgba_pixel(img, x=DAILY_LEVELUP_IMAGE_WIDTH // 2, y=2) == COLOR_CARD_HEADER_BG
+        assert rgba_pixel(img, x=DAILY_LEVELUP_IMAGE_WIDTH // 2, y=none_height - 3) == COLOR_CARD_HEADER_BG
+        assert rgba_pixel(img, x=avatar_x, y=none_rows_top + 26)[:3] == (220, 60, 60)
+
+    # Last card: accent bar along bottom edge only.
+    bottom_png = render_daily_levelup_png(
+        rows=row,
+        avatars=avatar,
+        embed_color=accent_color,
+        accent_edge=DailyLevelUpAccentEdge.BOTTOM,
+    )
+    bottom_rows_top = DAILY_LEVELUP_TOP_PADDING
+    bottom_height = (
+        bottom_rows_top + DAILY_LEVELUP_ROW_HEIGHT + DAILY_LEVELUP_BOTTOM_PADDING + DAILY_LEVELUP_ACCENT_HEIGHT
+    )
+    with Image.open(io.BytesIO(bottom_png)) as img:
+        assert img.size == (DAILY_LEVELUP_IMAGE_WIDTH, bottom_height)
+        assert rgba_pixel(img, x=0, y=0)[3] == 0
+        assert rgba_pixel(img, x=DAILY_LEVELUP_IMAGE_WIDTH - 1, y=bottom_height - 1)[3] == 0
+        assert rgba_pixel(img, x=DAILY_LEVELUP_IMAGE_WIDTH // 2, y=2) == COLOR_CARD_HEADER_BG
+        assert rgba_pixel(img, x=DAILY_LEVELUP_IMAGE_WIDTH // 2, y=bottom_height - 3) == accent_rgba_expected
+        assert rgba_pixel(img, x=avatar_x, y=bottom_rows_top + 26)[:3] == (220, 60, 60)
+
+
 def test_render_daily_levelup_png_two_column_layout_and_unicode_fallback() -> None:
-    rows_top = DAILY_LEVELUP_TOP_ACCENT_HEIGHT + DAILY_LEVELUP_TOP_PADDING
+    rows_top = DAILY_LEVELUP_ACCENT_HEIGHT + DAILY_LEVELUP_TOP_PADDING
     col_width = DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH // 2
 
     # 15 rows explicitly forced into 2 columns -> 8 visual rows with empty bottom-right slot.
@@ -307,7 +399,7 @@ def test_fit_levelup_name_parts_truncation_and_identical_names() -> None:
             )
         ]
     )
-    rows_top = DAILY_LEVELUP_TOP_ACCENT_HEIGHT + DAILY_LEVELUP_TOP_PADDING
+    rows_top = DAILY_LEVELUP_ACCENT_HEIGHT + DAILY_LEVELUP_TOP_PADDING
     with Image.open(io.BytesIO(png_bytes)) as rendered:
         for y in range(rows_top + 6, rows_top + DAILY_LEVELUP_ROW_HEIGHT - 6):
             assert rendered.getpixel((548, y)) == COLOR_CARD_ROW_EVEN
@@ -381,7 +473,7 @@ async def test_build_daily_levelup_image_file_fetches_deduped_avatars_and_handle
     with Image.open(file_obj.fp) as img:
         assert img.size == (
             DAILY_LEVELUP_IMAGE_WIDTH,
-            DAILY_LEVELUP_TOP_ACCENT_HEIGHT
+            DAILY_LEVELUP_ACCENT_HEIGHT
             + DAILY_LEVELUP_TOP_PADDING
             + 3 * DAILY_LEVELUP_ROW_HEIGHT
             + DAILY_LEVELUP_BOTTOM_PADDING,
@@ -395,13 +487,32 @@ async def test_build_daily_levelup_image_file_fetches_deduped_avatars_and_handle
         return {}
 
     with patch("views.classicrank.levelup_image.fetch_circular_avatars", side_effect=fake_fetch_size):
-        custom_file = await build_daily_levelup_image_file(rows=rows[:1], filename="preview.png", columns=2)
+        custom_file = await build_daily_levelup_image_file(
+            rows=rows[:1],
+            embed_color=0x33AAFF,
+            filename="preview.png",
+            columns=2,
+            accent_edge=DailyLevelUpAccentEdge.BOTTOM,
+        )
     assert fetched_sizes == [DAILY_LEVELUP_TWO_COL_AVATAR_SIZE]
     assert isinstance(custom_file, discord.File)
     assert custom_file.filename == "preview.png"
     assert isinstance(custom_file.fp, io.BytesIO)
+    expected_bottom_height = (
+        DAILY_LEVELUP_TOP_PADDING
+        + DAILY_LEVELUP_TWO_COL_ROW_HEIGHT
+        + DAILY_LEVELUP_BOTTOM_PADDING
+        + DAILY_LEVELUP_ACCENT_HEIGHT
+    )
     with Image.open(custom_file.fp) as custom_img:
-        assert custom_img.size[0] == DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH
+        assert custom_img.size == (DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH, expected_bottom_height)
+        assert rgba_pixel(custom_img, x=DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH // 2, y=2) == COLOR_CARD_HEADER_BG
+        assert rgba_pixel(custom_img, x=DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH // 2, y=expected_bottom_height - 3) == (
+            0x33,
+            0xAA,
+            0xFF,
+            255,
+        )
 
     # Avatar fetch failure still renders a valid PNG using fallback silhouette badges.
     with patch(

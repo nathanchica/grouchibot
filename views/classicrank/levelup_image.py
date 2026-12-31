@@ -4,6 +4,7 @@ import logging
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Final, Literal
 
 import discord
@@ -50,7 +51,7 @@ DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH: Final[int] = 1280
 DAILY_LEVELUP_AVATAR_SIZE: Final[int] = 36
 DAILY_LEVELUP_TWO_COL_AVATAR_SIZE: Final[int] = 32
 DAILY_LEVELUP_CARD_RADIUS: Final[int] = 16
-DAILY_LEVELUP_TOP_ACCENT_HEIGHT: Final[int] = 5
+DAILY_LEVELUP_ACCENT_HEIGHT: Final[int] = 5
 DAILY_LEVELUP_TOP_PADDING: Final[int] = 8
 DAILY_LEVELUP_ROW_HEIGHT: Final[int] = 52
 DAILY_LEVELUP_TWO_COL_ROW_HEIGHT: Final[int] = 46
@@ -86,6 +87,14 @@ _TWO_COL_LEVEL_FONT_SIZE_STEPS: Final[tuple[tuple[int, int], ...]] = (
     (12, 14),
     (10, 12),
 )
+
+
+class DailyLevelUpAccentEdge(StrEnum):
+    """Edge where the server embed color accent bar is drawn on a level-up card."""
+
+    TOP = "top"
+    BOTTOM = "bottom"
+    NONE = "none"
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +202,7 @@ def _draw_levelup_row(
     row: DailyLevelUpRow,
     avatar: Image.Image | None,
     layout: _LevelUpLayoutSpec,
+    rows_top: int,
     row_index: int,
     col_index: int,
     display_font: CardFontStack,
@@ -200,7 +210,6 @@ def _draw_levelup_row(
     baseline_offset: int,
 ) -> None:
     """Draws one character level-up entry inside the given `(col_index, row_index)` slot."""
-    rows_top = DAILY_LEVELUP_TOP_ACCENT_HEIGHT + DAILY_LEVELUP_TOP_PADDING
     row_y = rows_top + row_index * layout.row_height
     row_center_y = row_y + layout.row_height // 2
     baseline_y = row_center_y + baseline_offset
@@ -282,6 +291,19 @@ def _draw_levelup_row(
         fill=COLOR_CARD_TEXT_MUTED,
         anchor="rs",
     )
+
+
+def resolve_levelup_accent_edge(*, page: int, total_pages: int) -> DailyLevelUpAccentEdge:
+    """Selects top accent for the first/only card, bottom for the last card, and none for middle cards."""
+    if total_pages < 1:
+        raise ValueError("total_pages must be positive")
+    if page < 0 or page >= total_pages:
+        raise ValueError("page must satisfy 0 <= page < total_pages")
+    if page == 0:
+        return DailyLevelUpAccentEdge.TOP
+    if page == total_pages - 1:
+        return DailyLevelUpAccentEdge.BOTTOM
+    return DailyLevelUpAccentEdge.NONE
 
 
 def resolve_levelup_column_count(
@@ -385,25 +407,31 @@ def render_daily_levelup_png(
     avatars: Mapping[str, Image.Image] | None = None,
     embed_color: int = DAILY_LEVELUP_DEFAULT_EMBED_COLOR,
     columns: Literal[1, 2] | None = None,
+    accent_edge: DailyLevelUpAccentEdge = DailyLevelUpAccentEdge.TOP,
 ) -> bytes:
     """Renders up to 30 daily character level-ups into a 1-column or 2-column dark-card PNG graphic."""
     resolved_columns = resolve_levelup_column_count(row_count=len(rows), columns=columns)
     layout = _get_layout_spec(columns=resolved_columns)
 
     width = layout.image_width
-    rows_top = DAILY_LEVELUP_TOP_ACCENT_HEIGHT + DAILY_LEVELUP_TOP_PADDING
+    top_accent_height = DAILY_LEVELUP_ACCENT_HEIGHT if accent_edge is DailyLevelUpAccentEdge.TOP else 0
+    bottom_accent_height = DAILY_LEVELUP_ACCENT_HEIGHT if accent_edge is DailyLevelUpAccentEdge.BOTTOM else 0
+    rows_top = top_accent_height + DAILY_LEVELUP_TOP_PADDING
     rows_per_col = len(rows) if resolved_columns == 1 else math.ceil(len(rows) / 2)
     rows_height = rows_per_col * layout.row_height
-    height = rows_top + rows_height + DAILY_LEVELUP_BOTTOM_PADDING
+    bottom_top = rows_top + rows_height
+    bottom_accent_top = bottom_top + DAILY_LEVELUP_BOTTOM_PADDING
+    height = bottom_accent_top + bottom_accent_height
 
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
 
-    # Top accent bar tinted with the server's configured embed color.
-    draw.rectangle((0, 0, width - 1, DAILY_LEVELUP_TOP_ACCENT_HEIGHT - 1), fill=accent_rgba(embed_color=embed_color))
+    # Top accent bar tinted with the server's configured embed color on the first (or only) card.
+    if top_accent_height > 0:
+        draw.rectangle((0, 0, width - 1, top_accent_height - 1), fill=accent_rgba(embed_color=embed_color))
 
-    # Top frame padding strip separating the accent bar from the first row.
-    draw.rectangle((0, DAILY_LEVELUP_TOP_ACCENT_HEIGHT, width - 1, rows_top - 1), fill=COLOR_CARD_HEADER_BG)
+    # Top frame padding strip separating the top edge or accent bar from the first row.
+    draw.rectangle((0, top_accent_height, width - 1, rows_top - 1), fill=COLOR_CARD_HEADER_BG)
     draw.line((0, rows_top - 1, width - 1, rows_top - 1), fill=COLOR_CARD_ROW_DIVIDER, width=1)
 
     # Draw alternating full-width row stripes first so both columns share clean horizontal dividers.
@@ -430,6 +458,7 @@ def render_daily_levelup_png(
             row=row,
             avatar=avatar_lookup.get(str(row.user_id)),
             layout=layout,
+            rows_top=rows_top,
             row_index=row_index,
             col_index=col_index,
             display_font=display_font,
@@ -438,7 +467,6 @@ def render_daily_levelup_png(
         )
 
     # Subtle vertical divider separating the left and right columns in 2-column mode.
-    bottom_top = rows_top + rows_height
     if resolved_columns == 2:
         draw.line(
             (layout.column_width, rows_top, layout.column_width, bottom_top - 1),
@@ -447,8 +475,15 @@ def render_daily_levelup_png(
         )
 
     # Bottom frame padding strip so rounded bottom corners never clip text or avatars.
-    draw.rectangle((0, bottom_top, width - 1, height - 1), fill=COLOR_CARD_HEADER_BG)
+    draw.rectangle((0, bottom_top, width - 1, bottom_accent_top - 1), fill=COLOR_CARD_HEADER_BG)
     draw.line((0, bottom_top, width - 1, bottom_top), fill=COLOR_CARD_ROW_DIVIDER, width=1)
+
+    # Bottom accent bar tinted with the server's configured embed color on the last card of a multi-page post.
+    if bottom_accent_height > 0:
+        draw.rectangle(
+            (0, bottom_accent_top, width - 1, height - 1),
+            fill=accent_rgba(embed_color=embed_color),
+        )
 
     apply_rounded_card_frame(
         canvas=canvas,
@@ -473,6 +508,7 @@ async def build_daily_levelup_image_file(
     page: int = 0,
     filename: str | None = None,
     columns: Literal[1, 2] | None = None,
+    accent_edge: DailyLevelUpAccentEdge = DailyLevelUpAccentEdge.TOP,
 ) -> discord.File | None:
     """Downloads row avatars concurrently and renders a daily level-up table `discord.File`."""
     if page < 0:
@@ -506,6 +542,7 @@ async def build_daily_levelup_image_file(
             avatars=avatars,
             embed_color=embed_color,
             columns=resolved_columns,
+            accent_edge=accent_edge,
         )
     except Exception:
         logger.warning("Failed to render daily level-up PNG graphic", exc_info=True)

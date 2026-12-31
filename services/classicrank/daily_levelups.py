@@ -75,6 +75,7 @@ from views.classicrank.levelup_image import (
     DailyLevelUpRow,
     build_daily_levelup_filename,
     build_daily_levelup_image_file,
+    resolve_levelup_accent_edge,
 )
 
 logger = logging.getLogger(__name__)
@@ -520,22 +521,17 @@ def build_daily_levelup_embed(
     message: str | None,
     embed_color: int,
     image_filename: str,
-    page: int = 0,
-    total_pages: int = 1,
     source_recorded_at: datetime | None = None,
     include_header: bool = True,
 ) -> discord.Embed:
     """Builds the Discord embed for one page of a guild daily level-up announcement."""
-    if total_pages < 1:
-        raise ValueError("total_pages must be positive")
-    if page < 0 or page >= total_pages:
-        raise ValueError("page must satisfy 0 <= page < total_pages")
-
     if include_header:
         description = _resolve_daily_levelup_description(message=message)
         # Embed footers do not render clickable links, so append ClassicRank attribution to description.
         if source_recorded_at is not None:
-            description = f"{description}\n\n{format_classicrank_source_footer(timestamp=source_recorded_at)}"
+            description = (
+                f"{description}\n\n{format_classicrank_source_footer(timestamp=source_recorded_at, include_time=False)}"
+            )
         embed = discord.Embed(
             title=DAILY_LEVELUP_EMBED_TITLE,
             description=description,
@@ -546,8 +542,6 @@ def build_daily_levelup_embed(
         embed = discord.Embed(color=embed_color)
 
     embed.set_image(url=f"attachment://{image_filename}")
-    if total_pages > 1:
-        embed.set_footer(text=f"Page {page + 1}/{total_pages}")
     return embed
 
 
@@ -568,12 +562,14 @@ async def _render_daily_levelup_pages(
 
     for page_index, page_rows in enumerate(pages):
         filename = build_daily_levelup_filename(page=page_index)
+        accent_edge = resolve_levelup_accent_edge(page=page_index, total_pages=total_pages)
         image_file = await build_daily_levelup_image_file(
             rows=page_rows,
             embed_color=embed_color,
             page=page_index,
             filename=filename,
             columns=columns,
+            accent_edge=accent_edge,
         )
         # Abort the entire post if Pillow fails to render a table PNG so we never send an empty card.
         if image_file is None:
@@ -589,8 +585,6 @@ async def _render_daily_levelup_pages(
             message=message,
             embed_color=embed_color,
             image_filename=filename,
-            page=page_index,
-            total_pages=total_pages,
             source_recorded_at=source_recorded_at,
             include_header=(page_index == 0),
         )
