@@ -117,10 +117,10 @@ async def test_get_user_character_by_name_normalizes_returns_match_and_validates
     assert select_by_name_mock.await_count == 3
 
 
-async def test_get_user_characters_cache_scope_isolates_across_client_generations(monkeypatch: pytest.MonkeyPatch):
-    gen = 1
+async def test_get_user_characters_cache_scope_isolates_across_db_lifecycle_ids(monkeypatch: pytest.MonkeyPatch):
+    lifecycle_id = 1
     monkeypatch.setattr(client, "is_client_initialized", lambda: True)
-    monkeypatch.setattr(client, "get_client_generation", lambda: gen)
+    monkeypatch.setattr(client, "get_db_lifecycle_id", lambda: lifecycle_id)
 
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     first_chars = [UserCharacter(id=1, user_id=222, name="Alpha", normalized_name="alpha", created_at=t0)]
@@ -132,7 +132,7 @@ async def test_get_user_characters_cache_scope_isolates_across_client_generation
     assert [c.name for c in loaded_1] == ["Alpha"]
     assert select_mock.await_count == 1
 
-    gen = 2
+    lifecycle_id = 2
     loaded_2 = await get_user_characters(user_id=222)
     assert [c.name for c in loaded_2] == ["Beta"]
     assert select_mock.await_count == 2

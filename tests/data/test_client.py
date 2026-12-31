@@ -25,7 +25,7 @@ from data.client import (
     DatabaseNotInitializedError,
     UnsupportedPostgreSQLVersionError,
     close_client,
-    get_client_generation,
+    get_db_lifecycle_id,
     get_engine,
     get_session,
     get_session_factory,
@@ -540,8 +540,8 @@ async def test_close_client_noop_disposes_and_resets_even_on_error():
     assert is_client_initialized() is False
 
 
-async def test_client_generation_increments_on_init_and_close():
-    start_gen = get_client_generation()
+async def test_db_lifecycle_id_increments_on_init_and_close():
+    start_lifecycle_id = get_db_lifecycle_id()
     mock_engine = MagicMock()
     mock_engine.dispose = AsyncMock()
 
@@ -550,15 +550,15 @@ async def test_client_generation_increments_on_init_and_close():
         patch("data.client.async_sessionmaker", return_value=MagicMock()),
     ):
         init_client("postgresql://user:pass@localhost:5432/grouchibot")
-        after_init = get_client_generation()
-        assert after_init == start_gen + 1
+        after_init = get_db_lifecycle_id()
+        assert after_init == start_lifecycle_id + 1
 
         # Subsequent init_client while initialized is a no-op
         init_client("postgresql://user:pass@localhost:5432/grouchibot")
-        assert get_client_generation() == after_init
+        assert get_db_lifecycle_id() == after_init
 
     await close_client()
-    assert get_client_generation() == after_init + 1
+    assert get_db_lifecycle_id() == after_init + 1
     assert data_client._engine is None
 
 

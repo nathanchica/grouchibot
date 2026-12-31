@@ -137,15 +137,15 @@ async def test_get_user_availability_caching_bypass_and_generation_scope(monkeyp
     assert select_mock.await_count == 2
 
     # Generation isolation
-    gen = 1
+    lifecycle_id = 1
     monkeypatch.setattr(client, "is_client_initialized", lambda: True)
-    monkeypatch.setattr(client, "get_client_generation", lambda: gen)
+    monkeypatch.setattr(client, "get_db_lifecycle_id", lambda: lifecycle_id)
     clear_user_availability_cache()
     loaded_1 = await get_user_availability(user_id=222)
     assert loaded_1.has_weekly_windows is True
     assert select_mock.await_count == 3
 
-    gen = 2
+    lifecycle_id = 2
     select_mock.side_effect = [None]
     loaded_2 = await get_user_availability(user_id=222)
     assert loaded_2.is_empty is True

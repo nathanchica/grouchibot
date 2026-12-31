@@ -6,7 +6,7 @@ from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.client import ClientCacheScope
+from data.client import DbLifecycleState
 from data.common.cache import AuthoritativeCache, ScopedGlobalMutation
 from data.common.cache_mutations import run_cached_global_transaction, update_through_cache
 from data.common.retry import run_read
@@ -91,7 +91,7 @@ _user_timeout_cache: AuthoritativeCache[int, _ServerTimeoutsEntry] = Authoritati
 
 
 def is_user_timeout_cache_loaded() -> bool:
-    """Returns True when the authoritative startup timeout cache is populated for the active client scope."""
+    """Returns True when the authoritative startup timeout cache is populated for the active DB lifecycle state."""
     return _user_timeout_cache.is_loaded()
 
 
@@ -187,13 +187,13 @@ async def get_cached_server_timeouts(*, server_id: int, curr_time: datetime) -> 
 def put_cached_user_timeout(
     *,
     timeout: UserTimeout,
-    scope: ClientCacheScope | None = None,
+    lifecycle_state: DbLifecycleState | None = None,
 ) -> bool:
     """Updates an authoritative or already-cached fallback server timeout map with `timeout`."""
     return _user_timeout_cache.update_if_cached(
         timeout.server_id,
         updater=lambda current: _with_user_timeout(current, timeout=timeout),
-        scope=scope,
+        lifecycle_state=lifecycle_state,
     )
 
 
@@ -201,26 +201,26 @@ def delete_cached_user_timeout(
     *,
     server_id: int,
     user_id: int,
-    scope: ClientCacheScope | None = None,
+    lifecycle_state: DbLifecycleState | None = None,
 ) -> bool:
     """Removes `user_id` from an authoritative or already-cached fallback server timeout map."""
     return _user_timeout_cache.update_if_cached(
         server_id,
         updater=lambda current: _without_user_timeout(current, user_id=user_id),
-        scope=scope,
+        lifecycle_state=lifecycle_state,
     )
 
 
 def peek_cached_expired_user_timeouts(
     *,
     curr_time: datetime,
-    scope: ClientCacheScope | None = None,
+    lifecycle_state: DbLifecycleState | None = None,
 ) -> list[tuple[int, int]]:
     """Returns sorted `(server_id, user_id)` pairs for cached timeouts expired at or before `curr_time`."""
     resolved_curr_time = ensure_utc_datetime(curr_time)
     expired: list[tuple[int, int]] = []
-    # Read active-scope entries without mutating cache state or clearing inflight markers.
-    for server_id, entry in _user_timeout_cache.peek_active_entries(scope=scope):
+    # Read active lifecycle state entries without mutating cache state or clearing inflight markers.
+    for server_id, entry in _user_timeout_cache.peek_active_entries(lifecycle_state=lifecycle_state):
         for user_id, item in entry.timeouts.items():
             if item.expires_at <= resolved_curr_time:
                 expired.append((server_id, user_id))
@@ -231,9 +231,9 @@ def peek_cached_expired_user_timeouts(
 def prune_cached_expired_user_timeouts(
     *,
     curr_time: datetime,
-    scope: ClientCacheScope | None = None,
+    lifecycle_state: DbLifecycleState | None = None,
 ) -> int:
-    """Removes expired timeout entries across active-scope cached server maps."""
+    """Removes expired timeout entries across active lifecycle state cached server maps."""
     resolved_curr_time = ensure_utc_datetime(curr_time)
     pruned = 0
 
@@ -243,23 +243,23 @@ def prune_cached_expired_user_timeouts(
         pruned += removed
         return updated
 
-    _user_timeout_cache.transform_active_entries(updater=_prune_entry, scope=scope)
+    _user_timeout_cache.transform_active_entries(updater=_prune_entry, lifecycle_state=lifecycle_state)
     return pruned
 
 
 def invalidate_user_timeout_cache(
     *,
     server_id: int,
-    scope: ClientCacheScope | None = None,
+    lifecycle_state: DbLifecycleState | None = None,
 ) -> bool:
     """Marks `server_id` dirty (or drops fallback entry) so the next read refreshes from Postgres."""
-    return _user_timeout_cache.invalidate(server_id, scope=scope)
+    return _user_timeout_cache.invalidate(server_id, lifecycle_state=lifecycle_state)
 
 
-def clear_user_timeout_cache(*, scope: ClientCacheScope | None = None) -> None:
+def clear_user_timeout_cache(*, lifecycle_state: DbLifecycleState | None = None) -> None:
     """Clears all authoritative and fallback server timeout cache entries."""
     global _loaded_at
-    if _user_timeout_cache.clear(scope=scope):
+    if _user_timeout_cache.clear(lifecycle_state=lifecycle_state):
         _loaded_at = None
 
 
@@ -320,6 +320,6 @@ async def prune_expired_user_timeouts_through_cache(
         _user_timeout_cache,
         operation=operation,
         on_commit=_on_commit,
-        on_ambiguous_error=lambda scope: clear_user_timeout_cache(scope=scope),
+        on_ambiguous_error=lambda lifecycle_state: clear_user_timeout_cache(lifecycle_state=lifecycle_state),
         idempotent=idempotent,
     )

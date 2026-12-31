@@ -23,8 +23,8 @@ _user_availability_cache: AsyncTTLCache[_CacheKey, UserAvailabilitySnapshot] = A
 
 
 def _make_cache_key(*, user_id: int) -> _CacheKey:
-    initialized, generation = client.get_client_cache_scope()
-    return (initialized, generation, user_id)
+    initialized, db_lifecycle_id = client.get_db_lifecycle_state()
+    return (initialized, db_lifecycle_id, user_id)
 
 
 async def get_cached_user_availability(*, user_id: int) -> UserAvailabilitySnapshot:
@@ -60,20 +60,20 @@ def peek_cached_user_availability(*, user_id: int) -> UserAvailabilitySnapshot |
 
 
 def invalidate_user_availability_cache(*, user_id: int) -> bool:
-    """Invalidates the cached `UserAvailabilitySnapshot` entry for `user_id` in the active client scope."""
+    """Invalidates the cached `UserAvailabilitySnapshot` entry for `user_id` in the active DB lifecycle state."""
     return _user_availability_cache.invalidate(_make_cache_key(user_id=user_id))
 
 
 def invalidate_users_availability_cache(*, user_ids: Iterable[int]) -> int:
     """Invalidates cached `UserAvailabilitySnapshot` entries for all unique `user_ids`."""
-    initialized, generation = client.get_client_cache_scope()
+    initialized, db_lifecycle_id = client.get_db_lifecycle_state()
     invalidated = 0
     for user_id in dict.fromkeys(user_ids):
-        if _user_availability_cache.invalidate((initialized, generation, user_id)):
+        if _user_availability_cache.invalidate((initialized, db_lifecycle_id, user_id)):
             invalidated += 1
     return invalidated
 
 
 def clear_user_availability_cache() -> None:
-    """Clears all cached user availability entries across all scopes."""
+    """Clears all cached user availability entries across all DB lifecycle states."""
     _user_availability_cache.clear()
