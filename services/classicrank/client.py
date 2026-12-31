@@ -35,8 +35,6 @@ from data.classicrank.validators import (
 )
 from data.common.validators import (
     normalize_http_url,
-    validate_non_negative_float,
-    validate_positive_float,
 )
 from services.classicrank.constants import (
     CLASSICRANK_API_KEY_ENV_VAR,
@@ -64,7 +62,7 @@ from services.classicrank.types import (
     ClassicRankGuildSearchResult,
 )
 from utils.constants import MAX_BIGINT, MIN_BIGINT
-from utils.validation import is_strict_int
+from utils.validation import is_strict_number, require_non_negative_float, require_positive_float, require_positive_int
 
 _UNSAFE_UNICODE_CATEGORIES: Final[frozenset[str]] = frozenset({"Cc", "Cf", "Cs"})
 _FORBIDDEN_NAME_CHARS: Final[frozenset[str]] = frozenset({"/", "\\", "?", "#", ",", "%"})
@@ -229,8 +227,10 @@ def _parse_guild_name(*, value: object) -> str | None:
 
 
 def _parse_optional_non_negative_float(*, value: object) -> float | None:
+    if not is_strict_number(value):
+        return None
     try:
-        return validate_non_negative_float(value=value, name="value")
+        return require_non_negative_float(value=value, name="value")
     except ValueError:
         return None
 
@@ -495,10 +495,8 @@ def split_classicrank_batch_chunks(
     """Splits character names into chunks bounded by both name count and percent-encoded query byte length."""
     if isinstance(names, str | bytes):
         raise ValueError("names must be a sequence of character names")
-    if not is_strict_int(batch_limit) or batch_limit <= 0:
-        raise ValueError("batch_limit must be a positive integer")
-    if not is_strict_int(max_query_bytes) or max_query_bytes <= 0:
-        raise ValueError("max_query_bytes must be a positive integer")
+    require_positive_int(value=batch_limit, name="batch_limit")
+    require_positive_int(value=max_query_bytes, name="max_query_bytes")
 
     chunks: list[list[str]] = []
     current_chunk: list[str] = []
@@ -542,23 +540,20 @@ class ClassicRankClient:
             raise ValueError("base_url must be non-empty")
 
         normalized_world = normalize_classicrank_world(world=world)
-        validated_timeout = validate_positive_float(value=timeout_seconds, name="timeout_seconds")
-        validated_chunk_delay = validate_non_negative_float(
+        validated_timeout = require_positive_float(value=timeout_seconds, name="timeout_seconds")
+        validated_chunk_delay = require_non_negative_float(
             value=batch_chunk_delay_seconds,
             name="batch_chunk_delay_seconds",
         )
-        if not is_strict_int(max_query_bytes) or max_query_bytes <= 0:
-            raise ValueError("max_query_bytes must be a positive integer")
+        require_positive_int(value=max_query_bytes, name="max_query_bytes")
 
         resolved_api_key = get_classicrank_api_key(api_key)
         if batch_limit is None:
             resolved_batch_limit = (
                 CLASSICRANK_PARTNER_BATCH_LIMIT if resolved_api_key is not None else CLASSICRANK_FREE_BATCH_LIMIT
             )
-        elif not is_strict_int(batch_limit) or batch_limit <= 0:
-            raise ValueError("batch_limit must be a positive integer")
         else:
-            resolved_batch_limit = batch_limit
+            resolved_batch_limit = require_positive_int(value=batch_limit, name="batch_limit")
 
         self._base_url = normalized_base_url
         self._world = normalized_world

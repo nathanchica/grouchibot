@@ -66,7 +66,7 @@ from utils.discord import (
 from utils.lock import KeyedAsyncLock
 from utils.perms import get_missing_channel_permissions, has_any_role
 from utils.user import ResolvedUserProfile, resolve_member_profile
-from utils.validation import is_plain_date
+from utils.validation import is_strict_int, require_plain_date, require_positive_int
 from views.classicrank.formatting import format_classicrank_source_footer
 from views.classicrank.levelup_image import (
     DAILY_LEVELUP_EMBED_TITLE,
@@ -159,9 +159,7 @@ def _resolve_target_day(*, curr_time: datetime, utc_day: date | None) -> date:
     """Returns `utc_day` after strict plain-date validation, defaulting to `curr_time`'s UTC date."""
     if utc_day is None:
         return curr_time.date()
-    if not is_plain_date(utc_day):
-        raise ValueError("utc_day must be a date (not a datetime)")
-    return utc_day
+    return require_plain_date(value=utc_day, name="utc_day")
 
 
 def _resolve_daily_levelup_context(
@@ -403,8 +401,7 @@ def _paginate_levelup_rows(
     page_size: int = DAILY_LEVELUP_PAGE_SIZE,
 ) -> tuple[tuple[DailyLevelUpRow, ...], ...]:
     """Splits level-up rows sequentially, filling each card up to `page_size` rows before starting the next card."""
-    if page_size <= 0:
-        raise ValueError("page_size must be positive")
+    require_positive_int(value=page_size, name="page_size")
     if not rows:
         return ()
 
@@ -890,9 +887,9 @@ async def post_guild_daily_levelups(
 def _resolve_positive_member_id(*, member: object) -> int:
     """Validates and extracts the invoking admin's positive Discord user ID."""
     member_id = getattr(member, "id", None)
-    if isinstance(member_id, bool) or not isinstance(member_id, int) or member_id <= 0:
+    if not is_strict_int(member_id):
         raise ValueError("member.id must be a positive integer")
-    return member_id
+    return require_positive_int(value=member_id, name="member.id")
 
 
 def _build_sample_levelup_rows(*, member: object, member_id: int) -> tuple[DailyLevelUpRow, ...]:

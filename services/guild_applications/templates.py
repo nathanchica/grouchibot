@@ -10,7 +10,7 @@ from typing import Final
 
 from services.guild_applications.template_errors import PreferredNameError
 from utils.text import clean_multiline, has_visible_chars, normalize_multiline, normalize_single_line
-from utils.validation import is_datetime, is_strict_int
+from utils.validation import is_datetime, require_non_negative_int, require_positive_int
 
 MAX_TEMPLATE_LENGTH: Final[int] = 1_000
 DEFAULT_WELCOME_TEMPLATE: Final[str] = "Welcome to {guild}, {user}!"
@@ -81,18 +81,6 @@ class _TemplateToken:
     text: str
 
 
-def _validate_positive_int(*, value: int, field_name: str) -> None:
-    """Ensures a value is a positive non-bool integer."""
-    if not is_strict_int(value) or value <= 0:
-        raise ValueError(f"{field_name} must be a positive integer")
-
-
-def _validate_non_negative_int(*, value: int, field_name: str) -> None:
-    """Ensures a value is a non-negative non-bool integer."""
-    if not is_strict_int(value) or value < 0:
-        raise ValueError(f"{field_name} must be a non-negative integer")
-
-
 def _normalize_optional_single_line(*, text: str | None) -> str | None:
     """Normalizes an optional string to a single visible line, preserving None."""
     return normalize_single_line(text=text) if text is not None else None
@@ -117,7 +105,7 @@ def _to_utc(*, timestamp: datetime, field_name: str) -> datetime:
 
 def _resolve_template_values(*, context: TemplateContext) -> dict[str, str | None]:
     """Validates template context fields and maps placeholder names to single-pass values."""
-    _validate_positive_int(value=context.user_id, field_name="user_id")
+    require_positive_int(value=context.user_id, name="user_id")
     normalized_guild = normalize_single_line(text=context.guild_name)
     if normalized_guild is None:
         raise ValueError("guild_name must contain visible characters")
@@ -379,17 +367,17 @@ def build_application_thread_name(
     guild_fallback_id: int | None = None,
 ) -> str:
     """Builds a channel-safe lowercase thread name within Discord's 100-character limit."""
-    _validate_positive_int(value=applicant_user_id, field_name="applicant_user_id")
+    require_positive_int(value=applicant_user_id, name="applicant_user_id")
     user_slug = _slugify_thread_part(text=applicant_username) or f"user-{applicant_user_id}"
 
     if guild_name is None:
         if guild_fallback_id is not None:
-            _validate_positive_int(value=guild_fallback_id, field_name="guild_fallback_id")
+            require_positive_int(value=guild_fallback_id, name="guild_fallback_id")
         return user_slug[:DISCORD_THREAD_NAME_MAX_LENGTH].rstrip("-")
 
     if guild_fallback_id is None:
         raise ValueError("guild_fallback_id is required when guild_name is provided")
-    _validate_positive_int(value=guild_fallback_id, field_name="guild_fallback_id")
+    require_positive_int(value=guild_fallback_id, name="guild_fallback_id")
 
     guild_slug = _slugify_thread_part(text=guild_name) or f"guild-{guild_fallback_id}"
     # Reserve 1 character for the separating hyphen between username and guild name.
@@ -411,9 +399,9 @@ def build_transcript_filename(
     guild_fallback_id: int | None = None,
 ) -> str:
     """Builds a sanitized `.txt` transcript filename using the UTC submission date."""
-    _validate_positive_int(value=applicant_user_id, field_name="applicant_user_id")
+    require_positive_int(value=applicant_user_id, name="applicant_user_id")
     if guild_fallback_id is not None:
-        _validate_positive_int(value=guild_fallback_id, field_name="guild_fallback_id")
+        require_positive_int(value=guild_fallback_id, name="guild_fallback_id")
 
     utc_submitted_at = _to_utc(timestamp=submitted_at, field_name="submitted_at")
     date_str = utc_submitted_at.strftime("%Y-%m-%d")
@@ -440,13 +428,13 @@ def render_transcript_text(
 ) -> str:
     """Renders a clean UTF-8 LF `.txt` transcript from persisted application snapshots."""
     # Phase 1: Validate required metadata and entry integrity.
-    _validate_positive_int(value=metadata.applicant_user_id, field_name="metadata.applicant_user_id")
+    require_positive_int(value=metadata.applicant_user_id, name="metadata.applicant_user_id")
     guild_name = normalize_single_line(text=metadata.guild_name)
     if guild_name is None:
         raise ValueError("metadata.guild_name must contain visible characters")
 
     if metadata.character_level is not None:
-        _validate_non_negative_int(value=metadata.character_level, field_name="metadata.character_level")
+        require_non_negative_int(value=metadata.character_level, name="metadata.character_level")
 
     submitted_utc = (
         _to_utc(timestamp=metadata.submitted_at, field_name="metadata.submitted_at")
@@ -464,7 +452,7 @@ def render_transcript_text(
 
     seen_numbers: set[int] = set()
     for entry in entries:
-        _validate_positive_int(value=entry.question_number, field_name="entry.question_number")
+        require_positive_int(value=entry.question_number, name="entry.question_number")
         if entry.question_number in seen_numbers:
             raise ValueError(f"entries contains duplicate question number {entry.question_number}")
         seen_numbers.add(entry.question_number)

@@ -8,9 +8,9 @@ from typing import Final
 
 import discord
 
-from data.common.validators import validate_positive_float
 from services.common import resolve_now
 from utils.discord import GuildLookupStatus, resolve_cached_guild
+from utils.validation import require_positive_float
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +103,7 @@ def will_retry_fit_in_grace_window(
     retry_backoff_seconds: float,
 ) -> bool:
     """Returns True when sleeping `retry_backoff_seconds` from `curr_time` finishes before `grace_end`."""
-    validated_backoff = validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
+    validated_backoff = require_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
     utc_time = resolve_now(curr_time=curr_time)
     grace_end_utc = resolve_now(curr_time=grace_end)
     return (utc_time + timedelta(seconds=validated_backoff)) < grace_end_utc
@@ -118,7 +118,7 @@ def compute_utc_grace_sleep_seconds(
     grace_window: timedelta = DAILY_UTC_GRACE_WINDOW,
 ) -> float:
     """Computes sleep duration until either the next grace-window retry or next UTC 00:00:01."""
-    validated_backoff = validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
+    validated_backoff = require_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
     validated_window = validate_grace_window(grace_window=grace_window)
     started_utc = resolve_now(curr_time=started_at)
     finished_utc = resolve_now(curr_time=finished_at)

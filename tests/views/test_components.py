@@ -183,7 +183,7 @@ def test_build_user_allowed_mentions() -> None:
     assert [obj.id for obj in custom_capped.users] == [101, 202]
 
     for bad_max in (0, -1, True):
-        with pytest.raises(ValueError, match="max_mentions must be positive"):
+        with pytest.raises(ValueError, match="max_mentions must be a positive integer"):
             build_user_allowed_mentions(user_ids=(101,), max_mentions=bad_max)
 
     with pytest.raises(ValueError, match="cannot exceed"):

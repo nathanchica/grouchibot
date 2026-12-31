@@ -16,11 +16,9 @@ from services.availability.types import (
     OverrideAvailabilityWindow,
     RawLocalWindow,
     RawOverrideWindow,
-    require_plain_date,
-    require_positive_int,
     validate_override_window_bounds,
 )
-from utils.validation import is_strict_int
+from utils.validation import is_strict_int, require_plain_date, require_positive_int
 
 
 class OverrideSpanExceedsDayError(ValueError):

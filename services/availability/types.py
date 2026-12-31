@@ -55,7 +55,7 @@ from data.availability.types import (
 from data.common.validators import ensure_utc_datetime
 from utils.lock import KeyedAsyncLock
 from utils.timezone import TimezoneInfo
-from utils.validation import is_plain_date, is_strict_int
+from utils.validation import require_plain_date, require_strict_int
 
 NOON_MINUTE: Final[int] = MINUTES_PER_DAY // 2
 SECONDS_PER_DAY: Final[int] = MINUTES_PER_DAY * 60
@@ -118,38 +118,6 @@ def coerce_zoneinfo(*, timezone: str | ZoneInfo) -> ZoneInfo:
     raise ValueError("timezone must be a valid IANA timezone name or ZoneInfo")
 
 
-def require_plain_int(*, value: int, name: str) -> int:
-    """Validates that `value` is a non-boolean `int` and returns it."""
-    # Reject non-int values and bool (a subclass of int) at runtime for unchecked callers.
-    if not is_strict_int(value):
-        raise ValueError(f"{name} must be an integer")
-    return value
-
-
-def require_positive_int(*, value: int, name: str) -> int:
-    """Validates that `value` is a non-boolean positive `int` (`> 0`) and returns it."""
-    int_val = require_plain_int(value=value, name=name)
-    if int_val <= 0:
-        raise ValueError(f"{name} must be positive, got {int_val}")
-    return int_val
-
-
-def require_non_negative_int(*, value: int, name: str) -> int:
-    """Validates that `value` is a non-boolean non-negative `int` (`>= 0`) and returns it."""
-    int_val = require_plain_int(value=value, name=name)
-    if int_val < 0:
-        raise ValueError(f"{name} must be non-negative, got {int_val}")
-    return int_val
-
-
-def require_plain_date(*, value: date, name: str) -> date:
-    """Validates that `value` is a `date` (not a `datetime`) and returns it."""
-    # Reject non-date values and datetime (a subclass of date) at runtime for unchecked callers.
-    if not is_plain_date(value):
-        raise ValueError(f"{name} must be a date")
-    return value
-
-
 def _validate_slot_granularity(*, start: int, end: int) -> None:
     if start % AVAILABILITY_SLOT_MINUTES != 0 or end % AVAILABILITY_SLOT_MINUTES != 0:
         raise ValueError(
@@ -159,7 +127,7 @@ def _validate_slot_granularity(*, start: int, end: int) -> None:
 
 def validate_weekday_index(*, day: int, name: str = "day_of_week") -> int:
     """Validates that `day` is a plain integer weekday index in `0..6`."""
-    day_int = require_plain_int(value=day, name=name)
+    day_int = require_strict_int(value=day, name=name)
     if not (0 <= day_int < DAYS_PER_WEEK):
         raise ValueError(f"{name} must be in 0..{DAYS_PER_WEEK - 1}, got {day_int}")
     return day_int
@@ -172,8 +140,8 @@ def _validate_window_bounds(
     end_minute: int,
 ) -> tuple[int, int, int]:
     day = validate_weekday_index(day=day_of_week, name="day_of_week")
-    start = require_plain_int(value=start_minute, name="start_minute")
-    end = require_plain_int(value=end_minute, name="end_minute")
+    start = require_strict_int(value=start_minute, name="start_minute")
+    end = require_strict_int(value=end_minute, name="end_minute")
     if not (0 <= start < MINUTES_PER_DAY):
         raise ValueError(f"start_minute must be in 0..{MINUTES_PER_DAY - 1}, got {start}")
     return day, start, end
@@ -234,8 +202,8 @@ class GroupedDaySchedule:
 
 def validate_override_window_bounds(*, start_minute: int, end_minute: int) -> tuple[int, int]:
     """Validates canonical override window bounds, 24h max duration, and 30-minute granularity."""
-    start = require_plain_int(value=start_minute, name="start_minute")
-    end = require_plain_int(value=end_minute, name="end_minute")
+    start = require_strict_int(value=start_minute, name="start_minute")
+    end = require_strict_int(value=end_minute, name="end_minute")
     if not (0 <= start < MINUTES_PER_DAY):
         raise ValueError(f"start_minute must be in 0..{MINUTES_PER_DAY - 1}, got {start}")
     if not (start < end <= MAX_OVERRIDE_END_MINUTE):
@@ -254,8 +222,8 @@ class RawOverrideWindow:
     end_minute: int
 
     def __post_init__(self) -> None:
-        start = require_plain_int(value=self.start_minute, name="start_minute")
-        end = require_plain_int(value=self.end_minute, name="end_minute")
+        start = require_strict_int(value=self.start_minute, name="start_minute")
+        end = require_strict_int(value=self.end_minute, name="end_minute")
         if not (0 <= start < MINUTES_PER_DAY):
             raise ValueError(f"start_minute must be in 0..{MINUTES_PER_DAY - 1}, got {start}")
         if not (0 <= end <= MAX_OVERRIDE_END_MINUTE):
@@ -338,8 +306,8 @@ class ProjectedDisplayWindow:
     end_minute: int
 
     def __post_init__(self) -> None:
-        start = require_plain_int(value=self.start_minute, name="start_minute")
-        end = require_plain_int(value=self.end_minute, name="end_minute")
+        start = require_strict_int(value=self.start_minute, name="start_minute")
+        end = require_strict_int(value=self.end_minute, name="end_minute")
         if not (0 <= start < end <= MINUTES_PER_DAY):
             raise ValueError(f"Expected 0 <= start_minute < end_minute <= {MINUTES_PER_DAY}, got ({start}, {end})")
 

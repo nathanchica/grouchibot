@@ -874,7 +874,7 @@ def test_unregistered_members_formatting_helpers() -> None:
         == "`100` [Alice](https://discord.com/users/101)"
     )
     for bad_max_len in (0, -1, True):
-        with pytest.raises(ValueError, match="max_length must be positive"):
+        with pytest.raises(ValueError, match="max_length must be a positive integer"):
             format_unregistered_member_row(user_id=101, display_name="Alice", max_name_length=bad_max_len)
 
     assert format_unregistered_members_body(entries=(), empty_text="Empty") == "Empty"
@@ -907,7 +907,7 @@ def test_unregistered_members_formatting_helpers() -> None:
     assert "\u2014" not in three_digit_body
 
     for bad_start in (0, -1, True):
-        with pytest.raises(ValueError, match="start_index must be positive"):
+        with pytest.raises(ValueError, match="start_index must be a positive integer"):
             format_unregistered_members_body(entries=(), empty_text="Empty", start_index=bad_start)
 
 

@@ -33,7 +33,7 @@ from utils.interactions import (
     send_ephemeral_notice,
 )
 from utils.user import resolve_display_names
-from utils.validation import is_strict_int
+from utils.validation import require_positive_int
 from views.components import build_paginated_card_items, edit_view_from_interaction, safe_edit_layout_view
 from views.context import ViewContext, ViewContextMixin
 from views.formatting import format_select_option_text, sanitize_db_error_message
@@ -296,8 +296,7 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
         dispatcher: RotationEffectDispatcher | None = None,
         timeout: float = ROTATION_VIEW_TIMEOUT_SECONDS,
     ) -> None:
-        if not is_strict_int(page_size) or page_size <= 0:
-            raise ValueError("page_size must be a positive integer")
+        require_positive_int(value=page_size, name="page_size")
         if mode == "roster" and roster_page is None:
             raise ValueError("roster_page is required when mode='roster'")
         if mode == "team":

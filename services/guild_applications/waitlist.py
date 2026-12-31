@@ -7,7 +7,7 @@ from typing import Final
 
 from services.guild_applications.waitlist_errors import WaitlistError
 from utils.text import normalize_single_line
-from utils.validation import is_strict_int
+from utils.validation import is_strict_int, require_non_negative_int, require_positive_int, require_strict_int
 
 MAX_WAITLIST_SIZE: Final[int] = 100
 MAX_LIVE_THREAD_POSITION_UPDATES: Final[int] = 25
@@ -26,8 +26,8 @@ class WaitlistEntry:
     position: int
 
     def __post_init__(self) -> None:
-        _validate_positive_int(value=self.application_id, field_name="application_id")
-        _validate_positive_int(value=self.position, field_name="position")
+        require_positive_int(value=self.application_id, name="application_id")
+        require_positive_int(value=self.position, name="position")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -39,9 +39,9 @@ class WaitlistPositionChange:
     new_position: int
 
     def __post_init__(self) -> None:
-        _validate_positive_int(value=self.application_id, field_name="application_id")
-        _validate_positive_int(value=self.old_position, field_name="old_position")
-        _validate_positive_int(value=self.new_position, field_name="new_position")
+        require_positive_int(value=self.application_id, name="application_id")
+        require_positive_int(value=self.old_position, name="old_position")
+        require_positive_int(value=self.new_position, name="new_position")
         if self.old_position == self.new_position:
             raise ValueError("old_position and new_position must differ")
 
@@ -58,9 +58,9 @@ class WaitlistDiff:
     live_update_threshold: int = MAX_LIVE_THREAD_POSITION_UPDATES
 
     def __post_init__(self) -> None:
-        _validate_non_negative_int(value=self.previous_total, field_name="previous_total")
-        _validate_non_negative_int(value=self.new_total, field_name="new_total")
-        _validate_non_negative_int(value=self.live_update_threshold, field_name="live_update_threshold")
+        require_non_negative_int(value=self.previous_total, name="previous_total")
+        require_non_negative_int(value=self.new_total, name="new_total")
+        require_non_negative_int(value=self.live_update_threshold, name="live_update_threshold")
 
     @property
     def affected_count(self) -> int:
@@ -128,18 +128,6 @@ class WaitlistCompactionResult:
 
     entries: tuple[WaitlistEntry, ...]
     diff: WaitlistDiff
-
-
-def _validate_positive_int(*, value: int, field_name: str) -> None:
-    """Ensures a value is a positive non-bool integer."""
-    if not is_strict_int(value) or value <= 0:
-        raise ValueError(f"{field_name} must be a positive integer")
-
-
-def _validate_non_negative_int(*, value: int, field_name: str) -> None:
-    """Ensures a value is a non-negative non-bool integer."""
-    if not is_strict_int(value) or value < 0:
-        raise ValueError(f"{field_name} must be a non-negative integer")
 
 
 def _validate_waitlist_snapshot(
@@ -264,7 +252,7 @@ def calculate_waitlist_diff(
     live_update_threshold: int = MAX_LIVE_THREAD_POSITION_UPDATES,
 ) -> WaitlistDiff:
     """Calculates added, removed, and shifted waitlist positions between two snapshots."""
-    _validate_non_negative_int(value=live_update_threshold, field_name="live_update_threshold")
+    require_non_negative_int(value=live_update_threshold, name="live_update_threshold")
     sorted_before = _validate_waitlist_snapshot(entries=before, require_contiguous=False, max_size=None)
     sorted_after = _validate_waitlist_snapshot(entries=after, require_contiguous=False, max_size=None)
     return _build_waitlist_diff(
@@ -284,7 +272,7 @@ def append_to_waitlist(
     # Phase 1: Validate inputs and current waitlist integrity.
     if not is_strict_int(max_size) or max_size < _MIN_WAITLIST_POSITION or max_size > MAX_WAITLIST_SIZE:
         raise ValueError(f"max_size must be an integer between {_MIN_WAITLIST_POSITION} and {MAX_WAITLIST_SIZE}")
-    _validate_positive_int(value=application_id, field_name="application_id")
+    require_positive_int(value=application_id, name="application_id")
     sorted_before = _validate_waitlist_snapshot(entries=entries, require_contiguous=True, max_size=max_size)
 
     # Phase 2: Reject duplicate membership before checking capacity so full waitlists report duplicates clearly.
@@ -329,10 +317,9 @@ def reorder_waitlist(
 ) -> WaitlistReorderResult:
     """Moves a waitlisted application to `target_position` and shifts intermediate entries across 1..N."""
     # Phase 1: Validate inputs and contiguous waitlist snapshot.
-    _validate_positive_int(value=application_id, field_name="application_id")
-    if not is_strict_int(target_position):
-        raise ValueError("target_position must be an integer")
-    _validate_non_negative_int(value=live_update_threshold, field_name="live_update_threshold")
+    require_positive_int(value=application_id, name="application_id")
+    require_strict_int(value=target_position, name="target_position")
+    require_non_negative_int(value=live_update_threshold, name="live_update_threshold")
     sorted_before = _validate_waitlist_snapshot(
         entries=entries,
         require_contiguous=True,
@@ -401,8 +388,8 @@ def remove_from_waitlist(
 ) -> WaitlistRemovalResult:
     """Removes a waitlisted application and compacts the remaining entries to contiguous positions 1..(N-1)."""
     # Phase 1: Validate inputs and contiguous waitlist snapshot.
-    _validate_positive_int(value=application_id, field_name="application_id")
-    _validate_non_negative_int(value=live_update_threshold, field_name="live_update_threshold")
+    require_positive_int(value=application_id, name="application_id")
+    require_non_negative_int(value=live_update_threshold, name="live_update_threshold")
     sorted_before = _validate_waitlist_snapshot(
         entries=entries,
         require_contiguous=True,
@@ -441,7 +428,7 @@ def compact_waitlist(
     live_update_threshold: int = MAX_LIVE_THREAD_POSITION_UPDATES,
 ) -> WaitlistCompactionResult:
     """Renumbers a potentially gapped waitlist snapshot in ascending position order to 1..N."""
-    _validate_non_negative_int(value=live_update_threshold, field_name="live_update_threshold")
+    require_non_negative_int(value=live_update_threshold, name="live_update_threshold")
     sorted_before = _validate_waitlist_snapshot(
         entries=entries,
         require_contiguous=False,

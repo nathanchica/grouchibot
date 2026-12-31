@@ -51,7 +51,6 @@ from services.availability.types import (
     UpdateAvailabilityPauseResult,
     UserAvailabilityState,
     WeeklyAvailabilityWindow,
-    require_positive_int,
 )
 from services.common import authorize_server_admin, resolve_action_now, resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
@@ -61,7 +60,7 @@ from utils.lock import KeyedAsyncLock
 from utils.metrics import increment_metric
 from utils.timezone import TimezoneInfo, get_timezone_info
 from utils.user import is_bot_or_system_user, is_guild_chunked
-from utils.validation import is_strict_int
+from utils.validation import is_strict_int, require_positive_int
 
 logger = logging.getLogger(__name__)
 

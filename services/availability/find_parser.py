@@ -46,9 +46,9 @@ from services.availability.types import (
     ParsedFindTime,
     Weekday,
     coerce_zoneinfo,
-    require_positive_int,
 )
 from utils.duration import DurationErrorCode, InvalidDurationError, parse_duration
+from utils.validation import require_positive_int
 
 _ISSUE_TO_FIND_REASON: Final[dict[AvailabilityParseIssueCode, AvailabilityFindTimeReason]] = {
     AvailabilityParseIssueCode.AMBIGUOUS_NUMERIC_DATE: AvailabilityFindTimeReason.AMBIGUOUS_NUMERIC_DATE,

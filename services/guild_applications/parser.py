@@ -7,7 +7,7 @@ from typing import Final
 
 from services.guild_applications.parser_errors import AnswerLengthViolation, AnswerParseError
 from utils.text import clean_multiline, has_visible_chars, normalize_multiline, normalize_single_line
-from utils.validation import is_strict_int
+from utils.validation import is_strict_int, require_positive_int, require_strict_int
 
 MAX_SCANNED_MESSAGES: Final[int] = 500
 MAX_ANSWER_LENGTH: Final[int] = 4_000
@@ -57,12 +57,6 @@ def _parse_question_number(*, raw_digits: str, question_count: int) -> int:
     if len(stripped) > _MAX_PARSED_QUESTION_NUMBER_DIGITS:
         return question_count + 1
     return int(stripped)
-
-
-def _validate_question_count(*, question_count: int) -> None:
-    """Ensures question_count is a positive non-bool integer."""
-    if not is_strict_int(question_count) or question_count < 1:
-        raise ValueError("question_count must be a positive integer")
 
 
 def _validate_scan_limit(
@@ -177,9 +171,9 @@ def _parse_messages(
     """Shared scanner and validator for initial submissions and post-submission revisions."""
     # Phase 1: Validate inputs and enforce the 500-message history cap before author filtering
     # so bot and admin messages still count toward the scan ceiling.
-    _validate_question_count(question_count=question_count)
-    if applicant_user_id is not None and not is_strict_int(applicant_user_id):
-        raise ValueError("applicant_user_id must be an integer")
+    require_positive_int(value=question_count, name="question_count")
+    if applicant_user_id is not None:
+        require_strict_int(value=applicant_user_id, name="applicant_user_id")
     _validate_scan_limit(
         messages=messages,
         scanned_message_count=scanned_message_count,

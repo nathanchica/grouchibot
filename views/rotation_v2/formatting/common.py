@@ -16,7 +16,7 @@ from data.rotation_v2.constants import (
 from data.server_config.constants import DEFAULT_EMBED_COLOR
 from services.rotation_v2.constants import MAX_TEAM_SLOTS
 from utils.text import escape_discord_text, format_bounded_discord_text, format_discord_timestamp
-from utils.validation import is_strict_int
+from utils.validation import require_non_negative_int, require_positive_int
 from views.formatting import format_pagination_footer
 
 ROTATION_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
@@ -105,8 +105,7 @@ def format_rotation_slot_label(
 
 def format_rotation_block_duration(*, block_count: int) -> str:
     """Formats a positive count of 30-minute blocks concisely (e.g. `30m`, `1h`, `1h 30m`, `18h`)."""
-    if not is_strict_int(block_count) or block_count <= 0:
-        raise ValueError("block_count must be a positive integer")
+    require_positive_int(value=block_count, name="block_count")
     total_minutes = block_count * BLOCK_DURATION_MINUTES
     hours, minutes = divmod(total_minutes, 60)
     parts: list[str] = []
@@ -119,8 +118,7 @@ def format_rotation_block_duration(*, block_count: int) -> str:
 
 def format_rotation_duration_seconds(*, seconds: int) -> str:
     """Formats a positive duration in seconds concisely (e.g. `45s`, `30m`, `1h 30m`)."""
-    if not is_strict_int(seconds) or seconds <= 0:
-        raise ValueError("seconds must be a positive integer")
+    require_positive_int(value=seconds, name="seconds")
     if seconds < 60:
         return f"{seconds}s"
     total_minutes = seconds // 60
@@ -135,8 +133,7 @@ def format_rotation_duration_seconds(*, seconds: int) -> str:
 
 def format_rotation_playtime_seconds(*, seconds: int) -> str:
     """Formats cumulative playtime seconds compactly (e.g. `0m`, `<1m`, `45m`, `3h 15m`, `12h`)."""
-    if not is_strict_int(seconds) or seconds < 0:
-        raise ValueError("seconds must be a non-negative integer")
+    require_non_negative_int(value=seconds, name="seconds")
     if seconds == 0:
         return "0m"
     if seconds < 60:

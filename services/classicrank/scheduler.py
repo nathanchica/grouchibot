@@ -16,7 +16,6 @@ from data.classicrank.queries import (
 )
 from data.classicrank.validators import normalize_classicrank_world
 from data.client import is_client_initialized
-from data.common.validators import validate_positive_float
 from data.daily_levelup.models import ServerDailyLevelupConfig
 from data.daily_levelup.queries import get_active_daily_levelup_configs
 from data.user_characters.models import UserCharacter
@@ -56,6 +55,7 @@ from services.classicrank.scheduler_common import (
     will_retry_fit_in_grace_window,
 )
 from services.common import resolve_now
+from utils.validation import require_positive_float
 
 logger = logging.getLogger(__name__)
 
@@ -345,7 +345,7 @@ async def run_daily_levelup_pass(
 ) -> DailyLevelupPassResult:
     """Runs one grace-window daily history capture and pending per-server announcement delivery pass."""
     validated_window = validate_grace_window(grace_window=grace_window)
-    validated_backoff = validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
+    validated_backoff = require_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
     normalized_world = normalize_classicrank_world(world=world)
 
     utc_time = resolve_now(curr_time=curr_time) if curr_time is not None else resolve_loop_now(now_fn=now_fn)
@@ -559,7 +559,7 @@ async def run_daily_levelup_loop(
 ) -> None:
     """Runs daily ClassicRank history capture and level-up posts at 00:00 UTC with startup grace catch-up."""
     validated_window = validate_grace_window(grace_window=grace_window)
-    validated_backoff = validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
+    validated_backoff = require_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
     normalized_world = normalize_classicrank_world(world=world)
     last_completed_capture_day: date | None = None
     unrecorded_sent_posts: tuple[UnrecordedDailyLevelupPost, ...] = ()

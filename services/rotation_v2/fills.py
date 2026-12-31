@@ -66,7 +66,7 @@ from services.rotation_v2.grid import (
     resolve_fill_ping_target_block,
 )
 from services.rotation_v2.scheduling import resolve_candidates_for_snapshot
-from utils.validation import is_enum_member, is_strict_int
+from utils.validation import is_enum_member, require_positive_int
 
 _FILL_PING_INTERVAL_DELTA: Final[timedelta] = timedelta(minutes=FILL_PING_INTERVAL_MINUTES)
 _FAIRNESS_WINDOW_DELTA: Final[timedelta] = timedelta(days=PLAYTIME_FAIRNESS_WINDOW_DAYS)
@@ -107,8 +107,7 @@ class FillRankingTarget:
         frozen_pinged = frozenset(self.already_pinged_user_ids)
         for uid in frozen_pinged:
             validate_positive_snowflake(value=uid, field_name="already_pinged_user_id")
-        if not is_strict_int(self.batch_size) or self.batch_size < 1:
-            raise ValueError("batch_size must be a positive integer")
+        require_positive_int(value=self.batch_size, name="batch_size")
         object.__setattr__(self, "excluded_user_ids", frozen_excluded)
         object.__setattr__(self, "already_pinged_user_ids", frozen_pinged)
 

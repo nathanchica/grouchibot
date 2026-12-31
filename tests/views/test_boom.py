@@ -138,7 +138,7 @@ def test_render_boom_avatar_png_handles_synthetic_wide_tall_and_transparent_over
 
     bad_overlay_sizes: tuple[Any, ...] = (20.5, float("nan"))
     for bad_overlay_size in bad_overlay_sizes:
-        with pytest.raises(ValueError, match="max_overlay_size must be positive"):
+        with pytest.raises(ValueError, match="max_overlay_size must be a positive integer"):
             _render_boom_avatar_png(avatar=avatar, max_overlay_size=bad_overlay_size)
 
 
@@ -172,9 +172,9 @@ async def test_build_boom_avatar_file_happy_path_and_failures(tmp_path: Path, ca
     with patch("views.boom.fetch_member_avatar_image", new=AsyncMock()) as mock_fetch:
         bad_sizes: tuple[Any, ...] = (0, -1, True, 128.5, float("nan"))
         for bad_size in bad_sizes:
-            with pytest.raises(ValueError, match="avatar_size must be positive"):
+            with pytest.raises(ValueError, match="avatar_size must be a positive integer"):
                 await build_boom_avatar_file(member=member, avatar_size=bad_size)
-            with pytest.raises(ValueError, match="max_overlay_size must be positive"):
+            with pytest.raises(ValueError, match="max_overlay_size must be a positive integer"):
                 await build_boom_avatar_file(member=member, max_overlay_size=bad_size)
         with pytest.raises(ValueError, match=f"avatar_size must not exceed {AVATAR_MAX_ASSET_SIZE}"):
             await build_boom_avatar_file(member=member, avatar_size=AVATAR_MAX_ASSET_SIZE + 1)

@@ -4,9 +4,9 @@ import math
 import discord
 
 from services.user_characters.types import UnregisteredServerMemberEntry, UnregisteredServerMembersSnapshot
+from utils.validation import require_positive_int
 from views.components import build_paginated_card_items, edit_view_from_interaction, safe_edit_layout_view
 from views.context import ViewContext, ViewContextMixin
-from views.formatting import require_positive_int
 from views.interaction_auth import defer_and_authorize_admin_interaction
 from views.user_characters.formatting import (
     UNREGISTERED_MEMBERS_PAGE_SIZE,

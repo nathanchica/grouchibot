@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Final
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime, validate_positive_float
+from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.constants import WAKE_KIND_PRIORITY, RotationWakeKind
 from data.rotation_v2.protocols import RotationUnitOfWorkFactory
 from data.rotation_v2.types import NextWakeDescriptor
@@ -31,7 +31,7 @@ from services.rotation_v2.scheduler.types import (
     WakeDispatchCallback,
 )
 from services.rotation_v2.sticky import StickyBoardStoreProtocol
-from utils.validation import is_strict_int
+from utils.validation import require_non_negative_int, require_positive_float, require_positive_int
 
 logger = logging.getLogger(__name__)
 
@@ -160,28 +160,26 @@ class RotationWakeScheduler:
         max_no_change_streak: int = DEFAULT_MAX_NO_CHANGE_STREAK,
         max_startup_recovery_retries: int = DEFAULT_MAX_STARTUP_RECOVERY_RETRIES,
     ) -> None:
-        validated_uninit = validate_positive_float(
+        validated_uninit = require_positive_float(
             value=uninitialized_retry_seconds,
             name="uninitialized_retry_seconds",
         )
-        validated_initial_backoff = validate_positive_float(
+        validated_initial_backoff = require_positive_float(
             value=initial_error_backoff_seconds,
             name="initial_error_backoff_seconds",
         )
-        validated_max_backoff = validate_positive_float(
+        validated_max_backoff = require_positive_float(
             value=max_error_backoff_seconds,
             name="max_error_backoff_seconds",
         )
         if validated_max_backoff < validated_initial_backoff:
             raise ValueError("max_error_backoff_seconds must be at least initial_error_backoff_seconds")
-        validated_sleep_slice = validate_positive_float(
+        validated_sleep_slice = require_positive_float(
             value=max_sleep_slice_seconds,
             name="max_sleep_slice_seconds",
         )
-        if not is_strict_int(max_no_change_streak) or max_no_change_streak < 1:
-            raise ValueError("max_no_change_streak must be a positive integer")
-        if not is_strict_int(max_startup_recovery_retries) or max_startup_recovery_retries < 0:
-            raise ValueError("max_startup_recovery_retries must be a non-negative integer")
+        require_positive_int(value=max_no_change_streak, name="max_no_change_streak")
+        require_non_negative_int(value=max_startup_recovery_retries, name="max_startup_recovery_retries")
 
         self._membership_provider = membership_provider
         self._wait_until_ready_fn = wait_until_ready_fn

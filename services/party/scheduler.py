@@ -5,7 +5,8 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Final
 
-from data.common.validators import ensure_utc_datetime, validate_positive_float
+from data.common.validators import ensure_utc_datetime
+from utils.validation import require_positive_float
 
 logger = logging.getLogger(__name__)
 
@@ -49,17 +50,17 @@ class PartyExpirationScheduler:
         max_error_backoff_seconds: float = DEFAULT_MAX_ERROR_BACKOFF_SECONDS,
         max_sleep_slice_seconds: float = DEFAULT_MAX_SLEEP_SLICE_SECONDS,
     ) -> None:
-        validated_initial_backoff = validate_positive_float(
+        validated_initial_backoff = require_positive_float(
             value=initial_error_backoff_seconds,
             name="initial_error_backoff_seconds",
         )
-        validated_max_backoff = validate_positive_float(
+        validated_max_backoff = require_positive_float(
             value=max_error_backoff_seconds,
             name="max_error_backoff_seconds",
         )
         if validated_max_backoff < validated_initial_backoff:
             raise ValueError("max_error_backoff_seconds must be at least initial_error_backoff_seconds")
-        validated_sleep_slice = validate_positive_float(
+        validated_sleep_slice = require_positive_float(
             value=max_sleep_slice_seconds,
             name="max_sleep_slice_seconds",
         )

@@ -14,7 +14,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageOps, UnidentifiedImageError
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from utils.cache import AsyncTTLCache
 from utils.metrics import increment_metric
-from utils.validation import is_strict_int
+from utils.validation import require_positive_int
 
 logger = logging.getLogger(__name__)
 
@@ -51,8 +51,7 @@ def _build_circle_mask(*, size: int) -> Image.Image:
 
 def validate_avatar_size(*, size: int, name: str = "size", max_size: int | None = AVATAR_MAX_ASSET_SIZE) -> None:
     """Validates that `size` is a positive non-bool int within `max_size`."""
-    if not is_strict_int(size) or size <= 0:
-        raise ValueError(f"{name} must be positive")
+    require_positive_int(value=size, name=name)
     if max_size is not None and size > max_size:
         raise ValueError(f"{name} must not exceed {max_size}")
 

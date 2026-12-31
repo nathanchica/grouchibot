@@ -8,7 +8,6 @@ from uuid import UUID
 
 import discord
 
-from data.common.validators import validate_positive_float
 from data.rotation_v2.constants import RotationStatus
 from data.rotation_v2.protocols import RotationUnitOfWorkFactory
 from data.rotation_v2.types import RotationRecord
@@ -26,7 +25,7 @@ from services.rotation_v2.sticky import (
 )
 from utils.lock import KeyedAsyncLock
 from utils.types import UNSET
-from utils.validation import is_strict_int
+from utils.validation import is_strict_int, require_positive_float
 from views.rotation_v2.common import resolve_rotation_embed_color
 from views.rotation_v2.shift_views import build_sticky_board_view
 
@@ -58,7 +57,7 @@ class StickyBoardPublisher:
         self._bot = bot
         self._sticky_store = sticky_store if sticky_store is not None else get_sticky_board_store()
         self._uow_factory = uow_factory
-        self._debounce_seconds = validate_positive_float(value=debounce_seconds, name="debounce_seconds")
+        self._debounce_seconds = require_positive_float(value=debounce_seconds, name="debounce_seconds")
         self._on_channel_unreachable = on_channel_unreachable
         self._locks: KeyedAsyncLock[UUID] = KeyedAsyncLock()
         self._pending_reposts: dict[UUID, asyncio.Task[None]] = {}

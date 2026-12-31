@@ -21,7 +21,7 @@ from data.classicrank.validators import (
     normalize_classicrank_world,
 )
 from data.client import is_client_initialized
-from data.common.validators import ensure_utc_datetime, validate_positive_float
+from data.common.validators import ensure_utc_datetime
 from data.guild_roster_watch.models import ServerGuildRosterWatchConfig
 from data.guild_roster_watch.mutations import create_guild_roster_watch_post
 from data.guild_roster_watch.queries import (
@@ -62,6 +62,7 @@ from services.classicrank.scheduler_common import (
 )
 from services.common import resolve_now
 from services.server_config.guild_roster_watch import is_guild_roster_watch_enabled
+from utils.validation import require_positive_float
 
 logger = logging.getLogger(__name__)
 
@@ -508,7 +509,7 @@ async def run_guild_roster_watch_pass(
 ) -> GuildRosterWatchPassResult:
     """Runs one grace-window guild roster capture and pending per-server departure delivery pass."""
     validated_window = validate_grace_window(grace_window=grace_window)
-    validated_backoff = validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
+    validated_backoff = require_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
     normalized_world = normalize_classicrank_world(world=world)
 
     utc_time = resolve_now(curr_time=curr_time) if curr_time is not None else resolve_loop_now(now_fn=now_fn)
@@ -855,7 +856,7 @@ async def run_guild_roster_watch_loop(
 ) -> None:
     """Runs daily ClassicRank guild roster capture and departure alerts at 00:00 UTC with grace catch-up."""
     validated_window = validate_grace_window(grace_window=grace_window)
-    validated_backoff = validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
+    validated_backoff = require_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
     normalized_world = normalize_classicrank_world(world=world)
     unrecorded_sent_posts: tuple[UnrecordedGuildRosterWatchPost, ...] = ()
     known_missing_day: date | None = None

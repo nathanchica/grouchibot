@@ -35,8 +35,8 @@ from data.common.validators import (
     normalize_nfc_name,
     normalize_nfc_name_key,
     normalize_single_line,
-    validate_non_negative_float,
 )
+from utils.validation import is_strict_number, require_non_negative_float
 
 _WORLD_REGEX = re.compile(CLASSICRANK_WORLD_PATTERN)
 _UNSAFE_GUILD_NAME_UNICODE_CATEGORIES: Final[frozenset[str]] = frozenset({"Cc", "Cf", "Cs"})
@@ -290,7 +290,9 @@ def _coerce_normalized_guild_name(value: object) -> str:
 
 
 def _coerce_non_negative_finite_float(value: object) -> float:
-    return validate_non_negative_float(value=value, name="value")
+    if not is_strict_number(value):
+        raise ValueError("value must be a non-negative finite number")
+    return require_non_negative_float(value=value, name="value")
 
 
 def _coerce_guild_masters(value: object) -> list[object]:

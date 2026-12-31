@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
-from data.common.validators import validate_positive_float, validate_positive_snowflake
+from data.common.validators import validate_positive_snowflake
 from data.rotation_v2.protocols import RotationChannelCacheProtocol, RotationUnitOfWorkFactory
 from services.rotation_v2.effects import RotationEffectDispatcher
 from services.rotation_v2.eligibility import SchedulingCandidateLoaderProtocol
@@ -29,7 +29,7 @@ from services.rotation_v2.hooks.types import (
     WaitUntilReadyFn,
 )
 from services.rotation_v2.hooks.user_updates import reconcile_user_update
-from utils.validation import is_strict_int
+from utils.validation import require_non_negative_int, require_positive_float
 
 logger = logging.getLogger(__name__)
 
@@ -108,23 +108,21 @@ class RotationHookWorker:
         self._character_warmup_fn = character_warmup_fn
         self._enable_classicrank_warmup = enable_classicrank_warmup
         self._use_cache = use_cache
-        self._uninitialized_retry_seconds = validate_positive_float(
+        self._uninitialized_retry_seconds = require_positive_float(
             value=uninitialized_retry_seconds,
             name="uninitialized_retry_seconds",
         )
-        self._retry_initial_seconds = validate_positive_float(
+        self._retry_initial_seconds = require_positive_float(
             value=retry_initial_seconds,
             name="retry_initial_seconds",
         )
-        self._retry_max_seconds = validate_positive_float(
+        self._retry_max_seconds = require_positive_float(
             value=retry_max_seconds,
             name="retry_max_seconds",
         )
         if self._retry_max_seconds < self._retry_initial_seconds:
             raise ValueError("retry_max_seconds must be at least retry_initial_seconds")
-        if not is_strict_int(max_retries) or max_retries < 0:
-            raise ValueError("max_retries must be a non-negative integer")
-        self._max_retries = max_retries
+        self._max_retries = require_non_negative_int(value=max_retries, name="max_retries")
 
         # Priority queues: departures -> server-config edits -> user updates.
         self._pending_departures: dict[int, set[int]] = {}

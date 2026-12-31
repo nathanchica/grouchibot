@@ -7,8 +7,8 @@ from pydantic import ValidationError
 
 from utils.constants import GENERIC_ERROR
 from utils.interactions import DeferredNoticeMode, send_deferred_ephemeral_notice
-from utils.validation import is_strict_int
-from views.formatting import format_pagination_footer, require_positive_int
+from utils.validation import is_strict_int, require_positive_int
+from views.formatting import format_pagination_footer
 
 logger = logging.getLogger(__name__)
 

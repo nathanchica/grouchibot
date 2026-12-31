@@ -103,7 +103,7 @@ from services.rotation_v2.shift_helpers import (
 )
 from services.rotation_v2.sticky import ClaimableGapDescriptor
 from services.rotation_v2.vacate import VacateBlocksResult, VacateBlocksSpec, vacate_blocks_in_uow
-from utils.validation import is_strict_int
+from utils.validation import require_positive_int
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,8 +144,7 @@ class ClaimSlotResult:
 
 
 def _validate_claim_block_count(*, block_count: int) -> int:
-    if not is_strict_int(block_count) or block_count < 1:
-        raise ValueError("block_count must be a positive integer")
+    require_positive_int(value=block_count, name="block_count")
     if block_count > MAX_SHIFT_BLOCKS:
         raise RotationV2ServiceError.shift_duration_exceeded(max_hours=MAX_SHIFT_DURATION_HOURS)
     return block_count

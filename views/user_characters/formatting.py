@@ -40,8 +40,9 @@ from utils.text import (
     format_code_preview,
     normalize_single_line,
 )
+from utils.validation import require_positive_int
 from views.classicrank.formatting import format_classicrank_source_footer
-from views.formatting import format_user_profile_link, require_positive_int
+from views.formatting import format_user_profile_link
 from views.roster import (
     DEFAULT_ROSTER_PAGE_SIZE,
     ROSTER_VIEW_TIMEOUT_SECONDS,

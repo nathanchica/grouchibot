@@ -1,5 +1,4 @@
 import logging
-import math
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -15,7 +14,12 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from utils.validation import is_strict_int, is_strict_number
+from utils.validation import (
+    is_strict_int,
+    require_non_negative_int,
+    require_positive_float,
+    require_positive_int,
+)
 
 logger = logging.getLogger("grouchibot.data")
 
@@ -133,24 +137,6 @@ def is_neon_pooled_url(url: URL) -> bool:
     return "-pooler" in first_label
 
 
-def _validate_positive_int(value: int, *, name: str) -> int:
-    if not is_strict_int(value) or value <= 0:
-        raise ValueError(f"{name} must be a positive integer.")
-    return value
-
-
-def _validate_non_negative_int(value: int, *, name: str) -> int:
-    if not is_strict_int(value) or value < 0:
-        raise ValueError(f"{name} must be a non-negative integer.")
-    return value
-
-
-def _validate_positive_number(value: float, *, name: str) -> float:
-    if not is_strict_number(value) or not math.isfinite(value) or value <= 0:
-        raise ValueError(f"{name} must be a positive finite number.")
-    return float(value)
-
-
 def init_client(
     database_url: str | None = None,
     *,
@@ -168,12 +154,12 @@ def init_client(
     if _engine is not None:
         return _engine
 
-    validated_pool_size = _validate_positive_int(pool_size, name="pool_size")
-    validated_max_overflow = _validate_non_negative_int(max_overflow, name="max_overflow")
-    validated_pool_timeout = _validate_positive_number(pool_timeout, name="pool_timeout")
-    validated_pool_recycle = _validate_positive_int(pool_recycle, name="pool_recycle")
+    validated_pool_size = require_positive_int(value=pool_size, name="pool_size")
+    validated_max_overflow = require_non_negative_int(value=max_overflow, name="max_overflow")
+    validated_pool_timeout = require_positive_float(value=pool_timeout, name="pool_timeout")
+    validated_pool_recycle = require_positive_int(value=pool_recycle, name="pool_recycle")
     validated_connect_timeout = (
-        _validate_positive_int(connect_timeout, name="connect_timeout") if connect_timeout is not None else None
+        require_positive_int(value=connect_timeout, name="connect_timeout") if connect_timeout is not None else None
     )
 
     raw_url = database_url if database_url is not None else os.getenv(DATABASE_URL_ENV_VAR)

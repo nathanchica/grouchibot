@@ -1,5 +1,4 @@
 import asyncio
-import math
 import time
 from collections.abc import Awaitable, Callable, Hashable, Mapping, Sequence
 from enum import Enum
@@ -7,7 +6,7 @@ from typing import Final, Literal
 
 from cachetools import TTLCache
 
-from utils.validation import is_strict_int, is_strict_number
+from utils.validation import require_positive_float, require_positive_int
 
 
 class _Missing(Enum):
@@ -33,10 +32,8 @@ class AsyncTTLCache[K: Hashable, V]:
         ttl: float,
         timer: Callable[[], float] = time.monotonic,
     ) -> None:
-        if not is_strict_int(maxsize) or maxsize <= 0:
-            raise ValueError("maxsize must be a positive integer")
-        if not is_strict_number(ttl) or not math.isfinite(ttl) or ttl <= 0:
-            raise ValueError("ttl must be positive")
+        require_positive_int(value=maxsize, name="maxsize")
+        require_positive_float(value=ttl, name="ttl")
         self._cache: TTLCache[K, V] = TTLCache(maxsize=maxsize, ttl=ttl, timer=timer)
         self._inflight: dict[K, asyncio.Future[V]] = {}
         self._generation: int = 0

@@ -27,11 +27,12 @@ from data.party.validators import (
     UnsetOrPartyName,
     coerce_party_temp_duration,
 )
-from services.availability.types import AVAILABILITY_FIND_LOOKAHEAD_DAYS, require_positive_int
+from services.availability.types import AVAILABILITY_FIND_LOOKAHEAD_DAYS
 from services.common import ServiceInputModel
 from services.context import GuildContext
 from utils.lock import KeyedAsyncLock
 from utils.types import UNSET
+from utils.validation import require_positive_int
 
 PartyCommandScope = Literal["all", "member", "leader_or_admin"]
 

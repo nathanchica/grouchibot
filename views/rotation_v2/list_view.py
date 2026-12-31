@@ -9,7 +9,7 @@ from data.rotation_v2.types import RotationListPage
 from services.rotation_v2.queries import list_rotations
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
-from utils.validation import is_strict_int
+from utils.validation import require_positive_int
 from views.components import build_paginated_card_items, safe_edit_layout_view
 from views.context import ViewContext, ViewContextMixin
 from views.formatting import sanitize_db_error_message
@@ -55,8 +55,7 @@ class RotationListView(ViewContextMixin, discord.ui.LayoutView):
         interaction: discord.Interaction | None = None,
         timeout: float = ROTATION_VIEW_TIMEOUT_SECONDS,
     ) -> None:
-        if not is_strict_int(list_page.page_size) or list_page.page_size <= 0:
-            raise ValueError("page_size must be a positive integer")
+        require_positive_int(value=list_page.page_size, name="page_size")
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx
         self.list_page = list_page
