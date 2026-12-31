@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
+from PIL import Image
 
 from data.classicrank.models import (
     ClassicRankCharacterRecord,
@@ -38,8 +39,14 @@ from services.classicrank.types import (
     ClassicRankLookupResult,
     ClassicRankLookupSource,
 )
+from tests.views.helpers import rgba_pixel
 from utils.lock import KeyedAsyncLock
-from views.classicrank.levelup_image import DAILY_LEVELUP_EMBED_TITLE
+from views.card_image import COLOR_CARD_HEADER_BG
+from views.classicrank.levelup_image import (
+    DAILY_LEVELUP_EMBED_TITLE,
+    DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH,
+    DailyLevelUpAccentEdge,
+)
 
 
 def _make_character(
@@ -827,9 +834,7 @@ async def test_post_guild_daily_levelups_single_and_multipage_embeds_and_attachm
     sent_embed = sent_kwargs["embeds"][0]
     sent_file = sent_kwargs["files"][0]
     assert sent_embed.title == DAILY_LEVELUP_EMBED_TITLE
-    expected_source_footer = (
-        f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) ({curr_time.strftime('%Y-%m-%d %H:%M UTC')})"
-    )
+    expected_source_footer = f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) ({curr_time.strftime('%Y-%m-%d')})"
     assert sent_embed.description == f"{DEFAULT_DAILY_LEVELUP_MESSAGE}\n\n{expected_source_footer}"
     assert sent_embed.color.value == 0x33AAFF
     assert sent_embed.image.url == "attachment://daily_levelups_p1.png"
@@ -886,13 +891,24 @@ async def test_post_guild_daily_levelups_single_and_multipage_embeds_and_attachm
     assert page1_embed.title == DAILY_LEVELUP_EMBED_TITLE
     assert page1_embed.description == f"Big gains today!\n\n{expected_source_footer}"
     assert page1_embed.image.url == "attachment://daily_levelups_p1.png"
-    assert page1_embed.footer.text == "Page 1/2"
+    assert page1_embed.footer.text is None
     assert page1_file.filename == "daily_levelups_p1.png"
     assert page2_embed.title is None
     assert page2_embed.description is None
     assert page2_embed.image.url == "attachment://daily_levelups_p2.png"
-    assert page2_embed.footer.text == "Page 2/2"
+    assert page2_embed.footer.text is None
     assert page2_file.filename == "daily_levelups_p2.png"
+    with Image.open(page1_file.fp) as p1_img:
+        assert rgba_pixel(p1_img, x=DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH // 2, y=2) == (0x33, 0xAA, 0xFF, 255)
+        assert rgba_pixel(p1_img, x=DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH // 2, y=p1_img.height - 3) == COLOR_CARD_HEADER_BG
+    with Image.open(page2_file.fp) as p2_img:
+        assert rgba_pixel(p2_img, x=DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH // 2, y=2) == COLOR_CARD_HEADER_BG
+        assert rgba_pixel(p2_img, x=DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH // 2, y=p2_img.height - 3) == (
+            0x33,
+            0xAA,
+            0xFF,
+            255,
+        )
     create_post_mock.assert_awaited_once_with(
         server_id=111,
         utc_day=today,
@@ -1573,7 +1589,7 @@ async def test_build_daily_levelup_preview_sample_and_live_diff_without_db_write
     monkeypatch.setattr(daily_levelups, "get_daily_levelup_post_server_ids", post_server_ids_mock)
     monkeypatch.setattr(daily_levelups, "get_embed_color", AsyncMock(return_value=0x336699))
 
-    render_calls: list[tuple[tuple[object, ...], int | None]] = []
+    render_calls: list[tuple[tuple[object, ...], int | None, DailyLevelUpAccentEdge]] = []
 
     async def _fake_render_image(
         *,
@@ -1582,8 +1598,9 @@ async def test_build_daily_levelup_preview_sample_and_live_diff_without_db_write
         page: int,
         filename: str,
         columns: int | None = None,
+        accent_edge: DailyLevelUpAccentEdge = DailyLevelUpAccentEdge.TOP,
     ) -> MagicMock:
-        render_calls.append((rows, columns))
+        render_calls.append((rows, columns, accent_edge))
         return MagicMock(spec=discord.File, filename=filename)
 
     monkeypatch.setattr(daily_levelups, "build_daily_levelup_image_file", _fake_render_image)
@@ -1606,6 +1623,7 @@ async def test_build_daily_levelup_preview_sample_and_live_diff_without_db_write
     assert sample_none.embed.image.url == "attachment://daily_levelups_p1.png"
     assert sample_none.embed.footer.text is None
     assert sample_none.file.filename == "daily_levelups_p1.png"
+    assert [edge for _, _, edge in render_calls] == [DailyLevelUpAccentEdge.TOP]
 
     # 2. Custom message with no history / zero real level-ups falls back to sample rows showing custom message.
     render_calls.clear()
@@ -1651,16 +1669,54 @@ async def test_build_daily_levelup_preview_sample_and_live_diff_without_db_write
     assert live_preview.is_sample is False
     assert len(live_preview.rows) == 31
     assert live_preview.page_count == 2
-    assert [columns for _, columns in render_calls] == [2, 2]
-    assert [len(call_rows) for call_rows, _ in render_calls] == [30, 1]
-    expected_live_footer = f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-15 00:00 UTC)"
+    assert [columns for _, columns, _ in render_calls] == [2, 2]
+    assert [len(call_rows) for call_rows, _, _ in render_calls] == [30, 1]
+    assert [edge for _, _, edge in render_calls] == [DailyLevelUpAccentEdge.TOP, DailyLevelUpAccentEdge.BOTTOM]
+    expected_live_footer = f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-15)"
     assert live_preview.pages[0].embed.title == DAILY_LEVELUP_EMBED_TITLE
     assert live_preview.pages[0].embed.description == f"Congrats guild <:star:1>!\n\n{expected_live_footer}"
-    assert live_preview.pages[0].embed.footer.text == "Page 1/2"
+    assert live_preview.pages[0].embed.footer.text is None
     assert live_preview.pages[1].embed.title is None
     assert live_preview.pages[1].embed.description is None
-    assert live_preview.pages[1].embed.footer.text == "Page 2/2"
+    assert live_preview.pages[1].embed.footer.text is None
     assert live_preview.pages[1].file.filename == "daily_levelups_p2.png"
+
+    # 3-page preview (61 -> [30, 30, 1]) applies TOP / NONE / BOTTOM accent edges with no page footers.
+    render_calls.clear()
+    members_61 = {
+        idx: _make_member(user_id=idx, display_name=f"Member{idx:02d}", role_ids=(333,)) for idx in range(1, 62)
+    }
+    rows_61 = [
+        _make_user_character(char_id=idx, user_id=idx, name=f"Char{idx:02d}", created_at=curr_time)
+        for idx in range(1, 62)
+    ]
+    today_61 = {
+        f"char{idx:02d}": _make_history_record(name=f"Char{idx:02d}", utc_day=today, level=60 + idx)
+        for idx in range(1, 62)
+    }
+    prior_61 = {
+        f"char{idx:02d}": _make_history_record(name=f"Char{idx:02d}", utc_day=yesterday, level=50)
+        for idx in range(1, 62)
+    }
+    preview_61 = await build_daily_levelup_preview(
+        guild=_make_guild(server_id=111, members=members_61),
+        member=admin,
+        config=config,
+        curr_time=curr_time,
+        registered_rows=rows_61,
+        today_history=today_61,
+        prior_history=prior_61,
+    )
+    assert preview_61 is not None
+    assert preview_61.page_count == 3
+    assert [columns for _, columns, _ in render_calls] == [2, 2, 2]
+    assert [len(call_rows) for call_rows, _, _ in render_calls] == [30, 30, 1]
+    assert [edge for _, _, edge in render_calls] == [
+        DailyLevelUpAccentEdge.TOP,
+        DailyLevelUpAccentEdge.NONE,
+        DailyLevelUpAccentEdge.BOTTOM,
+    ]
+    assert all(page.embed.footer.text is None for page in preview_61.pages)
 
     # Oldest recorded_at among level-up rows is selected, ignoring non-level-up rows.
     t_earliest_non_levelup = datetime(2026, 12, 15, 0, 0, 1, tzinfo=UTC)
@@ -1682,8 +1738,18 @@ async def test_build_daily_levelup_preview_sample_and_live_diff_without_db_write
         "oldgain": _make_history_record(name="OldGain", utc_day=yesterday, level=50),
         "newgain": _make_history_record(name="NewGain", utc_day=yesterday, level=50),
     }
+    mixed_guild = _make_guild(server_id=111, members=mixed_members)
+    mixed_diff = await compute_guild_daily_levelups(
+        guild=mixed_guild,
+        config=config,
+        curr_time=curr_time,
+        registered_rows=mixed_rows,
+        today_history=mixed_today,
+        prior_history=mixed_prior,
+    )
+    assert mixed_diff.source_recorded_at == t_oldest_levelup
     mixed_preview = await build_daily_levelup_preview(
-        guild=_make_guild(server_id=111, members=mixed_members),
+        guild=mixed_guild,
         member=admin,
         config=config,
         curr_time=curr_time,
@@ -1693,7 +1759,7 @@ async def test_build_daily_levelup_preview_sample_and_live_diff_without_db_write
     )
     assert mixed_preview is not None
     assert mixed_preview.is_sample is False
-    expected_oldest_footer = f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-15 01:15 UTC)"
+    expected_oldest_footer = f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-15)"
     assert mixed_preview.pages[0].embed.description == f"Congrats guild <:star:1>!\n\n{expected_oldest_footer}"
 
     # 4. Render failure returns None cleanly.
