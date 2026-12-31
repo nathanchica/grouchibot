@@ -145,7 +145,7 @@ async def save_server_config_through_cache(
     *,
     server_id: int,
     operation: Callable[[AsyncSession], Awaitable[ServerConfig]],
-    idempotent: bool = True,
+    idempotent: bool = False,
 ) -> ServerConfig:
     """Serializes a `server_id` config upsert and stores a detached clone on commit."""
     return await save_through_cache(

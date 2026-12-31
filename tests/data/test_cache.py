@@ -396,12 +396,13 @@ async def test_authoritative_cache_global_mutation_scope_tracks_overlapping_keys
 
     pending_started = asyncio.Event()
     pending_release = asyncio.Event()
+    pending_set_result: list[bool] = []
 
     async def _pending_key_mutation() -> None:
         async with cache.mutation_scope(2) as tx:
             pending_started.set()
             await pending_release.wait()
-            tx.set(_Entry(version=2))
+            pending_set_result.append(tx.set(_Entry(version=2)))
 
     async with cache.global_mutation_scope() as global_tx:
         assert global_tx.scope == (True, 1)
@@ -429,6 +430,8 @@ async def test_authoritative_cache_global_mutation_scope_tracks_overlapping_keys
 
     pending_release.set()
     await pending_task
+    assert pending_set_result == [False]
+    assert cache.peek(2) == (False, None)
 
     # Stale global handle cannot clear, read, or report invalidated keys for a newer scope.
     async with cache.global_mutation_scope() as stale_global:
@@ -557,3 +560,339 @@ async def test_authoritative_cache_update_if_cached_discards_inflight_load(
     auth_release.set()
     assert (await auth_task).version == 2
     assert cache.peek(1) == (False, None)
+
+
+async def test_authoritative_cache_global_invalidation_and_active_scope_abort_load_all():
+    current_scope = [(True, 1)]
+    cache: AuthoritativeCache[int, _Entry] = AuthoritativeCache(
+        default_factory=lambda _key: _Entry(version=0),
+        scope_provider=lambda: current_scope[0],
+    )
+
+    async def _controlled_load(
+        started: asyncio.Event,
+        release: asyncio.Event,
+        payload: dict[int, _Entry],
+    ) -> dict[int, _Entry]:
+        started.set()
+        await release.wait()
+        return payload
+
+    # 1. clear() during an in-flight load_all aborts the snapshot.
+    started = asyncio.Event()
+    release = asyncio.Event()
+    load_task = asyncio.create_task(
+        cache.load_all(loader=lambda: _controlled_load(started, release, {1: _Entry(version=1)}))
+    )
+    await started.wait()
+    assert cache.clear() is True
+    release.set()
+    assert await load_task is False
+    assert cache.is_loaded() is False
+    assert cache.peek(1) == (False, None)
+
+    # 2. Stale-scope clear() does not abort a newer-scope load_all.
+    started.clear()
+    release.clear()
+    current_scope[0] = (True, 2)
+    load_task = asyncio.create_task(
+        cache.load_all(loader=lambda: _controlled_load(started, release, {1: _Entry(version=2)}))
+    )
+    await started.wait()
+    assert cache.clear(scope=(True, 1)) is False
+    release.set()
+    assert await load_task is True
+    assert cache.is_loaded() is True
+    assert cache.peek(1) == (True, _Entry(version=2))
+
+    # 3. global_mutation_scope committing with 0 tainted keys still aborts an in-flight load_all.
+    started.clear()
+    release.clear()
+    load_task = asyncio.create_task(
+        cache.load_all(loader=lambda: _controlled_load(started, release, {1: _Entry(version=3)}))
+    )
+    await started.wait()
+    async with cache.global_mutation_scope() as global_tx:
+        assert global_tx.invalidate_concurrent_mutations() == 0
+    release.set()
+    assert await load_task is False
+    assert cache.peek(1) == (True, _Entry(version=2))
+    assert not cache._active_global_mutations
+
+    # 4. transform_active_entries updating 0 fallback entries still aborts an in-flight load_all.
+    cache.clear()
+    started.clear()
+    release.clear()
+    load_task = asyncio.create_task(
+        cache.load_all(loader=lambda: _controlled_load(started, release, {1: _Entry(version=4)}))
+    )
+    await started.wait()
+    assert cache.transform_active_entries(updater=lambda _entry: None) == 0
+    release.set()
+    assert await load_task is False
+    assert cache.is_loaded() is False
+    assert cache.peek(1) == (False, None)
+
+    # 5. transform_active_entries in authoritative mode cancels an in-flight dirty-key get_or_load.
+    assert await cache.load_all(loader=AsyncMock(return_value={1: _Entry(version=5)})) is True
+    assert cache.invalidate(1) is True
+    reload_started = asyncio.Event()
+    reload_release = asyncio.Event()
+
+    async def _slow_reload() -> _Entry:
+        reload_started.set()
+        await reload_release.wait()
+        return _Entry(version=99)
+
+    reload_task = asyncio.create_task(cache.get_or_load(1, loader=_slow_reload))
+    await reload_started.wait()
+    assert cache.transform_active_entries(updater=lambda _entry: None) == 0
+    reload_release.set()
+    assert (await reload_task).version == 99
+    assert cache.peek(1) == (False, None)
+
+    # 6. load_all finishing while a same-scope global_mutation_scope is still open returns False.
+    started.clear()
+    release.clear()
+    async with cache.global_mutation_scope():
+        load_task = asyncio.create_task(
+            cache.load_all(loader=lambda: _controlled_load(started, release, {1: _Entry(version=6)}))
+        )
+        await started.wait()
+        release.set()
+        assert await load_task is False
+    assert not cache._active_global_mutations
+    assert cache.peek(1) == (False, None)
+
+    # 7. A stale-scope global_mutation_scope (still open or invoking mutators) does not abort newer-scope load_all.
+    started.clear()
+    release.clear()
+    async with cache.global_mutation_scope() as stale_global:
+        current_scope[0] = (True, 3)
+        load_task = asyncio.create_task(
+            cache.load_all(loader=lambda: _controlled_load(started, release, {1: _Entry(version=7)}))
+        )
+        await started.wait()
+        assert stale_global.transform_active_entries(updater=lambda _entry: _Entry(version=99)) == 0
+        assert stale_global.invalidate_concurrent_mutations() == 0
+        assert stale_global.clear() is False
+        release.set()
+        assert await load_task is True
+    assert not cache._active_global_mutations
+    assert cache.is_loaded() is True
+    assert cache.peek(1) == (True, _Entry(version=7))
+
+
+async def test_authoritative_cache_get_or_load_skips_caching_during_same_scope_global_mutation():
+    current_scope = [(True, 1)]
+    cache: AuthoritativeCache[int, _Entry] = AuthoritativeCache(
+        default_factory=lambda _key: _Entry(version=0),
+        scope_provider=lambda: current_scope[0],
+    )
+
+    # 1. Fallback mode: get_or_load finishing while a same-scope global scope is open does not populate cache.
+    async with cache.global_mutation_scope() as global_tx:
+        loaded = await cache.get_or_load(1, loader=AsyncMock(return_value=_Entry(version=1)))
+        assert loaded == _Entry(version=1)
+        assert cache.peek(1) == (False, None)
+        assert global_tx.invalidate_concurrent_mutations() == 0
+    assert cache.peek(1) == (False, None)
+
+    # 2. Pre-existing in-flight get_or_load that finishes after global scope opens also skips caching.
+    read_started = asyncio.Event()
+    read_release = asyncio.Event()
+
+    async def _slow_read() -> _Entry:
+        read_started.set()
+        await read_release.wait()
+        return _Entry(version=2)
+
+    read_task = asyncio.create_task(cache.get_or_load(2, loader=_slow_read))
+    await read_started.wait()
+    async with cache.global_mutation_scope():
+        read_release.set()
+        assert await read_task == _Entry(version=2)
+        assert cache.peek(2) == (False, None)
+    assert cache.peek(2) == (False, None)
+
+    # 3. Authoritative dirty key: neither a loaded value nor a None default clears dirty during global scope.
+    assert await cache.load_all(loader=AsyncMock(return_value={1: _Entry(version=10), 2: _Entry(version=20)})) is True
+    assert cache.invalidate(1) is True
+    assert cache.invalidate(2) is True
+    async with cache.global_mutation_scope():
+        assert await cache.get_or_load(1, loader=AsyncMock(return_value=_Entry(version=11))) == _Entry(version=11)
+        assert await cache.get_or_load(2, loader=AsyncMock(return_value=None)) == _Entry(version=0)
+        assert cache.peek(1) == (False, None)
+        assert cache.peek(2) == (False, None)
+    assert cache.peek(1) == (False, None)
+    assert cache.peek(2) == (False, None)
+
+    # 4. Stale-scope global mutation does not prevent a newer-scope get_or_load from caching.
+    async with cache.global_mutation_scope():
+        current_scope[0] = (True, 2)
+        assert await cache.get_or_load(3, loader=AsyncMock(return_value=_Entry(version=30))) == _Entry(version=30)
+        assert cache.peek(3) == (True, _Entry(version=30))
+    assert not cache._active_global_mutations
+
+    # 5. In-flight get_or_load finishing after global_mutation_scope commits via
+    #    invalidate_concurrent_mutations() and exits returns its loaded value without caching it.
+    read_started.clear()
+    read_release.clear()
+
+    async def _slow_post_commit_read() -> _Entry:
+        read_started.set()
+        await read_release.wait()
+        return _Entry(version=40)
+
+    post_commit_read = asyncio.create_task(cache.get_or_load(4, loader=_slow_post_commit_read))
+    await read_started.wait()
+    async with cache.global_mutation_scope() as global_tx:
+        assert global_tx.invalidate_concurrent_mutations() == 0
+    assert not cache._active_global_mutations
+    read_release.set()
+    assert await post_commit_read == _Entry(version=40)
+    assert cache.peek(4) == (False, None)
+
+
+async def test_authoritative_cache_scoped_key_mutation_rejects_writes_after_global_invalidation():
+    current_scope = [(True, 1)]
+    cache: AuthoritativeCache[int, _Entry] = AuthoritativeCache(
+        default_factory=lambda _key: _Entry(version=0),
+        scope_provider=lambda: current_scope[0],
+    )
+    assert await cache.load_all(loader=AsyncMock(return_value={1: _Entry(version=1), 2: _Entry(version=1)})) is True
+
+    # 1. ScopedKeyMutation.delete() overlapping global invalidate_concurrent_mutations() leaves key dirty.
+    del_started = asyncio.Event()
+    del_release = asyncio.Event()
+    del_results: list[bool] = []
+
+    async def _pending_delete() -> None:
+        async with cache.mutation_scope(1) as tx:
+            del_started.set()
+            await del_release.wait()
+            del_results.append(tx.delete())
+
+    del_task = asyncio.create_task(_pending_delete())
+    await del_started.wait()
+    async with cache.global_mutation_scope() as global_tx:
+        assert global_tx.invalidate_concurrent_mutations() == 1
+    assert cache.peek(1) == (False, None)
+    del_release.set()
+    await del_task
+    assert del_results == [False]
+    assert cache.peek(1) == (False, None)
+
+    # 2. ScopedKeyMutation.update_if_cached() overlapping transform_active_entries() (without
+    #    invalidate_concurrent_mutations) skips updater, invalidates key, and returns False.
+    upd_started = asyncio.Event()
+    upd_release = asyncio.Event()
+    upd_results: list[bool] = []
+    updater_called = False
+
+    def _recording_updater(entry: _Entry) -> _Entry:
+        nonlocal updater_called
+        updater_called = True
+        return _Entry(version=entry.version + 100)
+
+    async def _pending_update() -> None:
+        async with cache.mutation_scope(2) as tx:
+            upd_started.set()
+            await upd_release.wait()
+            upd_results.append(tx.update_if_cached(updater=_recording_updater))
+
+    upd_task = asyncio.create_task(_pending_update())
+    await upd_started.wait()
+    assert cache.transform_active_entries(updater=lambda e: _Entry(version=e.version + 10)) == 1
+    assert cache.peek(2) == (True, _Entry(version=11))
+    upd_release.set()
+    await upd_task
+    assert upd_results == [False]
+    assert updater_called is False
+    assert cache.peek(2) == (False, None)
+
+    # 3. Same-scope clear() overlapping in-flight set() / delete() does not repopulate fallback cache.
+    assert await cache.load_all(loader=AsyncMock(return_value={1: _Entry(version=1), 2: _Entry(version=2)})) is True
+    set_started = asyncio.Event()
+    set_release = asyncio.Event()
+    set_results: list[bool] = []
+
+    async def _pending_set_after_clear() -> None:
+        async with cache.mutation_scope(1) as tx:
+            set_started.set()
+            await set_release.wait()
+            set_results.append(tx.set(_Entry(version=99)))
+            set_results.append(tx.delete())
+
+    set_task = asyncio.create_task(_pending_set_after_clear())
+    await set_started.wait()
+    assert cache.clear() is True
+    set_release.set()
+    await set_task
+    assert set_results == [False, False]
+    assert cache.is_loaded() is False
+    assert cache.peek(1) == (False, None)
+
+    # 4. Stale-scope mutation after scope change + newer-scope global invalidation does not touch newer scope.
+    stale_started = asyncio.Event()
+    stale_release = asyncio.Event()
+    stale_results: list[bool] = []
+
+    async def _stale_scope_mutation() -> None:
+        async with cache.mutation_scope(1) as tx:
+            stale_started.set()
+            await stale_release.wait()
+            stale_results.append(tx.set(_Entry(version=50)))
+            stale_results.append(tx.delete())
+            stale_results.append(tx.update_if_cached(updater=lambda e: _Entry(version=e.version + 1)))
+
+    stale_task = asyncio.create_task(_stale_scope_mutation())
+    await stale_started.wait()
+    current_scope[0] = (True, 2)
+    assert await cache.load_all(loader=AsyncMock(return_value={1: _Entry(version=20)})) is True
+    assert cache.transform_active_entries(updater=lambda e: _Entry(version=e.version + 1)) == 1
+    stale_release.set()
+    await stale_task
+    assert stale_results == [False, False, False]
+    assert cache.peek(1) == (True, _Entry(version=21))
+
+
+async def test_authoritative_cache_scoped_handles_reject_use_after_exit():
+    current_scope = [(True, 1)]
+    cache: AuthoritativeCache[int, _Entry] = AuthoritativeCache(
+        default_factory=lambda _key: _Entry(version=0),
+        scope_provider=lambda: current_scope[0],
+    )
+    assert await cache.load_all(loader=AsyncMock(return_value={1: _Entry(version=1)})) is True
+
+    # 1. ScopedKeyMutation rejects all mutators after mutation_scope exits without altering cache.
+    async with cache.mutation_scope(1) as key_tx:
+        assert key_tx.set(_Entry(version=2)) is True
+
+    assert key_tx.key == 1
+    assert key_tx.scope == (True, 1)
+    with pytest.raises(RuntimeError, match="mutation_scope"):
+        key_tx.set(_Entry(version=99))
+    with pytest.raises(RuntimeError, match="mutation_scope"):
+        key_tx.delete()
+    with pytest.raises(RuntimeError, match="mutation_scope"):
+        key_tx.update_if_cached(updater=lambda e: _Entry(version=e.version + 1))
+    with pytest.raises(RuntimeError, match="mutation_scope"):
+        key_tx.invalidate()
+    assert cache.peek(1) == (True, _Entry(version=2))
+
+    # 2. ScopedGlobalMutation rejects all operations after global_mutation_scope exits without altering cache.
+    async with cache.global_mutation_scope() as global_tx:
+        assert global_tx.peek_active_entries() == [(1, _Entry(version=2))]
+
+    assert global_tx.scope == (True, 1)
+    with pytest.raises(RuntimeError, match="global_mutation_scope"):
+        global_tx.peek_active_entries()
+    with pytest.raises(RuntimeError, match="global_mutation_scope"):
+        global_tx.transform_active_entries(updater=lambda e: _Entry(version=e.version + 1))
+    with pytest.raises(RuntimeError, match="global_mutation_scope"):
+        global_tx.clear()
+    with pytest.raises(RuntimeError, match="global_mutation_scope"):
+        global_tx.invalidate_concurrent_mutations()
+    assert cache.is_loaded() is True
+    assert cache.peek(1) == (True, _Entry(version=2))

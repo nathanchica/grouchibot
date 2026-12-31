@@ -267,7 +267,7 @@ async def save_user_timeout_through_cache(
     *,
     server_id: int,
     operation: Callable[[AsyncSession], Awaitable[UserTimeout]],
-    idempotent: bool = True,
+    idempotent: bool = False,
 ) -> UserTimeout:
     """Serializes a `server_id` timeout upsert and updates the cached server timeout map on commit."""
     return await update_through_cache(

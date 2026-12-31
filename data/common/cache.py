@@ -21,7 +21,7 @@ _MISSING: Final[_Missing] = _Missing.TOKEN
 class ScopedKeyMutation[K: Hashable, V]:
     """Mutation handle bound to one key and scope inside `AuthoritativeCache.mutation_scope`."""
 
-    __slots__ = ("_cache", "_key", "_scope")
+    __slots__ = ("_cache", "_closed", "_global_invalidation_epoch", "_key", "_scope")
 
     def __init__(
         self,
@@ -29,10 +29,28 @@ class ScopedKeyMutation[K: Hashable, V]:
         cache: AuthoritativeCache[K, V],
         key: K,
         scope: ClientCacheScope,
+        global_invalidation_epoch: int,
     ) -> None:
         self._cache = cache
+        self._closed = False
+        self._global_invalidation_epoch = global_invalidation_epoch
         self._key = key
         self._scope = scope
+
+    def _close(self) -> None:
+        self._closed = True
+
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("ScopedKeyMutation cannot be used after its mutation_scope exits")
+
+    def _invalidate_if_globally_superseded(self) -> bool:
+        # A concurrent global invalidation, clear, or transform may have superseded the state
+        # this key mutation observed, so keep the key dirty/evicted instead of writing stale data.
+        if self._cache._global_invalidation_epoch != self._global_invalidation_epoch:
+            self._cache.invalidate(self._key, scope=self._scope)
+            return True
+        return False
 
     @property
     def key(self) -> K:
@@ -45,26 +63,36 @@ class ScopedKeyMutation[K: Hashable, V]:
         return self._scope
 
     def set(self, value: V) -> bool:
-        """Stores `value` for the locked key when the captured scope still matches."""
+        """Stores `value` for the locked key when scope matches and no global invalidation occurred."""
+        self._ensure_open()
+        if self._invalidate_if_globally_superseded():
+            return False
         return self._cache.set(self._key, value=value, scope=self._scope)
 
     def delete(self) -> bool:
-        """Removes the locked key's persisted entry (reverting to default) when scope matches."""
+        """Removes the locked key's persisted entry when scope matches and no global invalidation occurred."""
+        self._ensure_open()
+        if self._invalidate_if_globally_superseded():
+            return False
         return self._cache.delete(self._key, scope=self._scope)
 
     def update_if_cached(self, *, updater: Callable[[V], V | None]) -> bool:
-        """Applies a partial update for the locked key when clean or cached in the captured scope."""
+        """Applies a partial update for the locked key when clean or cached and no global invalidation occurred."""
+        self._ensure_open()
+        if self._invalidate_if_globally_superseded():
+            return False
         return self._cache.update_if_cached(self._key, updater=updater, scope=self._scope)
 
     def invalidate(self) -> bool:
         """Marks the locked key dirty (or evicts its fallback entry) when the captured scope matches."""
+        self._ensure_open()
         return self._cache.invalidate(self._key, scope=self._scope)
 
 
 class ScopedGlobalMutation[K: Hashable, V]:
     """Mutation handle bound to a scope inside `AuthoritativeCache.global_mutation_scope`."""
 
-    __slots__ = ("_cache", "_invalidate_concurrent", "_scope")
+    __slots__ = ("_cache", "_closed", "_invalidate_concurrent", "_scope")
 
     def __init__(
         self,
@@ -74,8 +102,16 @@ class ScopedGlobalMutation[K: Hashable, V]:
         invalidate_concurrent: Callable[[], int],
     ) -> None:
         self._cache = cache
+        self._closed = False
         self._scope = scope
         self._invalidate_concurrent = invalidate_concurrent
+
+    def _close(self) -> None:
+        self._closed = True
+
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("ScopedGlobalMutation cannot be used after its global_mutation_scope exits")
 
     @property
     def scope(self) -> ClientCacheScope:
@@ -84,18 +120,22 @@ class ScopedGlobalMutation[K: Hashable, V]:
 
     def peek_active_entries(self) -> list[tuple[K, V]]:
         """Returns `(key, value)` pairs currently stored in the captured scope without mutating cache."""
+        self._ensure_open()
         return self._cache.peek_active_entries(scope=self._scope)
 
     def transform_active_entries(self, *, updater: Callable[[V], V | None]) -> int:
         """Transforms stored entries in the captured scope, returning how many entries were updated."""
+        self._ensure_open()
         return self._cache.transform_active_entries(updater=updater, scope=self._scope)
 
     def clear(self) -> bool:
         """Clears all authoritative and fallback cache state when the captured scope still matches."""
+        self._ensure_open()
         return self._cache.clear(scope=self._scope)
 
     def invalidate_concurrent_mutations(self) -> int:
-        """Invalidates every key with an overlapping same-scope mutation and returns the count of tainted keys."""
+        """Invalidates in-flight loads and overlapping same-scope key mutations, returning the tainted key count."""
+        self._ensure_open()
         return self._invalidate_concurrent()
 
 
@@ -119,6 +159,8 @@ class AuthoritativeCache[K: Hashable, V]:
         self._fallback: dict[tuple[ClientCacheScope, K], V] = {}
         self._inflight: dict[K, object] = {}
         self._active_mutations: dict[K, ClientCacheScope] = {}
+        self._active_global_mutations: dict[object, ClientCacheScope] = {}
+        self._global_invalidation_epoch: int = 0
         self._global_op_watchers: dict[object, tuple[ClientCacheScope, set[K]]] = {}
 
     def _current_scope(self) -> ClientCacheScope:
@@ -134,6 +176,14 @@ class AuthoritativeCache[K: Hashable, V]:
 
     def _active_mutations_in_scope(self, *, scope: ClientCacheScope) -> set[K]:
         return {key for key, mut_scope in self._active_mutations.items() if mut_scope == scope}
+
+    def _has_active_global_mutation(self, *, scope: ClientCacheScope) -> bool:
+        return any(mut_scope == scope for mut_scope in self._active_global_mutations.values())
+
+    def _record_global_invalidation(self) -> None:
+        # Advance the epoch and drop in-flight per-key loads so pre-mutation snapshots cannot commit later.
+        self._global_invalidation_epoch += 1
+        self._inflight.clear()
 
     def _matches_active_scope(self, *, scope: ClientCacheScope | None) -> ClientCacheScope | None:
         active_scope = self._current_scope()
@@ -209,15 +259,22 @@ class AuthoritativeCache[K: Hashable, V]:
         ]
 
     async def load_all(self, *, loader: Callable[[], Awaitable[Mapping[K, V]]]) -> bool:
-        """Loads the authoritative snapshot for the active client scope, returning False if scope changed."""
+        """Loads the authoritative snapshot for the active scope; returns False on scope change or global overlap."""
         scope = self._current_scope()
+        start_epoch = self._global_invalidation_epoch
         touched = self._active_mutations_in_scope(scope=scope)
         # Key each watcher by a unique identity token so overlapping global ops remove only themselves.
         token = object()
         self._global_op_watchers[token] = (scope, touched)
         try:
             loaded = await loader()
-            if self._current_scope() != scope:
+            # Discard the snapshot if scope changed, a global invalidation ran mid-load, or a
+            # same-scope global mutation is still open (its DB commit could finish after this check).
+            if (
+                self._current_scope() != scope
+                or self._global_invalidation_epoch != start_epoch
+                or self._has_active_global_mutation(scope=scope)
+            ):
                 return False
 
             tainted = touched | self._active_mutations_in_scope(scope=scope)
@@ -274,7 +331,13 @@ class AuthoritativeCache[K: Hashable, V]:
                             self._inflight.pop(key, None)
 
                     resolved = self._default_factory(key) if loaded is None else loaded
-                    if still_current and self._current_scope() == scope:
+                    # Skip caching while a same-scope global mutation is open so a pre-transaction
+                    # read cannot populate an entry before the global commit finishes.
+                    if (
+                        still_current
+                        and self._current_scope() == scope
+                        and not self._has_active_global_mutation(scope=scope)
+                    ):
                         if self._loaded_scope == scope:
                             if loaded is None:
                                 self._entries.pop(key, None)
@@ -379,6 +442,7 @@ class AuthoritativeCache[K: Hashable, V]:
         if active_scope is None:
             return 0
 
+        self._record_global_invalidation()
         updated_count = 0
         if self._loaded_scope == active_scope:
             for key, value in list(self._entries.items()):
@@ -388,7 +452,6 @@ class AuthoritativeCache[K: Hashable, V]:
                     updated_count += 1
             return updated_count
 
-        self._inflight.clear()
         for fallback_key, value in list(self._fallback.items()):
             if fallback_key[0] != active_scope:
                 continue
@@ -425,11 +488,11 @@ class AuthoritativeCache[K: Hashable, V]:
         if self._matches_active_scope(scope=scope) is None:
             return False
 
+        self._record_global_invalidation()
         self._loaded_scope = None
         self._entries.clear()
         self._dirty.clear()
         self._fallback.clear()
-        self._inflight.clear()
         return True
 
     @asynccontextmanager
@@ -438,35 +501,52 @@ class AuthoritativeCache[K: Hashable, V]:
         # Lock boundary: serialize all mutations on `key` so write-throughs stay ordered.
         async with self._locks.acquire(key):
             scope = self._current_scope()
+            start_global_epoch = self._global_invalidation_epoch
             self._active_mutations[key] = scope
             self._record_mutation(key=key, scope=scope)
+            handle = ScopedKeyMutation(
+                cache=self,
+                key=key,
+                scope=scope,
+                global_invalidation_epoch=start_global_epoch,
+            )
             try:
-                yield ScopedKeyMutation(cache=self, key=key, scope=scope)
+                yield handle
             finally:
+                # Close the handle before releasing the lock so escaped references cannot write unserialized.
+                handle._close()
                 self._active_mutations.pop(key, None)
 
     @asynccontextmanager
     async def global_mutation_scope(self) -> AsyncIterator[ScopedGlobalMutation[K, V]]:
-        """Watches overlapping same-scope key mutations and yields a scoped global mutation handle."""
+        """Coordinates a global mutation with in-flight loads and overlapping same-scope key mutations."""
         scope = self._current_scope()
         touched = self._active_mutations_in_scope(scope=scope)
         # Key each watcher by a unique identity token so overlapping global ops remove only themselves.
         token = object()
         self._global_op_watchers[token] = (scope, touched)
+        self._active_global_mutations[token] = scope
 
         def _invalidate_concurrent() -> int:
             if self._matches_active_scope(scope=scope) is None:
                 return 0
+            # Advance the global epoch even when no per-key mutations overlap so an in-flight
+            # load_all or get_or_load cannot commit a pre-transaction snapshot afterward.
+            self._record_global_invalidation()
             tainted = touched | self._active_mutations_in_scope(scope=scope)
             for key in tainted:
                 self.invalidate(key, scope=scope)
             return len(tainted)
 
+        handle = ScopedGlobalMutation(
+            cache=self,
+            scope=scope,
+            invalidate_concurrent=_invalidate_concurrent,
+        )
         try:
-            yield ScopedGlobalMutation(
-                cache=self,
-                scope=scope,
-                invalidate_concurrent=_invalidate_concurrent,
-            )
+            yield handle
         finally:
+            # Close the handle before clearing global scope tracking so escaped references cannot mutate cache.
+            handle._close()
+            self._active_global_mutations.pop(token, None)
             self._global_op_watchers.pop(token, None)

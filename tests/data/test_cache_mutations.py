@@ -379,6 +379,7 @@ async def test_run_cached_global_transaction_coordinates_and_handles_errors(
 
     pending_release.set()
     await pending_task
+    assert cache.peek(2) == (False, None)
 
     # 2. When on_commit returns False, concurrent mutations stay cached.
     assert cache.set(1, value=_Entry(version=3, items=(10,))) is True
@@ -610,3 +611,188 @@ async def test_write_through_helpers_save_update_delete_and_retry_log(
         for record in caplog.records
     )
     assert not any("save_through_cache" in record.getMessage() for record in caplog.records)
+
+
+async def test_run_cached_global_transaction_coordinates_with_inflight_load_all(
+    scoped_client: list[tuple[bool, int]],
+):
+    del scoped_client
+    cache: AuthoritativeCache[int, _Entry] = AuthoritativeCache(
+        default_factory=lambda _key: _Entry(version=0),
+    )
+
+    async def _controlled_load(
+        started: asyncio.Event,
+        release: asyncio.Event,
+        payload: dict[int, _Entry],
+    ) -> dict[int, _Entry]:
+        started.set()
+        await release.wait()
+        return payload
+
+    # 1. Global commit (on_commit=True) with zero overlapping per-key mutations aborts in-flight load_all.
+    started = asyncio.Event()
+    release = asyncio.Event()
+    load_task = asyncio.create_task(
+        cache.load_all(loader=lambda: _controlled_load(started, release, {1: _Entry(version=1)}))
+    )
+    await started.wait()
+    await run_cached_global_transaction(
+        cache,
+        operation=AsyncMock(return_value=1),
+        on_commit=lambda count, _tx: count > 0,
+    )
+    release.set()
+    assert await load_task is False
+    assert cache.is_loaded() is False
+    assert cache.peek(1) == (False, None)
+
+    # 2. Ambiguous commit error during in-flight load_all clears cache and prevents stale repopulation.
+    assert await cache.load_all(loader=AsyncMock(return_value={1: _Entry(version=2)})) is True
+    started.clear()
+    release.clear()
+    load_task = asyncio.create_task(
+        cache.load_all(loader=lambda: _controlled_load(started, release, {1: _Entry(version=2)}))
+    )
+    await started.wait()
+    with pytest.raises(ConnectionResetError, match="ack lost"):
+        await run_cached_global_transaction(
+            cache,
+            operation=AsyncMock(side_effect=mark_commit_ambiguous(ConnectionResetError("ack lost"))),
+            on_commit=lambda _count, _tx: True,
+        )
+    assert cache.is_loaded() is False
+    release.set()
+    assert await load_task is False
+    assert cache.is_loaded() is False
+    assert cache.peek(1) == (False, None)
+
+    # 3. CancelledError during in-flight load_all clears cache and prevents stale repopulation.
+    assert await cache.load_all(loader=AsyncMock(return_value={1: _Entry(version=3)})) is True
+    started.clear()
+    release.clear()
+    load_task = asyncio.create_task(
+        cache.load_all(loader=lambda: _controlled_load(started, release, {1: _Entry(version=3)}))
+    )
+    await started.wait()
+    with pytest.raises(asyncio.CancelledError):
+        await run_cached_global_transaction(
+            cache,
+            operation=AsyncMock(side_effect=asyncio.CancelledError()),
+            on_commit=lambda _count, _tx: True,
+        )
+    assert cache.is_loaded() is False
+    release.set()
+    assert await load_task is False
+    assert cache.is_loaded() is False
+    assert cache.peek(1) == (False, None)
+
+    # 4. Clean rollback or on_commit=False finishing before load_all completes allows load_all to commit.
+    started.clear()
+    release.clear()
+    load_task = asyncio.create_task(
+        cache.load_all(loader=lambda: _controlled_load(started, release, {1: _Entry(version=4)}))
+    )
+    await started.wait()
+    with pytest.raises(RuntimeError, match="clean rollback"):
+        await run_cached_global_transaction(
+            cache,
+            operation=AsyncMock(side_effect=RuntimeError("clean rollback")),
+            on_commit=lambda _count, _tx: True,
+        )
+    await run_cached_global_transaction(
+        cache,
+        operation=AsyncMock(return_value=0),
+        on_commit=lambda count, _tx: count > 0,
+    )
+    release.set()
+    assert await load_task is True
+    assert cache.is_loaded() is True
+    assert cache.peek(1) == (True, _Entry(version=4))
+
+
+async def test_key_write_through_does_not_repopulate_after_concurrent_global_invalidation_or_clear(
+    scoped_client: list[tuple[bool, int]],
+):
+    del scoped_client
+    cache: AuthoritativeCache[int, _Entry] = AuthoritativeCache(
+        default_factory=lambda _key: _Entry(version=0),
+    )
+    assert (
+        await cache.load_all(
+            loader=AsyncMock(return_value={1: _Entry(version=1), 2: _Entry(version=2), 3: _Entry(version=3)})
+        )
+        is True
+    )
+
+    # 1. delete_through_cache overlapping a committed global transaction leaves key dirty instead of caching default.
+    del_started = asyncio.Event()
+    del_release = asyncio.Event()
+
+    async def _slow_delete(_session) -> str:
+        del_started.set()
+        await del_release.wait()
+        return "deleted"
+
+    del_task = asyncio.create_task(delete_through_cache(cache, 1, operation=_slow_delete))
+    await del_started.wait()
+    assert (
+        await run_cached_global_transaction(
+            cache,
+            operation=AsyncMock(return_value=1),
+            on_commit=lambda count, _tx: count > 0,
+        )
+        == 1
+    )
+    assert cache.peek(1) == (False, None)
+    del_release.set()
+    assert await del_task == "deleted"
+    assert cache.peek(1) == (False, None)
+
+    # 2. Ambiguous global failure (same-scope clear) overlapping save_through_cache does not repopulate fallback.
+    save_started = asyncio.Event()
+    save_release = asyncio.Event()
+
+    async def _slow_save(_session) -> _Entry:
+        save_started.set()
+        await save_release.wait()
+        return _Entry(version=99, items=(99,))
+
+    save_task = asyncio.create_task(save_through_cache(cache, 2, operation=_slow_save))
+    await save_started.wait()
+    with pytest.raises(ConnectionResetError, match="ack lost"):
+        await run_cached_global_transaction(
+            cache,
+            operation=AsyncMock(side_effect=mark_commit_ambiguous(ConnectionResetError("ack lost"))),
+            on_commit=lambda _count, _tx: True,
+        )
+    assert cache.is_loaded() is False
+    save_release.set()
+    assert await save_task == _Entry(version=99, items=(99,))
+    assert cache.is_loaded() is False
+    assert cache.peek(2) == (False, None)
+
+    # 3. update_through_cache overlapping transform_active_entries invalidates key and skips stale partial update.
+    assert await cache.load_all(loader=AsyncMock(return_value={3: _Entry(version=3)})) is True
+    upd_started = asyncio.Event()
+    upd_release = asyncio.Event()
+    updater_called = False
+
+    async def _slow_update(_session) -> int:
+        upd_started.set()
+        await upd_release.wait()
+        return 10
+
+    def _record_updater(cur: _Entry, delta: int) -> _Entry:
+        nonlocal updater_called
+        updater_called = True
+        return _Entry(version=cur.version + delta)
+
+    upd_task = asyncio.create_task(update_through_cache(cache, 3, operation=_slow_update, updater=_record_updater))
+    await upd_started.wait()
+    assert cache.transform_active_entries(updater=lambda e: _Entry(version=e.version + 1)) == 1
+    assert cache.peek(3) == (True, _Entry(version=4))
+    upd_release.set()
+    assert await upd_task == 10
+    assert updater_called is False
+    assert cache.peek(3) == (False, None)

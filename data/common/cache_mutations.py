@@ -99,7 +99,12 @@ async def run_cached_global_transaction[K: Hashable, V, R](
     operation_name: str | None = None,
     on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
 ) -> R:
-    """Runs a cross-key transaction, invalidating concurrent mutations on commit and clearing on ambiguous errors."""
+    """Runs a cross-key transaction, invalidating concurrent mutations on commit and clearing on ambiguous errors.
+
+    `on_commit` must return `True` whenever the transaction modified persisted state (which triggers
+    `tx.invalidate_concurrent_mutations()`), and `False` only for no-op commits. Do not base the return
+    value on whether any cached entries happened to be transformed.
+    """
 
     def _clear_and_notify(tx: ScopedGlobalMutation[K, V]) -> None:
         # Always clear the cache first so a failing callback cannot leave stale state behind.

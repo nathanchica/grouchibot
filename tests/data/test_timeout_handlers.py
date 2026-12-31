@@ -875,3 +875,51 @@ async def test_handle_delete_expired_user_timeouts_clears_loaded_at_on_ambiguous
 
     assert timeout_cache.is_user_timeout_cache_loaded() is False
     assert timeout_cache._loaded_at is None
+
+
+async def test_handle_delete_expired_user_timeouts_ambiguous_commit_aborts_inflight_load_all(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(executors, "select_all_active_user_timeouts", AsyncMock(return_value=[]))
+    await load_user_timeout_cache(curr_time=t0)
+    assert timeout_cache.is_user_timeout_cache_loaded() is True
+    assert timeout_cache._loaded_at is not None
+
+    load_started = asyncio.Event()
+    load_release = asyncio.Event()
+
+    async def _slow_select_all(*, session, curr_time):
+        del session, curr_time
+        load_started.set()
+        await load_release.wait()
+        return [
+            UserTimeout(
+                server_id=111,
+                user_id=222,
+                moderator_id=333,
+                created_at=t0,
+                expires_at=t0 + timedelta(minutes=30),
+            )
+        ]
+
+    monkeypatch.setattr(executors, "select_all_active_user_timeouts", _slow_select_all)
+    monkeypatch.setattr(
+        executors,
+        "delete_expired_user_timeout_rows",
+        AsyncMock(side_effect=mark_commit_ambiguous(ConnectionResetError("prune ack dropped"))),
+    )
+
+    load_task = asyncio.create_task(load_user_timeout_cache(curr_time=t0 + timedelta(minutes=1)))
+    await load_started.wait()
+
+    with pytest.raises(ConnectionResetError, match="prune ack dropped"):
+        await handle_delete_expired_user_timeouts(curr_time=t0 + timedelta(minutes=1))
+
+    assert timeout_cache.is_user_timeout_cache_loaded() is False
+    assert timeout_cache._loaded_at is None
+
+    load_release.set()
+    assert await load_task == 0
+    assert timeout_cache.is_user_timeout_cache_loaded() is False
+    assert timeout_cache._loaded_at is None
