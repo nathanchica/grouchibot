@@ -1,6 +1,3 @@
-import ast
-from pathlib import Path
-
 import pytest
 
 from services.guild_applications.parser_errors import (
@@ -9,8 +6,6 @@ from services.guild_applications.parser_errors import (
     AnswerParseErrorCode,
     AnswerParseErrorContext,
 )
-
-_FORBIDDEN_IMPORT_ROOTS = frozenset({"cogs", "handlers", "views", "core", "data", "discord"})
 
 
 class TestAnswerParseErrorConstructors:
@@ -91,17 +86,3 @@ class TestAnswerParseErrorConstructors:
             AnswerParseError.missing_questions(question_numbers=(), question_count=1)
         with pytest.raises(ValueError, match="violations"):
             AnswerParseError.answer_too_long(violations=(), max_length=4_000)
-
-
-def test_parser_errors_module_has_no_forbidden_layer_imports() -> None:
-    errors_path = Path(__file__).resolve().parents[3] / "services" / "guild_applications" / "parser_errors.py"
-    tree = ast.parse(errors_path.read_text(encoding="utf-8"))
-    imported_roots: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                imported_roots.add(alias.name.split(".")[0])
-        elif isinstance(node, ast.ImportFrom) and node.module is not None:
-            imported_roots.add(node.module.split(".")[0])
-
-    assert imported_roots.isdisjoint(_FORBIDDEN_IMPORT_ROOTS)

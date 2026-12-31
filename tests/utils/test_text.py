@@ -5,6 +5,7 @@ import pytest
 from utils.text import (
     DEFAULT_CODE_PREVIEW_LENGTH,
     InvalidUserMessageError,
+    clean_multiline,
     contains_url_or_invite,
     escape_discord_mentions,
     escape_discord_text,
@@ -12,6 +13,7 @@ from utils.text import (
     format_code_preview,
     format_discord_timestamp,
     format_english_list,
+    has_visible_chars,
     normalize_multiline,
     normalize_single_line,
     normalize_user_message,
@@ -42,6 +44,26 @@ def test_normalize_multiline_preserves_internal_newlines_and_rejects_invisible_t
     assert normalize_multiline(text=" \r\n line 1 \r\n\r line 2 \x00\u200b ") == "line 1 \n\n line 2"
     assert normalize_multiline(text="\n \u200b \r\n ") is None
     assert normalize_multiline(text="\u0301") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("hello", True),
+        ("👍", True),
+        ("", False),
+        ("   \t\n ", False),
+        ("\u200b\u200d\x00", False),
+        ("\u0301\u0302", False),
+    ],
+)
+def test_has_visible_chars(text: str, expected: bool) -> None:
+    assert has_visible_chars(text=text) is expected
+
+
+def test_clean_multiline_normalizes_line_endings_and_preserves_outer_whitespace() -> None:
+    assert clean_multiline(text="  line 1\r\nline 2\rline 3\x00\u200b\u200d  ") == "  line 1\nline 2\nline 3\u200d  "
+    assert clean_multiline(text="\r\n \u200b \r") == "\n  \n"
 
 
 @pytest.mark.parametrize(

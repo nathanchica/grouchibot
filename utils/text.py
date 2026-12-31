@@ -50,7 +50,7 @@ def strip_unsafe_chars(*, text: str) -> str:
     return "".join(cleaned_chars)
 
 
-def _has_visible_chars(*, text: str) -> bool:
+def has_visible_chars(*, text: str) -> bool:
     """Returns True if text contains at least one visible non-format, non-mark character."""
     return any(unicodedata.category(ch)[0] not in {"C", "Z", "M"} for ch in text)
 
@@ -62,9 +62,14 @@ def normalize_single_line(*, text: str) -> str | None:
     """
     cleaned = strip_unsafe_chars(text=text)
     collapsed = " ".join(cleaned.split())
-    if not collapsed or not _has_visible_chars(text=collapsed):
+    if not collapsed or not has_visible_chars(text=collapsed):
         return None
     return collapsed
+
+
+def clean_multiline(*, text: str) -> str:
+    """Strips unsafe characters and normalizes CRLF/CR line endings to LF without trimming."""
+    return strip_unsafe_chars(text=text).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def normalize_multiline(*, text: str) -> str | None:
@@ -72,8 +77,8 @@ def normalize_multiline(*, text: str) -> str | None:
 
     Returns None when no visible non-format characters remain.
     """
-    cleaned = strip_unsafe_chars(text=text).replace("\r\n", "\n").replace("\r", "\n").strip()
-    if not cleaned or not _has_visible_chars(text=cleaned):
+    cleaned = clean_multiline(text=text).strip()
+    if not cleaned or not has_visible_chars(text=cleaned):
         return None
     return cleaned
 
