@@ -45,6 +45,9 @@ class GrouchiBot(MetricsHooksMixin, commands.Bot):
         intents = discord.Intents.default()
         # Server Members Intent must be enabled in the Discord Developer Portal for dev and prod apps.
         intents.members = True
+        # Message Content Intent must be enabled in the Discord Developer Portal so thread.history()
+        # can read applicant answers inside private application threads.
+        intents.message_content = True
         super().__init__(
             command_prefix=commands.when_mentioned,
             help_command=None,
@@ -106,6 +109,13 @@ class GrouchiBot(MetricsHooksMixin, commands.Bot):
         await run_daily_maintenance(curr_time=curr_time, connect_db=self.connect_db)
         return snapshot_count
 
+    def _has_bot_mention_prefix(self, *, content: str) -> bool:
+        """Returns True when `content` starts with a bot mention prefix matching `when_mentioned`."""
+        bot_user = self.user
+        if bot_user is None:
+            return False
+        return content.startswith((f"<@{bot_user.id}> ", f"<@!{bot_user.id}> "))
+
     async def setup_hook(self):
         await run_startup(self)
 
@@ -143,6 +153,10 @@ class GrouchiBot(MetricsHooksMixin, commands.Bot):
     async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
         """Re-processes commands when a user edits a recent message's content or attachments."""
         if after.author.bot:
+            return
+
+        # Skip normal chat edits early to avoid attachment inspection and commands.Context allocation across servers.
+        if not self._has_bot_mention_prefix(content=after.content):
             return
 
         before_attachment_ids = [attachment.id for attachment in before.attachments]

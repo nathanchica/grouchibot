@@ -16,13 +16,13 @@ from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName
 from data.metrics.types import FlushUsageMetricsResult
 from services.classicrank import actions as cr_actions
 from services.classicrank.actions import (
-    clear_classicrank_caches,
     is_snapshot_fresh,
     lookup_classicrank_character,
     lookup_classicrank_characters,
 )
 from services.classicrank.client import ClassicRankClient
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from services.classicrank.lookup_cache import clear_classicrank_caches, get_lookup_cache_state
 from services.classicrank.types import (
     ClassicRankApiBatch,
     ClassicRankCharacter,
@@ -748,7 +748,7 @@ async def test_lookup_classicrank_characters_invalid_names_and_multi_chunk_parti
     assert partial_res.invalid_names == ("bad name",)
     assert partial_res.failed_names == ("Delta", "Epsilon")
     assert partial_res.error is not None and partial_res.error.code is ClassicRankErrorCode.UPSTREAM_UNAVAILABLE
-    assert ("windia", "bad name") not in cr_actions._cache_state.negative_cache
+    assert not get_lookup_cache_state().is_negative_cached(world="windia", lookup_key="bad name")
     assert upsert_batch_spy.await_count == 1
     assert upsert_batch_spy.await_args is not None
     assert [c.name for c in upsert_batch_spy.await_args.kwargs["characters"]] == ["Alpha", "Beta"]
@@ -770,7 +770,7 @@ async def test_lookup_classicrank_characters_invalid_names_and_multi_chunk_parti
     assert res_404.missing_names == ("Ghost",)
     assert res_404.failed_names == ()
     assert res_404.error is None
-    assert ("windia", "ghost") in cr_actions._cache_state.negative_cache
+    assert get_lookup_cache_state().is_negative_cached(world="windia", lookup_key="ghost")
     delete_batch_spy.assert_not_awaited()
 
 
@@ -943,7 +943,7 @@ async def test_clear_caches_prevents_inflight_tasks_from_mutating_negative_persi
     with pytest.raises(ClassicRankError) as exc_404:
         await t_404
     assert exc_404.value.code is ClassicRankErrorCode.NOT_FOUND
-    assert ("windia", "vanish") not in cr_actions._cache_state.negative_cache
+    assert not get_lookup_cache_state().is_negative_cached(world="windia", lookup_key="vanish")
     delete_spy.assert_not_awaited()
 
     with pytest.raises(ClassicRankError):
@@ -1007,7 +1007,7 @@ async def test_clear_caches_prevents_inflight_tasks_from_mutating_negative_persi
     batch_keep = batch_res.get(name="BatchKeep")
     assert batch_keep is not None and batch_keep.character.level == 75
     assert batch_res.missing_names == ("BatchMissing",)
-    assert ("windia", "batchmissing") not in cr_actions._cache_state.negative_cache
+    assert not get_lookup_cache_state().is_negative_cached(world="windia", lookup_key="batchmissing")
     batch_upsert_spy.assert_not_awaited()
     batch_delete_spy.assert_not_awaited()
 
@@ -1147,3 +1147,236 @@ async def test_lookup_classicrank_characters_splits_by_max_query_bytes_and_prese
     assert [name for name, _ in res.results] == ["Alice", "Bob"]
     assert res.failed_names == ("Cara",)
     assert res.error is not None and res.error.code is ClassicRankErrorCode.UPSTREAM_UNAVAILABLE
+
+
+async def test_lookup_classicrank_character_respect_negative_cache_decoupling(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    clear_classicrank_caches()
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    get_spy = AsyncMock(return_value=None)
+    monkeypatch.setattr("services.classicrank.actions.get_classicrank_character", get_spy)
+    monkeypatch.setattr(
+        "services.classicrank.actions.upsert_classicrank_character",
+        AsyncMock(
+            side_effect=lambda *, character, curr_time, source_as_of=None: _make_record(
+                name=character.name,
+                level=character.level,
+                fetched_at=curr_time,
+            )
+        ),
+    )
+
+    # Seed the negative cache via a 404 response.
+    client_404 = MagicMock(spec=ClassicRankClient)
+    client_404.fetch_character = AsyncMock(side_effect=ClassicRankError.not_found(name="Missing", world="windia"))
+    with pytest.raises(ClassicRankError) as exc_seed:
+        await lookup_classicrank_character(name="Missing", curr_time=t0, client=client_404)
+    assert exc_seed.value.code is ClassicRankErrorCode.NOT_FOUND
+    assert client_404.fetch_character.await_count == 1
+    get_spy.reset_mock()
+
+    # force_refresh=True with respect_negative_cache=True honors negative cache with zero API/DB calls.
+    with pytest.raises(ClassicRankError) as exc_neg:
+        await lookup_classicrank_character(
+            name="missing",
+            force_refresh=True,
+            respect_negative_cache=True,
+            curr_time=t0 + timedelta(seconds=5),
+            client=client_404,
+        )
+    assert exc_neg.value.code is ClassicRankErrorCode.NOT_FOUND
+    assert client_404.fetch_character.await_count == 1
+    get_spy.assert_not_awaited()
+
+    # force_refresh=True with respect_negative_cache=True still bypasses fresh positive rows.
+    fresh_row = _make_record(name="LiveChar", level=50, fetched_at=t0)
+    positive_get_spy = AsyncMock(return_value=fresh_row)
+    monkeypatch.setattr("services.classicrank.actions.get_classicrank_character", positive_get_spy)
+    client_live = MagicMock(spec=ClassicRankClient)
+    client_live.fetch_character = AsyncMock(return_value=_make_dto(name="LiveChar", level=55))
+    live_res = await lookup_classicrank_character(
+        name="LiveChar",
+        force_refresh=True,
+        respect_negative_cache=True,
+        curr_time=t0 + timedelta(seconds=5),
+        client=client_live,
+    )
+    assert live_res.source is ClassicRankLookupSource.API
+    assert live_res.character.level == 55
+    positive_get_spy.assert_not_awaited()
+
+    # force_refresh=False with respect_negative_cache=False bypasses negative cache and fetches fresh data.
+    client_recovered = MagicMock(spec=ClassicRankClient)
+    client_recovered.fetch_character = AsyncMock(return_value=_make_dto(name="Missing", level=25))
+    monkeypatch.setattr("services.classicrank.actions.get_classicrank_character", AsyncMock(return_value=None))
+    recovered = await lookup_classicrank_character(
+        name="Missing",
+        force_refresh=False,
+        respect_negative_cache=False,
+        curr_time=t0 + timedelta(seconds=10),
+        client=client_recovered,
+    )
+    assert recovered.source is ClassicRankLookupSource.API
+    assert recovered.character.level == 25
+    assert not get_lookup_cache_state().is_negative_cached(world="windia", lookup_key="missing")
+
+    await collector.flush_once()
+    assert flush_mock.await_args is not None
+    counters, _, _ = flush_mock.await_args.args
+    counter_map = {(c.server_id, c.metric_key): c.delta for c in counters}
+    assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CLASSICRANK_LOOKUP_NEGATIVE_HIT)] == 1
+
+
+async def test_lookup_classicrank_character_allow_stale_fallback_false_and_inflight_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    clear_classicrank_caches()
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    stale_row = _make_record(name="Asianeu", level=94, fetched_at=t0 - timedelta(hours=1))
+    get_spy = AsyncMock(return_value=stale_row)
+    monkeypatch.setattr("services.classicrank.actions.get_classicrank_character", get_spy)
+
+    errors = (
+        ClassicRankError.rate_limited(retry_after_seconds=30.0, name="Asianeu", world="windia"),
+        ClassicRankError.upstream_unavailable(status_code=503, reason="down"),
+        ClassicRankError.invalid_response(reason="bad_json"),
+        ClassicRankError.auth_failed(status_code=401, reason="bad_key"),
+    )
+
+    # force_refresh=False with existing stale row still raises when allow_stale_fallback=False.
+    for err in errors:
+        client = MagicMock(spec=ClassicRankClient)
+        client.fetch_character = AsyncMock(side_effect=err)
+        caplog.clear()
+        with (
+            caplog.at_level(logging.ERROR, logger="services.classicrank.actions"),
+            pytest.raises(ClassicRankError) as exc_info,
+        ):
+            await lookup_classicrank_character(
+                name="Asianeu",
+                force_refresh=False,
+                allow_stale_fallback=False,
+                curr_time=t0,
+                client=client,
+            )
+        assert exc_info.value.code is err.code
+        if err.code is ClassicRankErrorCode.AUTH_FAILED:
+            assert any(
+                rec.levelno == logging.ERROR and "stale fallback disabled" in rec.message for rec in caplog.records
+            )
+
+    # force_refresh=True with allow_stale_fallback=False skips lazy DB fallback read entirely.
+    get_spy.reset_mock()
+    outage_client = MagicMock(spec=ClassicRankClient)
+    outage_client.fetch_character = AsyncMock(
+        side_effect=ClassicRankError.upstream_unavailable(status_code=503, reason="down")
+    )
+    with pytest.raises(ClassicRankError) as force_exc:
+        await lookup_classicrank_character(
+            name="Asianeu",
+            force_refresh=True,
+            allow_stale_fallback=False,
+            curr_time=t0,
+            client=outage_client,
+        )
+    assert force_exc.value.code is ClassicRankErrorCode.UPSTREAM_UNAVAILABLE
+    get_spy.assert_not_awaited()
+
+    await collector.flush_once()
+    assert flush_mock.await_args is not None
+    counters, _, _ = flush_mock.await_args.args
+    counter_map = {(c.server_id, c.metric_key): c.delta for c in counters}
+    assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CLASSICRANK_LOOKUP_ERROR)] == 5
+    assert (GLOBAL_METRIC_SERVER_ID, MetricName.CLASSICRANK_LOOKUP_STALE_FALLBACK) not in counter_map
+
+    # Concurrent allow_stale_fallback=True and False calls do NOT coalesce.
+    clear_classicrank_caches()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_outage(*, name: str, world: str):
+        started.set()
+        await release.wait()
+        raise ClassicRankError.upstream_unavailable(status_code=503, reason="outage")
+
+    shared_client = MagicMock(spec=ClassicRankClient)
+    shared_client.fetch_character = AsyncMock(side_effect=slow_outage)
+
+    fallback_task = asyncio.create_task(
+        lookup_classicrank_character(
+            name="Asianeu",
+            force_refresh=True,
+            allow_stale_fallback=True,
+            curr_time=t0,
+            client=shared_client,
+        )
+    )
+    await started.wait()
+    strict_task = asyncio.create_task(
+        lookup_classicrank_character(
+            name="Asianeu",
+            force_refresh=True,
+            allow_stale_fallback=False,
+            curr_time=t0,
+            client=shared_client,
+        )
+    )
+    await asyncio.sleep(0)
+    release.set()
+
+    fallback_res = await fallback_task
+    assert fallback_res.source is ClassicRankLookupSource.STALE_FALLBACK
+    with pytest.raises(ClassicRankError) as strict_exc:
+        await strict_task
+    assert strict_exc.value.code is ClassicRankErrorCode.UPSTREAM_UNAVAILABLE
+    assert shared_client.fetch_character.await_count == 2
+
+    # Two concurrent allow_stale_fallback=False calls DO coalesce into a single API request.
+    clear_classicrank_caches()
+    strict_started = asyncio.Event()
+    strict_release = asyncio.Event()
+
+    async def slow_success(*, name: str, world: str):
+        strict_started.set()
+        await strict_release.wait()
+        return _make_dto(name="Asianeu", level=99)
+
+    coalesce_client = MagicMock(spec=ClassicRankClient)
+    coalesce_client.fetch_character = AsyncMock(side_effect=slow_success)
+    monkeypatch.setattr("services.classicrank.actions.upsert_classicrank_character", AsyncMock(return_value=stale_row))
+
+    s1 = asyncio.create_task(
+        lookup_classicrank_character(
+            name="Asianeu",
+            force_refresh=True,
+            allow_stale_fallback=False,
+            curr_time=t0,
+            client=coalesce_client,
+        )
+    )
+    await strict_started.wait()
+    s2 = asyncio.create_task(
+        lookup_classicrank_character(
+            name="asianeu",
+            force_refresh=True,
+            allow_stale_fallback=False,
+            curr_time=t0,
+            client=coalesce_client,
+        )
+    )
+    await asyncio.sleep(0)
+    strict_release.set()
+    r1, r2 = await asyncio.gather(s1, s2)
+    assert r1.source is ClassicRankLookupSource.API
+    assert r2.source is ClassicRankLookupSource.API
+    assert coalesce_client.fetch_character.await_count == 1

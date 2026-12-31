@@ -18,6 +18,7 @@ from services.common import (
     UserRestriction,
     authorize_server_admin,
     check_user_restriction,
+    check_user_timeout_only,
 )
 from services.context import GuildContext
 from services.errors import (
@@ -61,6 +62,7 @@ _UI_METRIC_RECORDED_KEY: Final[str] = "_grouchibot_ui_metric_recorded"
 
 CALLER_ONLY_CONTROL_ERROR: Final[str] = "Only the admin who ran this command can use these controls."
 CALLER_ONLY_USER_CONTROL_ERROR: Final[str] = "Only the user who ran this command can use these controls."
+CALLER_ONLY_APPLICANT_CONTROL_ERROR: Final[str] = "Only the applicant can use these controls."
 MAX_USER_DISPLAY_NAME_LENGTH: Final[int] = 16
 DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH: Final[int] = 100
 MAX_DISCORD_SELECT_OPTIONS: Final[int] = 25
@@ -333,9 +335,23 @@ async def _authorize_not_restricted(
     interaction: discord.Interaction,
     guild_id: int,
     deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
+    timeout_only: bool = False,
 ) -> bool:
     try:
-        if deferred_mode is DeferredNoticeMode.NONE:
+        # Undeferred checks omit timeout= so the service uses its fast default; deferred paths allow cold starts.
+        if timeout_only:
+            if deferred_mode is DeferredNoticeMode.NONE:
+                restriction: UserRestriction | None = await check_user_timeout_only(
+                    guild_id=guild_id,
+                    user=interaction.user,
+                )
+            else:
+                restriction = await check_user_timeout_only(
+                    guild_id=guild_id,
+                    user=interaction.user,
+                    timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
+                )
+        elif deferred_mode is DeferredNoticeMode.NONE:
             restriction = await check_user_restriction(
                 guild_id=guild_id,
                 user=interaction.user,
@@ -489,6 +505,58 @@ async def defer_and_authorize_guild_user_interaction(
     )
 
 
+async def authorize_applicant_interaction(
+    *,
+    interaction: discord.Interaction,
+    applicant_user_id: int | None = None,
+    caller_error: str = CALLER_ONLY_APPLICANT_CONTROL_ERROR,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
+) -> bool:
+    """Verifies guild, optional applicant identity, and active timeout only (bypassing server blocked roles)."""
+    if not await precheck_interaction_guild_caller(
+        interaction=interaction,
+        author_id=applicant_user_id,
+        caller_error=caller_error,
+        deferred_mode=deferred_mode,
+    ):
+        return False
+    assert interaction.guild is not None
+
+    if not await _authorize_not_restricted(
+        interaction=interaction,
+        guild_id=interaction.guild.id,
+        deferred_mode=deferred_mode,
+        timeout_only=True,
+    ):
+        return False
+    _record_authorized_ui_interaction(interaction=interaction, guild_id=interaction.guild.id)
+    return True
+
+
+async def defer_and_authorize_applicant_interaction(
+    *,
+    interaction: discord.Interaction,
+    applicant_user_id: int | None = None,
+    caller_error: str = CALLER_ONLY_APPLICANT_CONTROL_ERROR,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.MESSAGE_UPDATE,
+) -> bool:
+    """Verifies guild and optional applicant identity, defers, then checks active timeout only."""
+    active_mode = await _precheck_and_defer(
+        interaction=interaction,
+        deferred_mode=deferred_mode,
+        author_id=applicant_user_id,
+        caller_error=caller_error,
+    )
+    if active_mode is None:
+        return False
+    return await authorize_applicant_interaction(
+        interaction=interaction,
+        applicant_user_id=applicant_user_id,
+        caller_error=caller_error,
+        deferred_mode=active_mode,
+    )
+
+
 async def _authorize_caller_not_restricted(
     *,
     interaction: discord.Interaction,
@@ -556,14 +624,14 @@ async def defer_and_authorize_caller_interaction(
     )
 
 
-async def authorize_admin_server_config(
+async def _authorize_admin_server_config(
     *,
     interaction: discord.Interaction,
-    author_id: int,
+    author_id: int | None,
     deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
 ) -> ServerConfig | None:
-    """Verifies caller, restriction status, and current admin permission, returning the latest ServerConfig or None."""
-    if not await _authorize_caller_not_restricted(
+    """Verifies guild, optional caller identity, restriction status, and current admin permission."""
+    if not await precheck_interaction_guild_caller(
         interaction=interaction,
         author_id=author_id,
         caller_error=CALLER_ONLY_CONTROL_ERROR,
@@ -571,6 +639,13 @@ async def authorize_admin_server_config(
     ):
         return None
     assert interaction.guild is not None
+
+    if not await _authorize_not_restricted(
+        interaction=interaction,
+        guild_id=interaction.guild.id,
+        deferred_mode=deferred_mode,
+    ):
+        return None
 
     try:
         config = await authorize_server_admin(
@@ -594,6 +669,81 @@ async def authorize_admin_server_config(
         return None
     _record_authorized_ui_interaction(interaction=interaction, guild_id=interaction.guild.id, config=config)
     return config
+
+
+async def authorize_admin_server_config(
+    *,
+    interaction: discord.Interaction,
+    author_id: int,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
+) -> ServerConfig | None:
+    """Verifies caller, restriction status, and current admin permission, returning the latest ServerConfig or None."""
+    return await _authorize_admin_server_config(
+        interaction=interaction,
+        author_id=author_id,
+        deferred_mode=deferred_mode,
+    )
+
+
+async def authorize_shared_admin_server_config(
+    *,
+    interaction: discord.Interaction,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
+) -> ServerConfig | None:
+    """Verifies guild, restriction status, and admin permission without caller-only ownership enforcement."""
+    return await _authorize_admin_server_config(
+        interaction=interaction,
+        author_id=None,
+        deferred_mode=deferred_mode,
+    )
+
+
+async def defer_and_authorize_shared_admin_server_config(
+    *,
+    interaction: discord.Interaction,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.MESSAGE_UPDATE,
+) -> ServerConfig | None:
+    """Verifies guild, defers for `deferred_mode`, then checks restriction and admin permission."""
+    active_mode = await _precheck_and_defer(
+        interaction=interaction,
+        deferred_mode=deferred_mode,
+    )
+    if active_mode is None:
+        return None
+    return await authorize_shared_admin_server_config(
+        interaction=interaction,
+        deferred_mode=active_mode,
+    )
+
+
+async def authorize_shared_admin_interaction(
+    *,
+    interaction: discord.Interaction,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
+) -> bool:
+    """Verifies guild, restriction status, and admin permission for shared admin cards and dashboards."""
+    return (
+        await authorize_shared_admin_server_config(
+            interaction=interaction,
+            deferred_mode=deferred_mode,
+        )
+        is not None
+    )
+
+
+async def defer_and_authorize_shared_admin_interaction(
+    *,
+    interaction: discord.Interaction,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.MESSAGE_UPDATE,
+) -> bool:
+    """Verifies guild, defers for `deferred_mode`, then checks restriction and admin permission."""
+    return (
+        await defer_and_authorize_shared_admin_server_config(
+            interaction=interaction,
+            deferred_mode=deferred_mode,
+        )
+        is not None
+    )
 
 
 async def defer_and_authorize_admin_server_config(
@@ -656,11 +806,29 @@ async def edit_view_from_interaction(
     *,
     interaction: discord.Interaction,
     view: discord.ui.LayoutView,
+    attachments: Sequence[discord.Attachment | discord.File] | None = None,
 ) -> None:
-    """Updates the source message of a component or modal interaction with `view` without pinging."""
+    """Updates the source message of a component or modal interaction with `view` without pinging.
+
+    Pass `attachments=[]` when replacing a Components V2 message that previously held `discord.ui.File`
+    items so Discord clears the removed attachment instead of returning `400 Bad Request`.
+    """
     if interaction.response.is_done() is True:
+        if attachments is not None:
+            await interaction.edit_original_response(
+                view=view,
+                attachments=attachments,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
         await interaction.edit_original_response(
             view=view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    elif attachments is not None:
+        await interaction.response.edit_message(
+            view=view,
+            attachments=attachments,
             allowed_mentions=discord.AllowedMentions.none(),
         )
     else:
@@ -677,11 +845,23 @@ async def safe_edit_layout_view(
     message: discord.Message | None,
     interaction: discord.Interaction | None,
     context_label: str,
+    attachments: Sequence[discord.Attachment | discord.File] | None = None,
 ) -> None:
-    """Updates a public message or ephemeral original interaction response, ignoring Discord HTTP errors."""
+    """Updates a public message or ephemeral original interaction response, ignoring Discord HTTP errors.
+
+    Pass `attachments=[]` when replacing a Components V2 message that previously held `discord.ui.File`
+    items so Discord clears the removed attachment instead of returning `400 Bad Request`.
+    """
     if not is_ephemeral and message is not None:
         try:
-            await message.edit(view=view, allowed_mentions=discord.AllowedMentions.none())
+            if attachments is not None:
+                await message.edit(
+                    view=view,
+                    attachments=attachments,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            else:
+                await message.edit(view=view, allowed_mentions=discord.AllowedMentions.none())
         except (discord.NotFound, discord.HTTPException):
             logger.debug("Could not edit %s message %s", context_label, getattr(message, "id", None))
         return
@@ -689,7 +869,14 @@ async def safe_edit_layout_view(
     if interaction is None:
         return
     try:
-        await interaction.edit_original_response(view=view, allowed_mentions=discord.AllowedMentions.none())
+        if attachments is not None:
+            await interaction.edit_original_response(
+                view=view,
+                attachments=attachments,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        else:
+            await interaction.edit_original_response(view=view, allowed_mentions=discord.AllowedMentions.none())
     except (discord.NotFound, discord.HTTPException):
         logger.debug("Could not edit %s original response", context_label)
 

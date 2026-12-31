@@ -22,6 +22,7 @@ from services.common import (
     TimeoutRestriction,
     authorize_server_admin,
     check_user_restriction,
+    check_user_timeout_only,
     extract_int_ctx,
     extract_optional_int_ctx,
     extract_optional_str_ctx,
@@ -465,6 +466,70 @@ async def test_restriction_timeout_defaults_and_warning_logging(caplog: pytest.L
         )
     assert any(
         rec.levelno == logging.WARNING and rec.exc_info is None and "Failed to fetch guild member 222" in rec.message
+        for rec in caplog.records
+    )
+    assert not any(rec.levelno >= logging.ERROR for rec in caplog.records)
+
+
+async def test_check_user_timeout_only_bypasses_blocked_roles_and_enforces_timeouts(
+    caplog: pytest.LogCaptureFixture,
+):
+    expires_at = datetime.now(UTC) + timedelta(minutes=15)
+    timeout = make_user_timeout(server_id=111, user_id=222, moderator_id=333, expires_at=expires_at)
+
+    # Outside a guild returns None with zero DB lookups
+    with (
+        patch("services.common.get_server_config", new=AsyncMock()) as mock_cfg,
+        patch("services.common.get_user_timeout", new=AsyncMock()) as mock_to,
+    ):
+        assert await check_user_timeout_only(guild_id=None, user=222) is None
+    mock_cfg.assert_not_awaited()
+    mock_to.assert_not_awaited()
+
+    # Invalid user IDs fail loudly / fail closed matching check_user_restriction
+    with pytest.raises(ValueError, match="user must provide an id"):
+        await check_user_timeout_only(guild_id=111, user=object())
+    with pytest.raises(ValueError, match="user must provide an id"):
+        await check_user_timeout_only(guild_id=111, user=True)
+    with pytest.raises(RestrictionVerificationError):
+        await check_user_timeout_only(guild_id=111, user=SimpleNamespace(id="222"))
+
+    # Blocked role without an active timeout returns None and never loads server config
+    blocked_member = _make_member(roles=[777])
+    blocked_member.id = 222
+    with (
+        patch("services.common.get_server_config", new=AsyncMock()) as mock_cfg,
+        patch("services.common.get_user_timeout", new=AsyncMock(return_value=None)) as mock_to,
+    ):
+        assert await check_user_timeout_only(guild_id=111, user=blocked_member) is None
+    mock_cfg.assert_not_awaited()
+    mock_to.assert_awaited_once()
+
+    # Active timeout is enforced for blocked members and raw integer user IDs alike
+    with (
+        patch("services.common.get_server_config", new=AsyncMock()) as mock_cfg,
+        patch("services.common.get_user_timeout", new=AsyncMock(return_value=timeout)),
+    ):
+        assert await check_user_timeout_only(guild_id=111, user=blocked_member) == TimeoutRestriction(
+            expires_at=expires_at
+        )
+        assert await check_user_timeout_only(guild_id=111, user=222) == TimeoutRestriction(expires_at=expires_at)
+    mock_cfg.assert_not_awaited()
+
+    # Timeout lookup errors log WARNING without traceback when log_timeout_as_warning=True
+    with (
+        caplog.at_level(logging.WARNING, logger="services.common"),
+        patch("services.common.get_user_timeout", new=AsyncMock(side_effect=TimeoutError("cold"))),
+        pytest.raises(TimeoutLookupError),
+    ):
+        await check_user_timeout_only(
+            guild_id=111,
+            user=222,
+            timeout=0.05,
+            log_timeout_as_warning=True,
+        )
+    assert any(
+        rec.levelno == logging.WARNING and rec.exc_info is None and "Timed out checking active timeout" in rec.message
         for rec in caplog.records
     )
     assert not any(rec.levelno >= logging.ERROR for rec in caplog.records)

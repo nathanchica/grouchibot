@@ -1,16 +1,13 @@
 import asyncio
 import logging
 import math
-import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Final
 
-from cachetools import TTLCache
 from pydantic import ValidationError
 
-from data.classicrank.cache import clear_classicrank_character_cache, peek_cached_classicrank_character
+from data.classicrank.cache import peek_cached_classicrank_character
 from data.classicrank.models import ClassicRankCharacterRecord
 from data.classicrank.mutations import (
     delete_classicrank_character,
@@ -35,11 +32,15 @@ from services.classicrank.constants import (
     CLASSICRANK_BATCH_QUERY_MAX_BYTES,
     CLASSICRANK_DEFAULT_WORLD,
     CLASSICRANK_FREE_BATCH_LIMIT,
-    CLASSICRANK_NEGATIVE_CACHE_MAXSIZE,
-    CLASSICRANK_NEGATIVE_CACHE_TTL_SECONDS,
     CLASSICRANK_SNAPSHOT_TTL_SECONDS,
 )
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from services.classicrank.lookup_cache import (
+    InflightLookupKey,
+    LookupCacheState,
+    get_lookup_cache_state,
+    is_lookup_cache_state_active,
+)
 from services.classicrank.types import (
     ClassicRankBatchLookupResult,
     ClassicRankCharacter,
@@ -63,21 +64,6 @@ _STALE_FALLBACK_ERROR_CODES: Final[frozenset[ClassicRankErrorCode]] = frozenset(
 )
 
 
-@dataclass(slots=True)
-class _LookupCacheState:
-    negative_cache: TTLCache[tuple[str, str], bool] = field(
-        default_factory=lambda: TTLCache(
-            maxsize=CLASSICRANK_NEGATIVE_CACHE_MAXSIZE,
-            ttl=CLASSICRANK_NEGATIVE_CACHE_TTL_SECONDS,
-            timer=time.monotonic,
-        )
-    )
-    inflight_single: dict[tuple[int, str, str], asyncio.Task[ClassicRankLookupResult]] = field(default_factory=dict)
-
-
-_cache_state: _LookupCacheState = _LookupCacheState()
-
-
 def _record_lookup_metric(*, metric_key: MetricName) -> None:
     increment_metric(
         server_id=GLOBAL_METRIC_SERVER_ID,
@@ -89,13 +75,6 @@ def _record_lookup_metric(*, metric_key: MetricName) -> None:
 def is_snapshot_fresh(*, fetched_at: datetime, curr_time: datetime, ttl: timedelta) -> bool:
     """Returns True when `fetched_at` is strictly younger than `ttl` relative to `curr_time`."""
     return (ensure_utc_datetime(curr_time) - ensure_utc_datetime(fetched_at)) < ttl
-
-
-def clear_classicrank_caches() -> None:
-    """Clears negative, in-flight, and L1 data-layer ClassicRank caches."""
-    global _cache_state
-    _cache_state = _LookupCacheState()
-    clear_classicrank_character_cache()
 
 
 def _resolve_ttl(*, max_age: timedelta | None) -> timedelta:
@@ -135,9 +114,9 @@ def _should_delete_missing_row(
     lookup_key: str,
     existing: ClassicRankCharacterRecord | None,
     force_refresh: bool,
-    state: _LookupCacheState,
+    state: LookupCacheState,
 ) -> bool:
-    if state is not _cache_state:
+    if not is_lookup_cache_state_active(state=state):
         return False
     if existing is not None:
         return True
@@ -215,10 +194,10 @@ async def _persist_fetched_character(
     *,
     character: ClassicRankCharacter,
     curr_time: datetime,
-    state: _LookupCacheState,
+    state: LookupCacheState,
     source_as_of: datetime | None = None,
 ) -> tuple[ClassicRankCharacter, datetime]:
-    if state is not _cache_state:
+    if not is_lookup_cache_state_active(state=state):
         return character, curr_time
     try:
         saved = await upsert_classicrank_character(
@@ -244,11 +223,11 @@ async def _persist_fetched_characters(
     characters: Sequence[ClassicRankCharacter],
     source_as_of: datetime | None,
     curr_time: datetime,
-    state: _LookupCacheState,
+    state: LookupCacheState,
 ) -> dict[tuple[str, str], tuple[ClassicRankCharacter, datetime]]:
     if not characters:
         return {}
-    if state is not _cache_state:
+    if not is_lookup_cache_state_active(state=state):
         return {(char.world, char.normalized_name): (char, curr_time) for char in characters}
     try:
         saved_rows = await upsert_classicrank_characters(
@@ -267,8 +246,8 @@ async def _persist_fetched_characters(
         raise
 
 
-async def _delete_stale_character(*, name: str, world: str, state: _LookupCacheState) -> None:
-    if state is not _cache_state:
+async def _delete_stale_character(*, name: str, world: str, state: LookupCacheState) -> None:
+    if not is_lookup_cache_state_active(state=state):
         return
     try:
         await delete_classicrank_character(name=name, world=world)
@@ -284,8 +263,8 @@ async def _delete_stale_character(*, name: str, world: str, state: _LookupCacheS
         raise
 
 
-async def _delete_stale_characters(*, names: Sequence[str], world: str, state: _LookupCacheState) -> None:
-    if not names or state is not _cache_state:
+async def _delete_stale_characters(*, names: Sequence[str], world: str, state: LookupCacheState) -> None:
+    if not names or not is_lookup_cache_state_active(state=state):
         return
     try:
         await delete_classicrank_characters(names=names, world=world)
@@ -308,17 +287,17 @@ async def _execute_single_refresh(
     world: str,
     existing: ClassicRankCharacterRecord | None,
     force_refresh: bool,
+    allow_stale_fallback: bool,
     curr_time: datetime,
     client: ClassicRankClient,
-    state: _LookupCacheState,
+    state: LookupCacheState,
 ) -> ClassicRankLookupResult:
-    neg_key = (world, lookup_key)
     try:
         fetched = await client.fetch_character(name=normalized_name, world=world)
     except ClassicRankError as err:
         if err.code is ClassicRankErrorCode.NOT_FOUND:
-            if state is _cache_state:
-                state.negative_cache[neg_key] = True
+            if is_lookup_cache_state_active(state=state):
+                state.mark_negative(world=world, lookup_key=lookup_key)
             _record_lookup_metric(metric_key=MetricName.CLASSICRANK_LOOKUP_NOT_FOUND)
             if _should_delete_missing_row(
                 world=world,
@@ -331,30 +310,34 @@ async def _execute_single_refresh(
             raise
 
         if err.code in _STALE_FALLBACK_ERROR_CODES:
-            fallback_row = existing
-            if fallback_row is None and force_refresh:
-                fallback_row = await _load_existing_character(
-                    name=normalized_name,
-                    world=world,
-                    use_cache=state is _cache_state,
-                )
-            if fallback_row is not None:
-                _log_api_failure(
-                    err=err,
-                    target_label=f"{normalized_name} ({world})",
-                    outcome_summary="serving stale cached snapshot",
-                )
-                _record_lookup_metric(metric_key=MetricName.CLASSICRANK_LOOKUP_STALE_FALLBACK)
-                return ClassicRankLookupResult(
-                    character=fallback_row.to_character(),
-                    fetched_at=fallback_row.fetched_at,
-                    source=ClassicRankLookupSource.STALE_FALLBACK,
-                )
+            if allow_stale_fallback:
+                fallback_row = existing
+                if fallback_row is None and force_refresh:
+                    fallback_row = await _load_existing_character(
+                        name=normalized_name,
+                        world=world,
+                        use_cache=is_lookup_cache_state_active(state=state),
+                    )
+                if fallback_row is not None:
+                    _log_api_failure(
+                        err=err,
+                        target_label=f"{normalized_name} ({world})",
+                        outcome_summary="serving stale cached snapshot",
+                    )
+                    _record_lookup_metric(metric_key=MetricName.CLASSICRANK_LOOKUP_STALE_FALLBACK)
+                    return ClassicRankLookupResult(
+                        character=fallback_row.to_character(),
+                        fetched_at=fallback_row.fetched_at,
+                        source=ClassicRankLookupSource.STALE_FALLBACK,
+                    )
             if err.code is ClassicRankErrorCode.AUTH_FAILED:
+                outcome_summary = (
+                    "stale fallback disabled" if not allow_stale_fallback else "no stale cached snapshot available"
+                )
                 _log_api_failure(
                     err=err,
                     target_label=f"{normalized_name} ({world})",
-                    outcome_summary="no stale cached snapshot available",
+                    outcome_summary=outcome_summary,
                 )
             _record_lookup_metric(metric_key=MetricName.CLASSICRANK_LOOKUP_ERROR)
         raise
@@ -364,9 +347,9 @@ async def _execute_single_refresh(
         curr_time=curr_time,
         state=state,
     )
-    if state is _cache_state:
-        state.negative_cache.pop(neg_key, None)
-        state.negative_cache.pop((persisted_char.world, persisted_char.normalized_name), None)
+    if is_lookup_cache_state_active(state=state):
+        state.clear_negative(world=world, lookup_key=lookup_key)
+        state.clear_negative(world=persisted_char.world, lookup_key=persisted_char.normalized_name)
     _record_lookup_metric(metric_key=MetricName.CLASSICRANK_LOOKUP_API_FETCH)
     return ClassicRankLookupResult(
         character=persisted_char,
@@ -380,29 +363,34 @@ async def lookup_classicrank_character(
     name: str,
     world: str = CLASSICRANK_DEFAULT_WORLD,
     force_refresh: bool = False,
+    respect_negative_cache: bool | None = None,
+    allow_stale_fallback: bool = True,
     max_age: timedelta | None = None,
     curr_time: datetime | None = None,
     client: ClassicRankClient | None = None,
 ) -> ClassicRankLookupResult:
-    """Looks up a ClassicRank character using L1 cache -> PostgreSQL -> API with stale fallback."""
+    """Looks up a ClassicRank character using L1 cache -> PostgreSQL -> API with optional stale fallback."""
     normalized_name = normalize_classicrank_lookup_name(raw_name=name)
     normalized_world = normalize_classicrank_world(world=world)
     ttl = _resolve_ttl(max_age=max_age)
     curr_time = resolve_now(curr_time=curr_time)
     active_client = client if client is not None else get_classicrank_client()
     lookup_key = normalize_classicrank_character_name_key(name=normalized_name)
-    state = _cache_state
+    state = get_lookup_cache_state()
+
+    # Default negative-cache handling to `not force_refresh` so existing callers keep current behavior,
+    # while allowing callers like Guild Applications to bypass fresh positive rows yet still honor 404 caching.
+    should_respect_negative_cache = (not force_refresh) if respect_negative_cache is None else respect_negative_cache
+    if should_respect_negative_cache and state.is_negative_cached(world=normalized_world, lookup_key=lookup_key):
+        _record_lookup_metric(metric_key=MetricName.CLASSICRANK_LOOKUP_NEGATIVE_HIT)
+        raise ClassicRankError.not_found(name=normalized_name, world=normalized_world)
 
     existing: ClassicRankCharacterRecord | None = None
     if not force_refresh:
-        if (normalized_world, lookup_key) in state.negative_cache:
-            _record_lookup_metric(metric_key=MetricName.CLASSICRANK_LOOKUP_NEGATIVE_HIT)
-            raise ClassicRankError.not_found(name=normalized_name, world=normalized_world)
-
         existing = await _load_existing_character(
             name=normalized_name,
             world=normalized_world,
-            use_cache=state is _cache_state,
+            use_cache=is_lookup_cache_state_active(state=state),
         )
         if existing is not None and is_snapshot_fresh(fetched_at=existing.fetched_at, curr_time=curr_time, ttl=ttl):
             _record_lookup_metric(metric_key=MetricName.CLASSICRANK_LOOKUP_CACHE_HIT)
@@ -412,7 +400,13 @@ async def lookup_classicrank_character(
                 source=ClassicRankLookupSource.CACHE,
             )
 
-    inflight_key = (id(active_client), normalized_world, lookup_key)
+    # Separate in-flight tasks by allow_stale_fallback so strict lookups never share a fallback-enabled result.
+    inflight_key = InflightLookupKey(
+        client_id=id(active_client),
+        world=normalized_world,
+        lookup_key=lookup_key,
+        allow_stale_fallback=allow_stale_fallback,
+    )
     loop = asyncio.get_running_loop()
     existing_task = state.inflight_single.get(inflight_key)
     if existing_task is not None:
@@ -427,6 +421,7 @@ async def lookup_classicrank_character(
             world=normalized_world,
             existing=existing,
             force_refresh=force_refresh,
+            allow_stale_fallback=allow_stale_fallback,
             curr_time=curr_time,
             client=active_client,
             state=state,
@@ -484,14 +479,14 @@ async def _apply_batch_stale_fallback(
     resolved_by_key: dict[str, ClassicRankLookupResult],
     failed_key_set: set[str],
     err: ClassicRankError,
-    state: _LookupCacheState,
+    state: LookupCacheState,
 ) -> None:
     fallback_rows = dict(stale_by_key)
     if force_refresh:
         loaded_rows = await _load_existing_characters(
             keys=[lookup_key for _, lookup_key in failed_refresh],
             world=world,
-            use_cache=state is _cache_state,
+            use_cache=is_lookup_cache_state_active(state=state),
         )
         fallback_rows.update(loaded_rows)
 
@@ -536,7 +531,7 @@ async def lookup_classicrank_characters(
     ttl = _resolve_ttl(max_age=max_age)
     curr_time = resolve_now(curr_time=curr_time)
     active_client = client if client is not None else get_classicrank_client()
-    state = _cache_state
+    state = get_lookup_cache_state()
 
     valid_queries, invalid_names = _partition_batch_names(names=names)
     if not valid_queries:
@@ -553,7 +548,7 @@ async def lookup_classicrank_characters(
     else:
         keys_to_load: list[str] = []
         for _, lookup_key in valid_queries:
-            if (normalized_world, lookup_key) in state.negative_cache:
+            if state.is_negative_cached(world=normalized_world, lookup_key=lookup_key):
                 _record_lookup_metric(metric_key=MetricName.CLASSICRANK_LOOKUP_NEGATIVE_HIT)
                 missing_key_set.add(lookup_key)
                 continue
@@ -562,7 +557,7 @@ async def lookup_classicrank_characters(
         existing_by_key = await _load_existing_characters(
             keys=keys_to_load,
             world=normalized_world,
-            use_cache=state is _cache_state,
+            use_cache=is_lookup_cache_state_active(state=state),
         )
 
         for normalized_name, lookup_key in valid_queries:
@@ -642,8 +637,8 @@ async def lookup_classicrank_characters(
                 persisted = persisted_by_key.get((normalized_world, lookup_key))
                 if persisted is not None:
                     dto, fetched_at = persisted
-                    if state is _cache_state:
-                        state.negative_cache.pop((normalized_world, lookup_key), None)
+                    if is_lookup_cache_state_active(state=state):
+                        state.clear_negative(world=normalized_world, lookup_key=lookup_key)
                     _record_lookup_metric(metric_key=MetricName.CLASSICRANK_LOOKUP_API_FETCH)
                     resolved_by_key[lookup_key] = ClassicRankLookupResult(
                         character=dto,
@@ -652,8 +647,8 @@ async def lookup_classicrank_characters(
                     )
                     continue
 
-                if state is _cache_state:
-                    state.negative_cache[(normalized_world, lookup_key)] = True
+                if is_lookup_cache_state_active(state=state):
+                    state.mark_negative(world=normalized_world, lookup_key=lookup_key)
                 if _should_delete_missing_row(
                     world=normalized_world,
                     lookup_key=lookup_key,
