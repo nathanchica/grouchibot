@@ -33,12 +33,12 @@ from views.availability.formatting import (
     AVAILABILITY_MODAL_TIMEOUT_SECONDS,
     format_availability_error_message,
 )
-from views.common import (
+from views.context import ViewContext
+from views.formatting import sanitize_db_error_message
+from views.interaction_auth import (
     CALLER_ONLY_USER_CONTROL_ERROR,
-    ViewContext,
     defer_and_authorize_caller_interaction,
     defer_and_authorize_guild_user_interaction,
-    sanitize_db_error_message,
 )
 
 logger = logging.getLogger(__name__)

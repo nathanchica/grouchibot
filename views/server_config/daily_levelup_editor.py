@@ -9,7 +9,8 @@ from services.server_config.daily_levelup import (
     get_daily_levelup_missing_channel_permissions,
     is_daily_levelup_channel_cached,
 )
-from views.common import ViewContext, ViewContextMixin, safe_edit_layout_view
+from views.components import safe_edit_layout_view
+from views.context import ViewContext, ViewContextMixin
 from views.server_config.daily_levelup_controls import (
     DailyLevelupChannelSelect,
     DailyLevelupRolesSelect,

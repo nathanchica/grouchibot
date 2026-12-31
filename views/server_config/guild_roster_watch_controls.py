@@ -28,16 +28,14 @@ from services.server_config.guild_roster_watch import (
 from utils.constants import SERVER_CONFIG_LOAD_ERROR
 from utils.interactions import DeferredNoticeMode, send_deferred_ephemeral_notice, send_ephemeral_notice
 from utils.text import escape_discord_text
-from views.common import (
-    ViewContext,
-    ViewContextMixin,
+from views.components import build_default_channel_values, edit_view_from_interaction
+from views.context import ViewContext, ViewContextMixin
+from views.formatting import sanitize_db_error_message
+from views.interaction_auth import (
     authorize_admin_server_config,
     authorize_caller_interaction,
-    build_default_channel_values,
     defer_and_authorize_admin_interaction,
     defer_and_authorize_admin_server_config,
-    edit_view_from_interaction,
-    sanitize_db_error_message,
 )
 from views.server_config.formatting import SERVER_CONFIG_EDIT_TIMEOUT_SECONDS, format_server_config_error_message
 from views.server_config.guild_roster_watch_formatting import (

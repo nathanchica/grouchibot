@@ -26,15 +26,13 @@ from views.availability.formatting import (
     format_availability_edit_timeout_message,
     format_availability_error_message,
 )
-from views.common import (
+from views.components import edit_view_from_interaction, safe_edit_layout_view
+from views.context import ViewContext, ViewContextMixin
+from views.formatting import sanitize_db_error_message
+from views.interaction_auth import (
     CALLER_ONLY_USER_CONTROL_ERROR,
-    ViewContext,
-    ViewContextMixin,
     authorize_caller_interaction,
     defer_and_authorize_caller_interaction,
-    edit_view_from_interaction,
-    safe_edit_layout_view,
-    sanitize_db_error_message,
 )
 
 logger = logging.getLogger(__name__)

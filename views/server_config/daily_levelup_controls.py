@@ -24,15 +24,13 @@ from services.server_config.daily_levelup import (
 from services.server_config.errors import ServerConfigError
 from utils.constants import SERVER_CONFIG_LOAD_ERROR
 from utils.interactions import DeferredNoticeMode, send_deferred_ephemeral_notice, send_ephemeral_notice
-from views.common import (
+from views.components import build_default_channel_values, build_default_role_values, edit_view_from_interaction
+from views.formatting import sanitize_db_error_message
+from views.interaction_auth import (
     authorize_admin_server_config,
     authorize_caller_interaction,
-    build_default_channel_values,
-    build_default_role_values,
     defer_and_authorize_admin_interaction,
     defer_and_authorize_admin_server_config,
-    edit_view_from_interaction,
-    sanitize_db_error_message,
 )
 from views.server_config.daily_levelup_formatting import (
     DAILY_LEVELUP_PREVIEW_ERROR,

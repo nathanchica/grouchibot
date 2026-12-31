@@ -24,8 +24,8 @@ from services.party.types import (
 )
 from tests.factories import make_party, make_party_member
 from utils.interactions import DeferredNoticeMode
-from views import common as common_views
-from views.common import ViewContext
+from views import interaction_auth
+from views.context import ViewContext
 from views.party import delete_view as delete_module
 from views.party import launcher_view as launcher_module
 from views.party import modals as modals_module
@@ -207,7 +207,7 @@ async def test_party_create_launcher_opens_fresh_modals_and_transforms_into_info
         side_effect=lambda **_k: submit_modal_ix.response.is_done.configure_mock(return_value=True)
     )
 
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
     monkeypatch.setattr(
         modals_module,
         "create_server_party",

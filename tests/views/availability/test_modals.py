@@ -28,7 +28,7 @@ from services.errors import DatabaseUnavailableError
 from tests.views.helpers import make_view_interaction
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
 from utils.timezone import get_timezone_info
-from views import common as common_views
+from views import interaction_auth
 from views.availability import modals as modals_module
 from views.availability.confirm_view import AvailabilityEditConfirmView
 from views.availability.modals import (
@@ -37,7 +37,8 @@ from views.availability.modals import (
     WeeklyAvailabilityModal,
     build_availability_modal,
 )
-from views.common import CALLER_ONLY_USER_CONTROL_ERROR, format_timeout_notice
+from views.formatting import format_timeout_notice
+from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR
 
 
 def _make_state(
@@ -180,7 +181,7 @@ async def test_modal_authorization_checks_and_deduplication(monkeypatch: pytest.
 
     # 3. Timeout & blocked role.
     monkeypatch.setattr(
-        common_views,
+        interaction_auth,
         "check_user_restriction",
         AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
     )
@@ -192,7 +193,7 @@ async def test_modal_authorization_checks_and_deduplication(monkeypatch: pytest.
     )
 
     monkeypatch.setattr(
-        common_views,
+        interaction_auth,
         "check_user_restriction",
         AsyncMock(return_value=BlockedRoleRestriction()),
     )
@@ -204,7 +205,7 @@ async def test_modal_authorization_checks_and_deduplication(monkeypatch: pytest.
 
     # 4. Deduplicate check_user_restriction between interaction_check and on_submit.
     restriction_lookup = AsyncMock(return_value=None)
-    monkeypatch.setattr(common_views, "check_user_restriction", restriction_lookup)
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", restriction_lookup)
     curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
     prepare_mock.return_value = PreparedWeeklyAvailability(
         timezone_info=get_timezone_info(iana="UTC", curr_time=curr_time),
@@ -222,7 +223,7 @@ async def test_modal_authorization_checks_and_deduplication(monkeypatch: pytest.
 async def test_modal_submission_opens_confirm_view_and_handles_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
     curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
     tz_info = get_timezone_info(iana="America/Los_Angeles", curr_time=curr_time)
     prepared_weekly = PreparedWeeklyAvailability(

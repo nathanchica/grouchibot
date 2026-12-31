@@ -15,7 +15,7 @@ from services.rotation_v2.errors import RotationV2ServiceError
 from services.rotation_v2.slots import UpdateSlotPrioritiesResult
 from tests.views.rotation_v2.helpers import make_rotation, make_slot, make_team
 from utils.constants import GENERIC_ERROR
-from views.common import ViewContext
+from views.context import ViewContext
 from views.rotation_v2.list_view import RotationListView
 from views.rotation_v2.priority_view import (
     SlotPriorityEditorView,

@@ -36,7 +36,7 @@ from services.rotation_v2.slots import (
 )
 from utils.interactions import edit_original_view
 from utils.user import resolve_display_names
-from views.common import ViewContext
+from views.context import ViewContext
 from views.rotation_v2.common import build_server_membership_snapshot
 from views.rotation_v2.delete_view import SlotDeleteConfirmView
 from views.rotation_v2.formatting.notices import (

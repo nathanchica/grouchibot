@@ -39,7 +39,7 @@ from tests.factories import (
 )
 from utils.constants import BOT_ACCESS_DENIED_ERROR
 from utils.idempotency import IdempotencyGuard
-from views.common import format_timeout_notice
+from views.formatting import format_timeout_notice
 
 
 def test_grouchibot_initialization_configures_tree_and_global_check():

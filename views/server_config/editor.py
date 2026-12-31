@@ -11,7 +11,9 @@ from services.server_config.actions import process_emoji_picker_reaction
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, SERVER_CONFIG_LOAD_ERROR
 from utils.emoji import extract_reaction_emoji
 from utils.user import lookup_guild_member
-from views.common import ViewContext, ViewContextMixin, format_user_restriction_notice, safe_edit_layout_view
+from views.components import safe_edit_layout_view
+from views.context import ViewContext, ViewContextMixin
+from views.formatting import format_user_restriction_notice
 from views.server_config.controls import (
     AdminRolesSelect,
     BlockedRolesSelect,

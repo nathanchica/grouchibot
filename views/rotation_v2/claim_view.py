@@ -15,16 +15,14 @@ from services.rotation_v2.shift_helpers import parse_claim_duration_blocks
 from utils.constants import GENERIC_ERROR
 from utils.interactions import DeferredNoticeMode, send_deferred_ephemeral_notice, send_ephemeral_notice
 from utils.validation import is_strict_int
-from views.common import (
+from views.components import edit_view_from_interaction, safe_edit_layout_view
+from views.context import ViewContext, ViewContextMixin
+from views.formatting import sanitize_db_error_message
+from views.interaction_auth import (
     CALLER_ONLY_USER_CONTROL_ERROR,
-    ViewContext,
-    ViewContextMixin,
     authorize_caller_interaction,
     defer_and_authorize_caller_interaction,
-    edit_view_from_interaction,
     precheck_interaction_guild_caller,
-    safe_edit_layout_view,
-    sanitize_db_error_message,
 )
 from views.rotation_v2.common import (
     GuardedRotationViewMixin,

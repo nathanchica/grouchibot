@@ -11,7 +11,7 @@ from data.rotation_v2.constants import RotationAccess, RotationStatus
 from data.rotation_v2.types import RotationRecord
 from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
 from services.rotation_v2.queries import RotationAvailabilityResult, RotationAvailableMemberEntry
-from views.common import ViewContext
+from views.context import ViewContext
 from views.rotation_v2 import availability_view as availability_view_mod
 from views.rotation_v2.availability_view import RotationAvailabilityView
 
@@ -156,7 +156,7 @@ async def test_pagination_is_caller_only_and_updates_footer_per_page() -> None:
         is_done=MagicMock(return_value=False),
     )
     caller_interaction.edit_original_response = AsyncMock()
-    with patch("views.common.check_user_restriction", new=AsyncMock(return_value=None)):
+    with patch("views.interaction_auth.check_user_restriction", new=AsyncMock(return_value=None)):
         await view.next_button.callback(caller_interaction)
     caller_interaction.response.defer.assert_awaited_once()
     caller_interaction.response.edit_message.assert_awaited_once()

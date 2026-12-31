@@ -37,7 +37,7 @@ from utils.interactions import (
     send_followup_view,
 )
 from utils.user import resolve_display_names
-from views.common import ViewContext
+from views.context import ViewContext
 from views.rotation_v2.availability_view import RotationAvailabilityView
 from views.rotation_v2.common import (
     collect_summary_display_user_ids,

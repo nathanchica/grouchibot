@@ -41,7 +41,7 @@ from utils.text import (
     normalize_single_line,
 )
 from views.classicrank.formatting import format_classicrank_source_footer
-from views.common import format_user_profile_link, require_positive_int
+from views.formatting import format_user_profile_link, require_positive_int
 from views.roster import (
     DEFAULT_ROSTER_PAGE_SIZE,
     ROSTER_VIEW_TIMEOUT_SECONDS,

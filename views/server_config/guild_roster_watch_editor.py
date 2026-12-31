@@ -12,7 +12,8 @@ from services.server_config.guild_roster_watch import (
     is_guild_roster_watch_channel_cached,
 )
 from utils.text import escape_discord_text
-from views.common import ViewContext, ViewContextMixin, safe_edit_layout_view
+from views.components import safe_edit_layout_view
+from views.context import ViewContext, ViewContextMixin
 from views.server_config.formatting import SERVER_CONFIG_EDIT_TIMEOUT_SECONDS
 from views.server_config.guild_roster_watch_controls import (
     DoneGuildRosterWatchEditingButton,

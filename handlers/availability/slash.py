@@ -25,7 +25,7 @@ from views.availability.formatting import (
     format_availability_error_message,
     format_availability_not_set_message,
 )
-from views.common import ViewContext
+from views.context import ViewContext
 
 logger = logging.getLogger(__name__)
 

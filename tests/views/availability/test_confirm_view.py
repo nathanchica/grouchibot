@@ -38,7 +38,8 @@ from views.availability.formatting import (
     format_availability_edit_timeout_message,
     format_availability_error_message,
 )
-from views.common import CALLER_ONLY_USER_CONTROL_ERROR, ViewContext
+from views.context import ViewContext
+from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR
 
 
 def _collect_text(item: object) -> str:

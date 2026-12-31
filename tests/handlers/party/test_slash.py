@@ -1206,7 +1206,7 @@ async def test_slash_create_modal_on_submit_defers_before_mutation_and_cleans_up
     submit_ix.followup.send = AsyncMock(return_value=created_msg)
 
     with (
-        patch("views.common.check_user_restriction", new=AsyncMock(side_effect=_slow_restrict)),
+        patch("views.interaction_auth.check_user_restriction", new=AsyncMock(side_effect=_slow_restrict)),
         patch("views.party.modals.create_server_party", new=AsyncMock(side_effect=_slow_create)),
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)),
     ):
@@ -1239,7 +1239,7 @@ async def test_slash_create_modal_on_submit_defers_before_mutation_and_cleans_up
         return view
 
     with (
-        patch("views.common.check_user_restriction", new=AsyncMock(return_value=None)),
+        patch("views.interaction_auth.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("views.party.modals.create_server_party", new=AsyncMock(return_value=CreatePartyResult(party=party))),
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)),
         patch("handlers.party.slash.PartyInfoView.from_party", side_effect=_capture_view),

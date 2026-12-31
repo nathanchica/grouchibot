@@ -7,7 +7,7 @@ import pytest
 from data.timeout.models import UserTimeout
 from tests.factories import make_user_timeout
 from tests.views.helpers import make_mock_message, make_view_interaction
-from views.common import ViewContext
+from views.context import ViewContext
 from views.timeout import list_view as timeout_list_module
 from views.timeout.list_view import TimeoutListView
 

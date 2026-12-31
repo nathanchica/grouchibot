@@ -27,7 +27,7 @@ from views.availability.formatting import (
     format_availability_not_set_message,
     format_mention_availability_redirect_message,
 )
-from views.common import ViewContext
+from views.context import ViewContext
 
 
 async def _dispatch_mention_availability_action(

@@ -40,7 +40,7 @@ from utils.interactions import (
     send_ephemeral_followup_error,
     send_followup_view,
 )
-from views.common import ViewContext
+from views.context import ViewContext
 from views.user_characters.character_view import CharacterView
 from views.user_characters.confirm_view import CharacterRegisterConfirmView
 from views.user_characters.formatting import (

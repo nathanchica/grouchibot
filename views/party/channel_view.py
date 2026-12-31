@@ -10,16 +10,13 @@ from services.party.mutations import update_party_channel
 from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES, PartyById
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
-from views.common import (
+from views.components import build_default_channel_values, edit_view_from_interaction, safe_edit_layout_view
+from views.context import ViewContext, ViewContextMixin
+from views.formatting import sanitize_db_error_message
+from views.interaction_auth import (
     CALLER_ONLY_USER_CONTROL_ERROR,
-    ViewContext,
-    ViewContextMixin,
     authorize_caller_interaction,
-    build_default_channel_values,
     defer_and_authorize_caller_interaction,
-    edit_view_from_interaction,
-    safe_edit_layout_view,
-    sanitize_db_error_message,
 )
 from views.party.formatting import (
     PARTY_NO_LONGER_EXISTS_ERROR,

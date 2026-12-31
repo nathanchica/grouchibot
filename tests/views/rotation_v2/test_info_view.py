@@ -18,7 +18,7 @@ from services.rotation_v2.queries import RotationRosterEntry, RotationRosterPage
 from tests.views.rotation_v2.helpers import make_rotation, make_schedule_result, make_summary
 from utils.interactions import DeferredNoticeMode
 from utils.timezone import get_timezone_info
-from views.common import ViewContext
+from views.context import ViewContext
 from views.rotation_v2.info_view import RotationInfoView
 from views.rotation_v2.schedule_image import RotationSchedulePayload
 

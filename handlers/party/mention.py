@@ -31,7 +31,7 @@ from services.party.queries import load_party_info_card, load_server_parties_pag
 from services.party.types import PartyByAlias
 from utils.interactions import send_non_pinging_reply
 from views.availability.formatting import format_availability_error_message
-from views.common import ViewContext
+from views.context import ViewContext
 from views.party.availability_view import PartyAvailabilityView
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.formatting import (

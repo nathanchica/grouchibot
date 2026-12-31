@@ -13,8 +13,10 @@ from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
 from services.common import BlockedRoleRestriction, TimeoutRestriction
 from services.party.types import AvailablePartyMemberEntry, PartyAvailabilityResult
 from utils.constants import BOT_ACCESS_DENIED_ERROR
-from views import common as common_views
-from views.common import CALLER_ONLY_USER_CONTROL_ERROR, ViewContext, format_timeout_notice
+from views import interaction_auth
+from views.context import ViewContext
+from views.formatting import format_timeout_notice
+from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR
 from views.party.availability_view import PartyAvailabilityView
 
 
@@ -218,7 +220,7 @@ async def test_party_availability_view_pagination_caller_guards_and_timeout(
         assert "Page 1 of 3 • 23 available members" in page0_text
         assert "**1.**" in page0_text and "**10.**" in page0_text and "**11.**" not in page0_text
 
-        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+        monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
 
         # Non-caller rejected
         other_inter = _make_interaction(user_id=999)
@@ -228,7 +230,7 @@ async def test_party_availability_view_pagination_caller_guards_and_timeout(
 
         # Blocked role & timeout restrictions rejected
         monkeypatch.setattr(
-            common_views,
+            interaction_auth,
             "check_user_restriction",
             AsyncMock(return_value=BlockedRoleRestriction()),
         )
@@ -239,7 +241,7 @@ async def test_party_availability_view_pagination_caller_guards_and_timeout(
 
         expires_at = curr_time + timedelta(hours=2)
         monkeypatch.setattr(
-            common_views,
+            interaction_auth,
             "check_user_restriction",
             AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
         )
@@ -252,7 +254,7 @@ async def test_party_availability_view_pagination_caller_guards_and_timeout(
         assert view.page == 0
 
         # Allowed caller interactions
-        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+        monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
 
         # Boundary no-op click while already on page 0 defers without editing
         noop_inter = _make_interaction(user_id=100)

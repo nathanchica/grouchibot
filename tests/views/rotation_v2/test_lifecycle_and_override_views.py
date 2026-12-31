@@ -27,7 +27,7 @@ from tests.views.rotation_v2.helpers import (
     make_slot,
     make_team,
 )
-from views.common import ViewContext
+from views.context import ViewContext
 from views.rotation_v2.lifecycle_views import build_rotation_started_view, build_rotation_stopped_view
 from views.rotation_v2.override_views import (
     RotationSlotUnassignConfirmView,

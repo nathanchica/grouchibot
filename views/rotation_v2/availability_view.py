@@ -10,14 +10,9 @@ from services.availability.types import require_positive_int
 from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
 from services.rotation_v2.queries import RotationAvailabilityResult
 from utils.interactions import DeferredNoticeMode
-from views.common import (
-    CALLER_ONLY_USER_CONTROL_ERROR,
-    ViewContext,
-    ViewContextMixin,
-    build_paginated_card_items,
-    defer_and_authorize_caller_interaction,
-    safe_edit_layout_view,
-)
+from views.components import build_paginated_card_items, safe_edit_layout_view
+from views.context import ViewContext, ViewContextMixin
+from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR, defer_and_authorize_caller_interaction
 from views.rotation_v2.common import safe_edit_view_from_interaction
 from views.rotation_v2.formatting.cards import (
     format_rotation_availability_body,

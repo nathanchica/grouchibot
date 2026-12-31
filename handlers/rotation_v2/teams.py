@@ -13,7 +13,7 @@ from services.rotation_v2.teams import (
     rename_team,
 )
 from utils.interactions import edit_original_view
-from views.common import ViewContext
+from views.context import ViewContext
 from views.rotation_v2.delete_view import TeamDeleteConfirmView
 from views.rotation_v2.formatting.notices import (
     format_rotation_team_added_message,

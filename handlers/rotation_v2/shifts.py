@@ -18,7 +18,7 @@ from services.rotation_v2.cover import CoverRequestMode, request_cover
 from services.rotation_v2.queries import get_rotation_schedule
 from utils.constants import GENERIC_ERROR
 from utils.interactions import ensure_interaction_deferred, send_deferred_error
-from views.common import ViewContext
+from views.context import ViewContext
 from views.rotation_v2.common import (
     build_interaction_membership_snapshot,
     resolve_rotation_embed_color,

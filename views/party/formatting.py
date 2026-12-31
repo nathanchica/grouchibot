@@ -61,7 +61,7 @@ from utils.text import (
     format_english_list,
     normalize_single_line,
 )
-from views.common import (
+from views.formatting import (
     MAX_USER_DISPLAY_NAME_LENGTH,
     format_duration_error,
     format_pagination_footer,

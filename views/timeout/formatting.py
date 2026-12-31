@@ -9,7 +9,7 @@ from data.timeout.models import UserTimeout
 from services.timeout.errors import TimeoutErrorCode, TimeoutErrorContext, TimeoutServiceError
 from utils.duration import DurationErrorCode, DurationErrorContext
 from utils.text import format_code_preview, format_discord_timestamp
-from views.common import format_duration_error
+from views.formatting import format_duration_error
 
 TIMEOUT_LIST_PAGE_SIZE: Final[int] = 10
 

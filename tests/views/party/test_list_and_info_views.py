@@ -29,8 +29,9 @@ from services.party.types import (
 from tests.factories import make_party, make_party_member
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR
 from utils.interactions import DeferredNoticeMode
-from views import common as common_views
-from views.common import ViewContext, format_timeout_notice
+from views import interaction_auth
+from views.context import ViewContext
+from views.formatting import format_timeout_notice
 from views.party import info_view as info_module
 from views.party import list_view as list_module
 from views.party import modals as modals_module
@@ -583,7 +584,7 @@ async def test_party_list_view_create_button_opens_modal_and_transforms_to_info_
         view_ctx=ViewContext(author_id=100),
         list_page=PartyListPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1),
     )
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
     monkeypatch.setattr(
         modals_module,
         "create_server_party",
@@ -655,7 +656,7 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     # Timed-out and role-blocked users are blocked from shared quick-action buttons.
     expires_at = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     monkeypatch.setattr(
-        common_views,
+        interaction_auth,
         "check_user_restriction",
         AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
     )
@@ -667,7 +668,7 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     )
 
     monkeypatch.setattr(
-        common_views,
+        interaction_auth,
         "check_user_restriction",
         AsyncMock(return_value=BlockedRoleRestriction()),
     )
@@ -679,7 +680,7 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     )
 
     # Non-caller guild user CAN click Join without defer or DB call -> opens JoinPartyModal directly.
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
     join_ix = _make_interaction(user_id=200, message=card_msg)
     await view.join_button.callback(join_ix)  # type: ignore[arg-type]
     join_ix.response.defer.assert_not_awaited()
@@ -1024,7 +1025,7 @@ async def test_party_info_view_members_mode_switching_caller_only_pagination_and
         display_names={"100": "Alice"},
     )
     info_gone_view.message = info_gone_msg  # type: ignore[assignment]
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
     monkeypatch.setattr(
         info_module,
         "get_party_self_info",
@@ -1090,7 +1091,7 @@ async def test_party_info_view_modal_refresh_failure_reports_post_commit_display
         party=party,
         fallback_user=SimpleNamespace(id=100, display_name="Alice"),  # type: ignore[arg-type]
     )
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
     monkeypatch.setattr(
         modals_module,
         "join_server_party",

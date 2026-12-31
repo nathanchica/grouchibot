@@ -3,7 +3,7 @@
 import discord
 
 from services.rotation_v2.lifecycle import StartRotationResult, StopRotationResult
-from views.common import build_user_allowed_mentions
+from views.components import build_user_allowed_mentions
 from views.rotation_v2.formatting.common import ROTATION_EMBED_COLOR
 from views.rotation_v2.formatting.lifecycle import (
     build_rotation_started_sections,

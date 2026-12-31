@@ -11,13 +11,9 @@ from services.server_config.daily_levelup import reset_daily_levelup_config
 from services.server_config.errors import ServerConfigError
 from services.server_config.guild_roster_watch import reset_guild_roster_watch_config
 from utils.interactions import send_ephemeral_notice
-from views.common import (
-    ViewContext,
-    ViewContextMixin,
-    authorize_caller_interaction,
-    defer_and_authorize_admin_interaction,
-    sanitize_db_error_message,
-)
+from views.context import ViewContext, ViewContextMixin
+from views.formatting import sanitize_db_error_message
+from views.interaction_auth import authorize_caller_interaction, defer_and_authorize_admin_interaction
 from views.server_config.daily_levelup_formatting import (
     DAILY_LEVELUP_SAVE_ERROR,
     build_daily_levelup_config_embed,

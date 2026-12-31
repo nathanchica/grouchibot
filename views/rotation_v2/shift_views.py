@@ -28,17 +28,14 @@ from services.rotation_v2.errors import RotationV2ServiceError
 from services.rotation_v2.sticky import ClaimableGapDescriptor
 from utils.constants import GENERIC_ERROR
 from utils.interactions import DeferredNoticeMode, edit_ephemeral_deferred_error, send_ephemeral_notice
-from views.common import (
+from views.components import build_user_allowed_mentions, edit_view_from_interaction, safe_edit_layout_view
+from views.context import ViewContext, ViewContextMixin
+from views.formatting import sanitize_db_error_message
+from views.interaction_auth import (
     CALLER_ONLY_USER_CONTROL_ERROR,
-    ViewContext,
-    ViewContextMixin,
     authorize_caller_interaction,
-    build_user_allowed_mentions,
     defer_and_authorize_caller_interaction,
     defer_and_authorize_guild_user_interaction,
-    edit_view_from_interaction,
-    safe_edit_layout_view,
-    sanitize_db_error_message,
 )
 from views.rotation_v2.claim_view import RotationClaimView
 from views.rotation_v2.common import (

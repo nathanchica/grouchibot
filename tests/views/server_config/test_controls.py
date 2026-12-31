@@ -12,7 +12,8 @@ from services.server_config.errors import ServerConfigError
 from tests.factories import make_server_config
 from tests.views.helpers import defer_auth_ok, make_mock_message, make_view_interaction
 from utils.constants import GENERIC_ERROR
-from views.common import ViewContext, build_default_role_values
+from views.components import build_default_role_values
+from views.context import ViewContext
 from views.server_config import controls as controls_module
 from views.server_config.editor import ServerConfigEditView
 from views.server_config.formatting import MAX_ROLE_SELECT_VALUES, SERVER_CONFIG_SAVE_ERROR

@@ -21,7 +21,7 @@ from utils.interactions import send_ephemeral_notice
 from utils.perms import is_server_admin
 from utils.user import is_guild_chunked
 from utils.validation import is_strict_int
-from views.common import edit_view_from_interaction
+from views.components import edit_view_from_interaction
 from views.rotation_v2.formatting.common import MAX_ROTATION_INLINE_SLOTS, ROTATION_EMBED_COLOR
 from views.rotation_v2.formatting.notices import format_rotation_display_update_failed_message
 

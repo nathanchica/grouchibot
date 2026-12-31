@@ -6,7 +6,8 @@ from typing import Final
 import discord
 
 from data.timeout.models import UserTimeout
-from views.common import ViewContext, ViewContextMixin, authorize_admin_interaction
+from views.context import ViewContext, ViewContextMixin
+from views.interaction_auth import authorize_admin_interaction
 from views.timeout.formatting import TIMEOUT_LIST_PAGE_SIZE, build_timeout_list_embed
 
 logger = logging.getLogger(__name__)

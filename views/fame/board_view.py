@@ -10,14 +10,10 @@ from services.fame.common import load_server_fame_board_page
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.user import ResolvedUserProfile, resolve_user_profiles
-from views.common import (
-    CALLER_ONLY_USER_CONTROL_ERROR,
-    ViewContext,
-    ViewContextMixin,
-    defer_and_authorize_caller_interaction,
-    sanitize_db_error_message,
-)
+from views.context import ViewContext, ViewContextMixin
 from views.fame.board_image import FameBoardPayload, build_fame_board_payload
+from views.formatting import sanitize_db_error_message
+from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR, defer_and_authorize_caller_interaction
 
 logger = logging.getLogger(__name__)
 

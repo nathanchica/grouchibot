@@ -34,11 +34,8 @@ from services.rotation_v2.queries import RotationScheduleViewResult
 from services.rotation_v2.sticky import ClaimableGapDescriptor
 from utils.text import escape_discord_text, format_bounded_discord_text, format_discord_timestamp
 from utils.timezone import InvalidTimezoneError, get_timezone_info, try_parse_zoneinfo
-from views.common import (
-    DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH,
-    MAX_DISCORD_ALLOWED_USER_MENTIONS,
-    format_select_option_text,
-)
+from views.components import MAX_DISCORD_ALLOWED_USER_MENTIONS
+from views.formatting import DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH, format_select_option_text
 from views.rotation_v2.formatting.common import (
     MAX_LAYOUT_VIEW_TEXT_CHARS,
     ROTATION_EMBED_COLOR,

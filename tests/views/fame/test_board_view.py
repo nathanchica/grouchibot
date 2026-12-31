@@ -10,7 +10,7 @@ from services.errors import DatabaseUnavailableError
 from tests.views.helpers import defer_auth_ok, make_mock_message, make_view_interaction
 from utils.constants import GENERIC_ERROR
 from utils.user import ResolvedUserProfile
-from views.common import ViewContext
+from views.context import ViewContext
 from views.fame import board_view as board_view_module
 from views.fame.board_image import FameBoardPayload
 from views.fame.board_view import FameBoardView

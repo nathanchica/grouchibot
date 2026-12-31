@@ -15,7 +15,8 @@ from services.party.errors import PartyError
 from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES, PartyById, UpdatePartyChannelResult
 from tests.factories import make_party, make_party_member
 from utils.constants import GENERIC_ERROR
-from views.common import CALLER_ONLY_USER_CONTROL_ERROR, ViewContext
+from views.context import ViewContext
+from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR
 from views.party import channel_view as channel_module
 from views.party.channel_view import (
     ClearPartyChannelButton,
