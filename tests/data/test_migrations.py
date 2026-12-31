@@ -231,7 +231,7 @@ def test_render_migration_item_renders_utc_datetime_as_sa_datetime():
         for column in table.columns
         if isinstance(column.type, UTCDateTime)
     ]
-    assert len(utc_columns) == 77
+    assert len(utc_columns) == 95
     for column in utc_columns:
         assert render._repr_type(column.type, autogen_ctx) == "sa.DateTime(timezone=True)"
 
@@ -242,7 +242,7 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0017_rotation_v2_cutover"]
+    assert heads == ["0018_guild_applications"]
 
 
 def test_alembic_revision_ids_fit_version_num_column():
@@ -351,6 +351,21 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "excl_rotation_fill_requests_active_slot_gap" in upgrade_sql
     assert "uq_rotation_blocks_server_user_block" in upgrade_sql
     assert "ix_rot_playtime_totals_rot_seconds" in upgrade_sql
+    assert "CREATE TABLE server_application_configs (" in upgrade_sql
+    assert "CREATE TABLE server_application_guilds (" in upgrade_sql
+    assert "CREATE TABLE server_application_guild_roles (" in upgrade_sql
+    assert "CREATE TABLE server_application_guild_questions (" in upgrade_sql
+    assert "CREATE TABLE guild_applications (" in upgrade_sql
+    assert "fk_app_guilds_classicrank_guild" in upgrade_sql
+    assert "fk_guild_applications_guild_config_id" in upgrade_sql
+    assert "DEFERRABLE INITIALLY DEFERRED" in upgrade_sql
+    assert "uq_app_guild_questions_guild_pos" in upgrade_sql
+    assert "uq_guild_apps_waitlist_pos" in upgrade_sql
+    assert "uq_guild_apps_active_applicant" in upgrade_sql
+    assert "uq_guild_apps_thread_id" in upgrade_sql
+    assert "JSONB" in upgrade_sql
+    assert "ON DELETE RESTRICT" in upgrade_sql
+    assert "ON DELETE SET NULL" in upgrade_sql
 
     migration_tables, migration_indexes = _extract_migration_ddl(upgrade_sql)
     dialect = postgresql.dialect()
@@ -386,6 +401,21 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert downgrade_sql.index("DROP TABLE server_guild_roster_watch_guilds;") < downgrade_sql.index(
         "DROP TABLE classicrank_guild_roster_snapshots;"
     )
+    assert downgrade_sql.index("DROP TABLE guild_applications;") < downgrade_sql.index(
+        "DROP TABLE server_application_guilds;"
+    )
+    assert downgrade_sql.index("DROP TABLE server_application_guild_questions;") < downgrade_sql.index(
+        "DROP TABLE server_application_guilds;"
+    )
+    assert downgrade_sql.index("DROP TABLE server_application_guild_roles;") < downgrade_sql.index(
+        "DROP TABLE server_application_guilds;"
+    )
+    assert downgrade_sql.index("DROP TABLE server_application_guilds;") < downgrade_sql.index(
+        "DROP TABLE server_application_configs;"
+    )
+    assert downgrade_sql.index("DROP TABLE server_application_guilds;") < downgrade_sql.index(
+        "DROP TABLE classicrank_guilds;"
+    )
     assert downgrade_sql.index("DROP TABLE classicrank_guild_roster_members;") < downgrade_sql.index(
         "DROP TABLE classicrank_guilds;"
     )
@@ -411,6 +441,35 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert downgrade_sql.index("DROP TABLE rotation_teams;") < downgrade_sql.index("DROP TABLE rotations;")
     assert downgrade_sql.index("DROP TABLE rotation_members;") < downgrade_sql.index("DROP TABLE rotations;")
     assert downgrade_sql.index("DROP TABLE rotation_leaders;") < downgrade_sql.index("DROP TABLE rotations;")
+
+    step_down_0018_buf = io.StringIO()
+    step_down_0018_cfg = _make_alembic_config(output_buffer=step_down_0018_buf)
+    command.downgrade(step_down_0018_cfg, "0018_guild_applications:0017_rotation_v2_cutover", sql=True)
+    step_down_0018_sql = step_down_0018_buf.getvalue()
+    assert "DROP INDEX ix_guild_apps_removal_thread_pending;" in step_down_0018_sql
+    assert "DROP INDEX ix_guild_apps_removal_card_pending;" in step_down_0018_sql
+    assert "DROP INDEX ix_guild_apps_thread_delete_after;" in step_down_0018_sql
+    assert "DROP INDEX ix_guild_apps_keepalive;" in step_down_0018_sql
+    assert "DROP INDEX ix_guild_apps_waitlist_pending_offered;" in step_down_0018_sql
+    assert "DROP INDEX ix_guild_apps_draft_activity;" in step_down_0018_sql
+    assert "DROP INDEX ix_guild_apps_guild_config_id;" in step_down_0018_sql
+    assert "DROP INDEX ix_guild_apps_server_applicant_status;" in step_down_0018_sql
+    assert "DROP INDEX ix_guild_apps_guild_status;" in step_down_0018_sql
+    assert "DROP INDEX uq_guild_apps_thread_id;" in step_down_0018_sql
+    assert "DROP INDEX uq_guild_apps_active_applicant;" in step_down_0018_sql
+    assert "DROP TABLE guild_applications;" in step_down_0018_sql
+    assert "DROP TABLE server_application_guild_questions;" in step_down_0018_sql
+    assert "DROP INDEX ix_app_guild_roles_guild_order;" in step_down_0018_sql
+    assert "DROP INDEX uq_app_guild_roles_reject_role;" in step_down_0018_sql
+    assert "DROP INDEX uq_app_guild_roles_accept_role;" in step_down_0018_sql
+    assert "DROP TABLE server_application_guild_roles;" in step_down_0018_sql
+    assert "DROP INDEX ix_app_guilds_world_key;" in step_down_0018_sql
+    assert "DROP INDEX ix_app_guilds_server_order;" in step_down_0018_sql
+    assert "DROP INDEX uq_app_guilds_server_threads_parent;" in step_down_0018_sql
+    assert "DROP INDEX uq_app_guilds_server_waitlist_channel;" in step_down_0018_sql
+    assert "DROP INDEX uq_app_guilds_server_open_channel;" in step_down_0018_sql
+    assert "DROP TABLE server_application_guilds;" in step_down_0018_sql
+    assert "DROP TABLE server_application_configs;" in step_down_0018_sql
 
     step_down_0017_buf = io.StringIO()
     step_down_0017_cfg = _make_alembic_config(output_buffer=step_down_0017_buf)
