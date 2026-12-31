@@ -10,7 +10,7 @@ from types import TracebackType
 from typing import Literal, Protocol, Self
 from uuid import UUID
 
-from data.client import ClientCacheScope
+from data.client import DbLifecycleState
 from data.rotation_v2.constants import RotationPlaytimeEndReason, RotationStatus
 from data.rotation_v2.types import (
     CachedRotationChannelBinding,
@@ -497,7 +497,7 @@ class RotationChannelCacheProtocol(Protocol):
         self,
         binding: CachedRotationChannelBinding,
         *,
-        scope: ClientCacheScope | None = None,
+        lifecycle_state: DbLifecycleState | None = None,
     ) -> bool:
         """Updates an already-cached clean server map with `binding` (no-op on uncached/dirty servers).
 
@@ -510,7 +510,7 @@ class RotationChannelCacheProtocol(Protocol):
         *,
         server_id: int,
         bindings: tuple[CachedRotationChannelBinding, ...],
-        scope: ClientCacheScope | None = None,
+        lifecycle_state: DbLifecycleState | None = None,
     ) -> bool:
         """Replaces the authoritative binding map for `server_id` (passing `()` negatively caches an empty server)."""
         ...
@@ -521,7 +521,7 @@ class RotationChannelCacheProtocol(Protocol):
         server_id: int,
         rotation_id: UUID,
         status: RotationStatus,
-        scope: ClientCacheScope | None = None,
+        lifecycle_state: DbLifecycleState | None = None,
     ) -> bool:
         """Updates status when `server_id` is clean/cached; invalidates the server map if `rotation_id` is missing."""
         ...
@@ -532,7 +532,7 @@ class RotationChannelCacheProtocol(Protocol):
         server_id: int,
         rotation_id: UUID | None = None,
         channel_id: int | None = None,
-        scope: ClientCacheScope | None = None,
+        lifecycle_state: DbLifecycleState | None = None,
     ) -> bool:
         """Removes matching bindings from an already-cached clean server map (no-op on uncached/dirty servers).
 
@@ -548,10 +548,10 @@ class RotationChannelCacheProtocol(Protocol):
         self,
         *,
         server_id: int,
-        scope: ClientCacheScope | None = None,
+        lifecycle_state: DbLifecycleState | None = None,
     ) -> bool: ...
 
-    def clear(self, *, scope: ClientCacheScope | None = None) -> bool: ...
+    def clear(self, *, lifecycle_state: DbLifecycleState | None = None) -> bool: ...
 
     async def load_all(self, *, loader: ChannelBindingsLoader | None = None) -> int: ...
 
@@ -579,10 +579,10 @@ class RotationChannelCacheProtocol(Protocol):
         *,
         server_id: int,
         operation: Callable[[RotationUnitOfWork], Awaitable[R]],
-        on_commit: Callable[[R, ClientCacheScope], object],
+        on_commit: Callable[[R, DbLifecycleState], object],
         idempotent: bool = False,
         operation_name: str | None = None,
-        on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
+        on_ambiguous_error: Callable[[DbLifecycleState], object] | None = None,
         uow_factory: RotationUnitOfWorkFactory | None = None,
     ) -> R:
         """Serializes a `server_id` UoW mutation under the server lock and applies or invalidates on exit.

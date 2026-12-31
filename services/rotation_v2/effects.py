@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import assert_never
 from uuid import UUID
 
-from data.client import ClientCacheScope
+from data.client import DbLifecycleState
 from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import RotationStatus, RotationWakeKind
 from data.rotation_v2.protocols import (
@@ -153,23 +153,23 @@ def _evict_stale_sticky_for_binding(
     *,
     binding: CachedRotationChannelBinding,
     sticky_store: StickyBoardStoreProtocol,
-    scope: ClientCacheScope | None,
+    lifecycle_state: DbLifecycleState | None,
 ) -> None:
     """Drops sticky state that no longer matches a committed running binding on its channel."""
     if binding.is_running:
         existing_for_rotation = sticky_store.peek_by_rotation(rotation_id=binding.rotation_id)
         if existing_for_rotation is not None and existing_for_rotation.channel_id != binding.channel_id:
-            sticky_store.delete(rotation_id=binding.rotation_id, scope=scope)
+            sticky_store.delete(rotation_id=binding.rotation_id, lifecycle_state=lifecycle_state)
         existing_for_channel = sticky_store.peek(channel_id=binding.channel_id)
         if existing_for_channel is not None and existing_for_channel.rotation_id != binding.rotation_id:
-            sticky_store.delete(channel_id=binding.channel_id, scope=scope)
+            sticky_store.delete(channel_id=binding.channel_id, lifecycle_state=lifecycle_state)
         return
 
     # Stopped rotations never keep an active sticky claim board.
     sticky_store.delete(
         channel_id=binding.channel_id,
         rotation_id=binding.rotation_id,
-        scope=scope,
+        lifecycle_state=lifecycle_state,
     )
 
 
@@ -212,7 +212,7 @@ def apply_channel_binding_effect(
     effect: ChannelBindingEffect,
     channel_cache: RotationChannelCacheProtocol,
     sticky_store: StickyBoardStoreProtocol | None = None,
-    scope: ClientCacheScope | None = None,
+    lifecycle_state: DbLifecycleState | None = None,
 ) -> bool:
     """Applies one channel-binding effect synchronously and reconciles sticky state when provided."""
     match effect:
@@ -221,36 +221,36 @@ def apply_channel_binding_effect(
                 _evict_stale_sticky_for_binding(
                     binding=binding,
                     sticky_store=sticky_store,
-                    scope=scope,
+                    lifecycle_state=lifecycle_state,
                 )
-            return channel_cache.put_binding(binding, scope=scope)
+            return channel_cache.put_binding(binding, lifecycle_state=lifecycle_state)
         case SetChannelBindingStatusEffect(server_id=server_id, rotation_id=rotation_id, status=status):
             if status is RotationStatus.STOPPED and sticky_store is not None:
-                sticky_store.delete(rotation_id=rotation_id, scope=scope)
+                sticky_store.delete(rotation_id=rotation_id, lifecycle_state=lifecycle_state)
             return channel_cache.set_status(
                 server_id=server_id,
                 rotation_id=rotation_id,
                 status=status,
-                scope=scope,
+                lifecycle_state=lifecycle_state,
             )
         case DeleteChannelBindingEffect(server_id=server_id, rotation_id=rotation_id, channel_id=channel_id):
             if sticky_store is not None:
                 # Delete by rotation_id alone when provided so OR-selector matching cannot
                 # remove a different rotation's sticky board on channel_id under drift.
                 if rotation_id is not None:
-                    sticky_store.delete(rotation_id=rotation_id, scope=scope)
+                    sticky_store.delete(rotation_id=rotation_id, lifecycle_state=lifecycle_state)
                 else:
-                    sticky_store.delete(channel_id=channel_id, scope=scope)
+                    sticky_store.delete(channel_id=channel_id, lifecycle_state=lifecycle_state)
             return channel_cache.delete_binding(
                 server_id=server_id,
                 rotation_id=rotation_id,
                 channel_id=channel_id,
-                scope=scope,
+                lifecycle_state=lifecycle_state,
             )
         case InvalidateServerChannelBindingsEffect(server_id=server_id):
             if sticky_store is not None:
-                sticky_store.delete(server_id=server_id, scope=scope)
-            return channel_cache.invalidate_server(server_id=server_id, scope=scope)
+                sticky_store.delete(server_id=server_id, lifecycle_state=lifecycle_state)
+            return channel_cache.invalidate_server(server_id=server_id, lifecycle_state=lifecycle_state)
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -271,11 +271,11 @@ class RotationEffectDispatcher:
         self._sticky_handler = sticky_handler
         self._wake_handler = wake_handler
 
-    def _clear_sticky_server_safely(self, *, server_id: int, scope: ClientCacheScope | None) -> None:
+    def _clear_sticky_server_safely(self, *, server_id: int, lifecycle_state: DbLifecycleState | None) -> None:
         if self._sticky_store is None:
             return
         try:
-            self._sticky_store.delete(server_id=server_id, scope=scope)
+            self._sticky_store.delete(server_id=server_id, lifecycle_state=lifecycle_state)
         except Exception:
             logger.warning(
                 "Failed to clear rotation v2 sticky board state for server %s",
@@ -283,22 +283,22 @@ class RotationEffectDispatcher:
                 exc_info=True,
             )
 
-    def _invalidate_server_safely(self, *, server_id: int, scope: ClientCacheScope | None) -> None:
+    def _invalidate_server_safely(self, *, server_id: int, lifecycle_state: DbLifecycleState | None) -> None:
         try:
-            self._channel_cache.invalidate_server(server_id=server_id, scope=scope)
+            self._channel_cache.invalidate_server(server_id=server_id, lifecycle_state=lifecycle_state)
         except Exception:
             logger.warning(
                 "Failed to invalidate rotation v2 channel cache for server %s",
                 server_id,
                 exc_info=True,
             )
-        self._clear_sticky_server_safely(server_id=server_id, scope=scope)
+        self._clear_sticky_server_safely(server_id=server_id, lifecycle_state=lifecycle_state)
 
     def _apply_channel_effect_safely(
         self,
         *,
         effect: ChannelBindingEffect,
-        scope: ClientCacheScope | None,
+        lifecycle_state: DbLifecycleState | None,
         expected_server_id: int | None = None,
     ) -> EffectDispatchFailure | None:
         # Guard against a cross-server channel effect escaping a per-server locked mutation.
@@ -309,8 +309,8 @@ class RotationEffectDispatcher:
                 expected_server_id,
                 effect.server_id,
             )
-            self._invalidate_server_safely(server_id=expected_server_id, scope=scope)
-            self._invalidate_server_safely(server_id=effect.server_id, scope=scope)
+            self._invalidate_server_safely(server_id=expected_server_id, lifecycle_state=lifecycle_state)
+            self._invalidate_server_safely(server_id=effect.server_id, lifecycle_state=lifecycle_state)
             return EffectDispatchFailure(effect=effect, error=error)
 
         try:
@@ -318,7 +318,7 @@ class RotationEffectDispatcher:
                 effect=effect,
                 channel_cache=self._channel_cache,
                 sticky_store=self._sticky_store,
-                scope=scope,
+                lifecycle_state=lifecycle_state,
             )
             return None
         except Exception as err:
@@ -328,20 +328,20 @@ class RotationEffectDispatcher:
                 effect.server_id,
                 exc_info=True,
             )
-            self._invalidate_server_safely(server_id=effect.server_id, scope=scope)
+            self._invalidate_server_safely(server_id=effect.server_id, lifecycle_state=lifecycle_state)
             return EffectDispatchFailure(effect=effect, error=err)
 
     def apply_channel_effects(
         self,
         effects: Sequence[ChannelBindingEffect],
         *,
-        scope: ClientCacheScope | None = None,
+        lifecycle_state: DbLifecycleState | None = None,
     ) -> EffectDispatchResult:
         """Synchronously applies a sequence of channel-binding effects with per-effect failure isolation."""
         dispatched = 0
         failures: list[EffectDispatchFailure] = []
         for effect in effects:
-            failure = self._apply_channel_effect_safely(effect=effect, scope=scope)
+            failure = self._apply_channel_effect_safely(effect=effect, lifecycle_state=lifecycle_state)
             if failure is not None:
                 failures.append(failure)
             else:
@@ -355,7 +355,7 @@ class RotationEffectDispatcher:
         self,
         effects: Sequence[RotationPostCommitEffect],
         *,
-        scope: ClientCacheScope | None = None,
+        lifecycle_state: DbLifecycleState | None = None,
         include_channel_effects: bool = True,
     ) -> EffectDispatchResult:
         """Dispatches post-commit effects in order while isolating individual handler failures."""
@@ -375,7 +375,7 @@ class RotationEffectDispatcher:
                 ):
                     if not include_channel_effects:
                         continue
-                    failure = self._apply_channel_effect_safely(effect=effect, scope=scope)
+                    failure = self._apply_channel_effect_safely(effect=effect, lifecycle_state=lifecycle_state)
                     if failure is not None:
                         failures.append(failure)
                     else:
@@ -439,7 +439,7 @@ class RotationEffectDispatcher:
 
         def _on_commit(
             outcome: tuple[R, Sequence[RotationPostCommitEffect]],
-            scope: ClientCacheScope,
+            lifecycle_state: DbLifecycleState,
         ) -> None:
             nonlocal did_commit, sync_channel_count
             did_commit = True
@@ -455,7 +455,7 @@ class RotationEffectDispatcher:
                     ):
                         failure = self._apply_channel_effect_safely(
                             effect=effect,
-                            scope=scope,
+                            lifecycle_state=lifecycle_state,
                             expected_server_id=server_id,
                         )
                         if failure is not None:
@@ -467,10 +467,10 @@ class RotationEffectDispatcher:
                     case _ as unreachable:
                         assert_never(unreachable)
 
-        def _on_ambiguous_error(scope: ClientCacheScope) -> None:
+        def _on_ambiguous_error(lifecycle_state: DbLifecycleState) -> None:
             nonlocal had_ambiguous_commit
             had_ambiguous_commit = True
-            self._clear_sticky_server_safely(server_id=server_id, scope=scope)
+            self._clear_sticky_server_safely(server_id=server_id, lifecycle_state=lifecycle_state)
 
         result, effects = await self._channel_cache.run_mutation(
             server_id=server_id,

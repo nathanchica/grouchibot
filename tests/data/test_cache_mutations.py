@@ -36,15 +36,15 @@ class _FakePGError(Exception):
 
 @pytest.fixture
 def scoped_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple[bool, int]]]:
-    current_scope = [(True, 1)]
-    monkeypatch.setattr(client, "get_client_cache_scope", lambda: current_scope[0])
+    current_lifecycle_state = [(True, 1)]
+    monkeypatch.setattr(client, "get_db_lifecycle_state", lambda: current_lifecycle_state[0])
 
     @asynccontextmanager
     async def _fake_tx_ctx():
         yield MagicMock()
 
     monkeypatch.setattr(client, "get_transaction", _fake_tx_ctx)
-    yield current_scope
+    yield current_lifecycle_state
 
 
 def test_should_invalidate_cache_on_error():
@@ -54,16 +54,18 @@ def test_should_invalidate_cache_on_error():
 
 
 def test_invoke_ambiguous_error_safely(caplog: pytest.LogCaptureFixture):
-    invoke_ambiguous_error_safely(on_ambiguous_error=None, scope=(True, 1))
+    invoke_ambiguous_error_safely(on_ambiguous_error=None, lifecycle_state=(True, 1))
 
     seen: list[tuple[bool, int]] = []
-    invoke_ambiguous_error_safely(on_ambiguous_error=lambda scope: seen.append(scope), scope=(True, 1))
+    invoke_ambiguous_error_safely(
+        on_ambiguous_error=lambda lifecycle_state: seen.append(lifecycle_state), lifecycle_state=(True, 1)
+    )
     assert seen == [(True, 1)]
 
     with caplog.at_level("WARNING", logger="grouchibot.data.cache_mutations"):
         invoke_ambiguous_error_safely(
-            on_ambiguous_error=lambda _scope: (_ for _ in ()).throw(RuntimeError("callback boom")),
-            scope=(True, 2),
+            on_ambiguous_error=lambda _lifecycle_state: (_ for _ in ()).throw(RuntimeError("callback boom")),
+            lifecycle_state=(True, 2),
         )
     assert any("on_ambiguous_error" in record.getMessage() for record in caplog.records)
 
@@ -75,16 +77,16 @@ async def test_run_serialized_cache_mutation(scoped_client: list[tuple[bool, int
     assert await cache.load_all(loader=AsyncMock(return_value={1: _Entry(version=1, items=(1,))})) is True
 
     # 1. Clean rollback preserves cache and skips on_ambiguous_error.
-    ambiguous_scopes: list[tuple[bool, int]] = []
+    ambiguous_lifecycle_states: list[tuple[bool, int]] = []
     with pytest.raises(RuntimeError, match="clean rollback"):
         await run_serialized_cache_mutation(
             cache,
             1,
             runner=AsyncMock(side_effect=RuntimeError("clean rollback")),
             on_commit=lambda _res, _tx: None,
-            on_ambiguous_error=lambda scope: ambiguous_scopes.append(scope),
+            on_ambiguous_error=lambda lifecycle_state: ambiguous_lifecycle_states.append(lifecycle_state),
         )
-    assert ambiguous_scopes == []
+    assert ambiguous_lifecycle_states == []
     assert cache.peek(1) == (True, _Entry(version=1, items=(1,)))
 
     # 2. Ambiguous commit and cancellation invalidate only the targeted key and invoke callback.
@@ -94,9 +96,9 @@ async def test_run_serialized_cache_mutation(scoped_client: list[tuple[bool, int
             1,
             runner=AsyncMock(side_effect=mark_commit_ambiguous(ConnectionResetError("ack lost"))),
             on_commit=lambda _res, _tx: None,
-            on_ambiguous_error=lambda scope: ambiguous_scopes.append(scope),
+            on_ambiguous_error=lambda lifecycle_state: ambiguous_lifecycle_states.append(lifecycle_state),
         )
-    assert ambiguous_scopes == [(True, 1)]
+    assert ambiguous_lifecycle_states == [(True, 1)]
     assert cache.peek(1) == (False, None)
 
     assert cache.set(1, value=_Entry(version=2, items=(2,))) is True
@@ -106,9 +108,9 @@ async def test_run_serialized_cache_mutation(scoped_client: list[tuple[bool, int
             1,
             runner=AsyncMock(side_effect=asyncio.CancelledError()),
             on_commit=lambda _res, _tx: None,
-            on_ambiguous_error=lambda scope: ambiguous_scopes.append(scope),
+            on_ambiguous_error=lambda lifecycle_state: ambiguous_lifecycle_states.append(lifecycle_state),
         )
-    assert ambiguous_scopes == [(True, 1), (True, 1)]
+    assert ambiguous_lifecycle_states == [(True, 1), (True, 1)]
     assert cache.peek(1) == (False, None)
 
     # 3. Concurrent load_all taints keys mutated by run_serialized_cache_mutation.
@@ -133,7 +135,7 @@ async def test_run_serialized_cache_mutation(scoped_client: list[tuple[bool, int
     assert cache.peek(1) == (False, None)
     assert cache.peek(2) == (True, _Entry(version=2))
 
-    # 4. Stale scope guard prevents mutating a newer scope after scope change mid-runner.
+    # 4. Stale lifecycle state guard prevents mutating a newer lifecycle state after it changes mid-runner.
     runner_started = asyncio.Event()
     runner_release = asyncio.Event()
 
@@ -170,7 +172,7 @@ async def test_run_serialized_cache_mutation(scoped_client: list[tuple[bool, int
             2,
             runner=AsyncMock(return_value=_Entry(version=31)),
             on_commit=_boom_on_commit,
-            on_ambiguous_error=lambda scope: on_commit_ambiguous.append(scope),
+            on_ambiguous_error=lambda lifecycle_state: on_commit_ambiguous.append(lifecycle_state),
         )
     assert on_commit_ambiguous == [(True, 2)]
     assert cache.peek(2) == (False, None)
@@ -183,7 +185,7 @@ async def test_run_serialized_cache_mutation(scoped_client: list[tuple[bool, int
             2,
             runner=AsyncMock(side_effect=mark_commit_ambiguous(ConnectionResetError("ack lost"))),
             on_commit=lambda _res, _tx: None,
-            on_ambiguous_error=lambda _scope: (_ for _ in ()).throw(RuntimeError("callback boom")),
+            on_ambiguous_error=lambda _lifecycle_state: (_ for _ in ()).throw(RuntimeError("callback boom")),
         )
     assert cache.peek(2) == (False, None)
 
@@ -194,7 +196,7 @@ async def test_run_serialized_cache_mutation(scoped_client: list[tuple[bool, int
             2,
             runner=AsyncMock(return_value=_Entry(version=42)),
             on_commit=_boom_on_commit,
-            on_ambiguous_error=lambda _scope: (_ for _ in ()).throw(RuntimeError("callback boom")),
+            on_ambiguous_error=lambda _lifecycle_state: (_ for _ in ()).throw(RuntimeError("callback boom")),
         )
     assert cache.peek(2) == (False, None)
 
@@ -207,16 +209,16 @@ async def test_run_cached_transaction_error_handling_and_load_all_overlap(
     )
     assert await cache.load_all(loader=AsyncMock(return_value={1: _Entry(version=1), 2: _Entry(version=5)})) is True
 
-    ambiguous_scopes: list[tuple[bool, int]] = []
+    ambiguous_lifecycle_states: list[tuple[bool, int]] = []
     with pytest.raises(RuntimeError, match="clean rollback"):
         await run_cached_transaction(
             cache,
             1,
             operation=AsyncMock(side_effect=RuntimeError("clean rollback")),
             on_commit=lambda _res, _tx: None,
-            on_ambiguous_error=lambda scope: ambiguous_scopes.append(scope),
+            on_ambiguous_error=lambda lifecycle_state: ambiguous_lifecycle_states.append(lifecycle_state),
         )
-    assert ambiguous_scopes == []
+    assert ambiguous_lifecycle_states == []
     assert cache.peek(1) == (True, _Entry(version=1))
 
     with pytest.raises(ConnectionResetError, match="ack lost"):
@@ -225,9 +227,9 @@ async def test_run_cached_transaction_error_handling_and_load_all_overlap(
             1,
             operation=AsyncMock(side_effect=mark_commit_ambiguous(ConnectionResetError("ack lost"))),
             on_commit=lambda _res, _tx: None,
-            on_ambiguous_error=lambda scope: ambiguous_scopes.append(scope),
+            on_ambiguous_error=lambda lifecycle_state: ambiguous_lifecycle_states.append(lifecycle_state),
         )
-    assert ambiguous_scopes == [(True, 1)]
+    assert ambiguous_lifecycle_states == [(True, 1)]
     assert cache.peek(1) == (False, None)
     assert cache.peek(2) == (True, _Entry(version=5))
 
@@ -288,7 +290,7 @@ async def test_run_cached_transaction_error_handling_and_load_all_overlap(
     assert cache.peek(1) == (True, _Entry(version=5, items=(5,)))
     assert cache.peek(2) == (False, None)
 
-    # Stale-scope ambiguous error does not invalidate newer scope.
+    # Stale ambiguous error does not invalidate a newer lifecycle state.
     tx_started = asyncio.Event()
     tx_release = asyncio.Event()
 
@@ -424,7 +426,7 @@ async def test_run_cached_global_transaction_coordinates_and_handles_errors(
             cache,
             operation=AsyncMock(return_value=1),
             on_commit=_boom_global,
-            on_ambiguous_error=lambda _scope: (_ for _ in ()).throw(RuntimeError("cb boom")),
+            on_ambiguous_error=lambda _lifecycle_state: (_ for _ in ()).throw(RuntimeError("cb boom")),
         )
     assert cache.is_loaded() is False
 
@@ -436,7 +438,7 @@ async def test_run_cached_global_transaction_coordinates_and_handles_errors(
             cache,
             operation=AsyncMock(side_effect=RuntimeError("clean rollback")),
             on_commit=lambda _count, _tx: True,
-            on_ambiguous_error=lambda scope: rollback_calls.append(scope),
+            on_ambiguous_error=lambda lifecycle_state: rollback_calls.append(lifecycle_state),
         )
     assert rollback_calls == []
     assert cache.is_loaded() is True
@@ -448,13 +450,13 @@ async def test_run_cached_global_transaction_coordinates_and_handles_errors(
             cache,
             operation=AsyncMock(side_effect=asyncio.CancelledError()),
             on_commit=lambda _count, _tx: True,
-            on_ambiguous_error=lambda scope: cancel_calls.append(scope),
+            on_ambiguous_error=lambda lifecycle_state: cancel_calls.append(lifecycle_state),
         )
     assert cancel_calls == [(True, 1)]
     assert cache.is_loaded() is False
 
-    # 6. Ambiguous failure invokes on_ambiguous_error with captured scope without clearing a newer scope,
-    #    and clears the active scope when scope has not changed.
+    # 6. Ambiguous failure invokes on_ambiguous_error with captured state without clearing a newer one,
+    #    and clears the active lifecycle state when unchanged.
     assert await cache.load_all(loader=AsyncMock(return_value={1: _Entry(version=1)})) is True
     ambiguous_calls: list[tuple[bool, int]] = []
     err_started = asyncio.Event()
@@ -470,7 +472,7 @@ async def test_run_cached_global_transaction_coordinates_and_handles_errors(
             cache,
             operation=_failing_global_tx,
             on_commit=lambda _count, _tx: True,
-            on_ambiguous_error=lambda scope: ambiguous_calls.append(scope),
+            on_ambiguous_error=lambda lifecycle_state: ambiguous_calls.append(lifecycle_state),
         )
     )
     await err_started.wait()
@@ -749,7 +751,7 @@ async def test_key_write_through_does_not_repopulate_after_concurrent_global_inv
     assert await del_task == "deleted"
     assert cache.peek(1) == (False, None)
 
-    # 2. Ambiguous global failure (same-scope clear) overlapping save_through_cache does not repopulate fallback.
+    # 2. Ambiguous global failure overlapping save_through_cache does not repopulate fallback.
     save_started = asyncio.Event()
     save_release = asyncio.Event()
 

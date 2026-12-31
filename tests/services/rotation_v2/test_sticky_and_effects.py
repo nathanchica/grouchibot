@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from data import client
-from data.client import ClientCacheScope
+from data.client import DbLifecycleState
 from data.rotation_v2.cache import RotationChannelCache
 from data.rotation_v2.constants import RotationStatus, RotationWakeKind
 from data.rotation_v2.types import CachedRotationChannelBinding
@@ -201,8 +201,8 @@ def test_sticky_dataclass_validation_and_utc_normalization():
 
 
 def test_sticky_board_store_operations_and_scope_isolation():
-    current_scope: list[ClientCacheScope] = [(True, 1)]
-    store = StickyBoardStore(scope_provider=lambda: current_scope[0])
+    current_lifecycle_state: list[DbLifecycleState] = [(True, 1)]
+    store = StickyBoardStore(lifecycle_state_provider=lambda: current_lifecycle_state[0])
     proto_store: StickyBoardStoreProtocol = store
     assert proto_store is store
 
@@ -267,15 +267,15 @@ def test_sticky_board_store_operations_and_scope_isolation():
     assert store.delete(server_id=200) is True
     assert store.peek_all() == ()
 
-    # Scope isolation: stale scope rejected, scope change hides and clears prior entries.
-    assert store.put(state_a, scope=(True, 1)) is True
-    assert store.put(state_b, scope=(True, 999)) is False
-    current_scope[0] = (True, 2)
+    # Lifecycle state isolation: stale state rejected, lifecycle state change hides and clears prior entries.
+    assert store.put(state_a, lifecycle_state=(True, 1)) is True
+    assert store.put(state_b, lifecycle_state=(True, 999)) is False
+    current_lifecycle_state[0] = (True, 2)
     assert store.peek(channel_id=200) is None
     assert store.peek_by_rotation(rotation_id=rot_a) is None
     assert store.peek_all() == ()
     assert store.record_message_seen(channel_id=200, message_id=50) is None
-    assert store.clear(scope=(True, 1)) is False
+    assert store.clear(lifecycle_state=(True, 1)) is False
     assert store.put(state_b) is True
     assert store.clear() is True
     assert store.peek_all() == ()
@@ -299,7 +299,7 @@ def test_sticky_store_protocol_and_post_commit_effects():
         def peek_all(self, *, server_id: int | None = None) -> tuple[StickyChannelState, ...]:
             return ()
 
-        def put(self, state: StickyChannelState, *, scope: ClientCacheScope | None = None) -> bool:
+        def put(self, state: StickyChannelState, *, lifecycle_state: DbLifecycleState | None = None) -> bool:
             return True
 
         def record_message_seen(
@@ -307,7 +307,7 @@ def test_sticky_store_protocol_and_post_commit_effects():
             *,
             channel_id: int,
             message_id: int,
-            scope: ClientCacheScope | None = None,
+            lifecycle_state: DbLifecycleState | None = None,
         ) -> StickyChannelState | None:
             return None
 
@@ -317,11 +317,11 @@ def test_sticky_store_protocol_and_post_commit_effects():
             channel_id: int | None = None,
             rotation_id: UUID | None = None,
             server_id: int | None = None,
-            scope: ClientCacheScope | None = None,
+            lifecycle_state: DbLifecycleState | None = None,
         ) -> bool:
             return True
 
-        def clear(self, *, scope: ClientCacheScope | None = None) -> bool:
+        def clear(self, *, lifecycle_state: DbLifecycleState | None = None) -> bool:
             return True
 
     store: StickyBoardStoreProtocol = FakeStickyStore()
@@ -761,7 +761,7 @@ async def test_effect_dispatcher_uncommitted_ambiguous_retry_and_error_isolation
         def peek_all(self, *, server_id: int | None = None) -> tuple[StickyChannelState, ...]:
             return ()
 
-        def put(self, state: StickyChannelState, *, scope: ClientCacheScope | None = None) -> bool:
+        def put(self, state: StickyChannelState, *, lifecycle_state: DbLifecycleState | None = None) -> bool:
             return True
 
         def record_message_seen(
@@ -769,7 +769,7 @@ async def test_effect_dispatcher_uncommitted_ambiguous_retry_and_error_isolation
             *,
             channel_id: int,
             message_id: int,
-            scope: ClientCacheScope | None = None,
+            lifecycle_state: DbLifecycleState | None = None,
         ) -> StickyChannelState | None:
             return None
 
@@ -779,11 +779,11 @@ async def test_effect_dispatcher_uncommitted_ambiguous_retry_and_error_isolation
             channel_id: int | None = None,
             rotation_id: UUID | None = None,
             server_id: int | None = None,
-            scope: ClientCacheScope | None = None,
+            lifecycle_state: DbLifecycleState | None = None,
         ) -> bool:
             raise RuntimeError("sticky delete boom")
 
-        def clear(self, *, scope: ClientCacheScope | None = None) -> bool:
+        def clear(self, *, lifecycle_state: DbLifecycleState | None = None) -> bool:
             return True
 
     exploding_dispatcher = RotationEffectDispatcher(
@@ -812,20 +812,20 @@ async def test_effect_dispatcher_uncommitted_ambiguous_retry_and_error_isolation
             self,
             binding: CachedRotationChannelBinding,
             *,
-            scope: ClientCacheScope | None = None,
+            lifecycle_state: DbLifecycleState | None = None,
         ) -> bool:
             if binding.channel_id == 200:
                 raise RuntimeError("cache put boom")
-            return super().put_binding(binding, scope=scope)
+            return super().put_binding(binding, lifecycle_state=lifecycle_state)
 
         def invalidate_server(
             self,
             *,
             server_id: int,
-            scope: ClientCacheScope | None = None,
+            lifecycle_state: DbLifecycleState | None = None,
         ) -> bool:
             invalidated_servers.append(server_id)
-            return super().invalidate_server(server_id=server_id, scope=scope)
+            return super().invalidate_server(server_id=server_id, lifecycle_state=lifecycle_state)
 
     flaky_cache = _FlakyChannelCache()
     assert flaky_cache.put_server_bindings(server_id=100, bindings=()) is True
@@ -846,9 +846,9 @@ async def test_effect_dispatcher_uncommitted_ambiguous_retry_and_error_isolation
     assert flaky_cache.peek_binding(server_id=200, channel_id=300) == b2
 
 
-async def test_sticky_store_tracks_dynamic_client_scope_monkeypatch(monkeypatch: pytest.MonkeyPatch):
-    current_scope: list[ClientCacheScope] = [(True, 1)]
-    monkeypatch.setattr(client, "get_client_cache_scope", lambda: current_scope[0])
+async def test_sticky_store_tracks_dynamic_db_lifecycle_state_monkeypatch(monkeypatch: pytest.MonkeyPatch):
+    current_lifecycle_state: list[DbLifecycleState] = [(True, 1)]
+    monkeypatch.setattr(client, "get_db_lifecycle_state", lambda: current_lifecycle_state[0])
 
     cache = RotationChannelCache()
     sticky_store = StickyBoardStore()
@@ -861,14 +861,14 @@ async def test_sticky_store_tracks_dynamic_client_scope_monkeypatch(monkeypatch:
     dispatcher = RotationEffectDispatcher(channel_cache=cache, sticky_store=sticky_store)
     res = await dispatcher.dispatch(
         (SetChannelBindingStatusEffect(server_id=100, rotation_id=rot_id, status=RotationStatus.STOPPED),),
-        scope=(True, 1),
+        lifecycle_state=(True, 1),
     )
     assert res.ok is True
     assert sticky_store.peek(channel_id=200) is None
 
-    # Advancing the monkeypatched scope hides prior sticky entries and aligns with channel_cache.
+    # Advancing the monkeypatched lifecycle state hides prior sticky entries and aligns with channel_cache.
     assert sticky_store.put(sticky_entry) is True
-    current_scope[0] = (True, 2)
+    current_lifecycle_state[0] = (True, 2)
     assert sticky_store.peek(channel_id=200) is None
     assert cache.peek_binding(server_id=100, channel_id=200) is None
 

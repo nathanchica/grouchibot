@@ -22,8 +22,8 @@ _user_settings_cache: AsyncTTLCache[_CacheKey, UserSettings] = AsyncTTLCache(
 
 
 def _make_cache_key(*, user_id: int) -> _CacheKey:
-    initialized, generation = client.get_client_cache_scope()
-    return (initialized, generation, user_id)
+    initialized, db_lifecycle_id = client.get_db_lifecycle_state()
+    return (initialized, db_lifecycle_id, user_id)
 
 
 def clone_user_settings(*, settings: UserSettings) -> UserSettings:
@@ -74,10 +74,10 @@ def peek_cached_user_settings(*, user_id: int) -> UserSettings | None:
 
 
 def invalidate_user_settings_cache(*, user_id: int) -> bool:
-    """Invalidates the cached `UserSettings` entry for `user_id` in the active client scope."""
+    """Invalidates the cached `UserSettings` entry for `user_id` in the active DB lifecycle state."""
     return _user_settings_cache.invalidate(_make_cache_key(user_id=user_id))
 
 
 def clear_user_settings_cache() -> None:
-    """Clears all cached user settings entries across all scopes."""
+    """Clears all cached user settings entries across all DB lifecycle states."""
     _user_settings_cache.clear()

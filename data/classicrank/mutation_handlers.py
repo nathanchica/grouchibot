@@ -33,20 +33,20 @@ from data.classicrank.validators import (
     UpsertClassicRankGuildInput,
     ValidatedClassicRankCharacterUpsert,
 )
-from data.client import ClientCacheScope
+from data.client import DbLifecycleState
 from data.common.retry import run_transaction
 
 
 def _invalidate_for_characters(
     *,
     items: Sequence[ValidatedClassicRankCharacterUpsert],
-    scope: ClientCacheScope,
+    lifecycle_state: DbLifecycleState,
 ) -> None:
     for item in items:
         invalidate_classicrank_character_cache(
             world=item.world,
             normalized_name=item.normalized_name,
-            scope=scope,
+            lifecycle_state=lifecycle_state,
         )
 
 
@@ -65,7 +65,7 @@ async def handle_upsert_classicrank_character(
             "source_as_of": source_as_of,
         }
     )
-    scope, cache_generation = get_classicrank_cache_token()
+    lifecycle_state, cache_generation = get_classicrank_cache_token()
 
     async def _write(session: AsyncSession) -> ClassicRankCharacterRecord:
         return await executors.upsert_classicrank_character_row(
@@ -78,10 +78,10 @@ async def handle_upsert_classicrank_character(
     try:
         saved = await run_transaction(_write, idempotent=True)
     except Exception:
-        _invalidate_for_characters(items=(params.character,), scope=scope)
+        _invalidate_for_characters(items=(params.character,), lifecycle_state=lifecycle_state)
         raise
 
-    put_cached_classicrank_character(record=saved, scope=scope, cache_generation=cache_generation)
+    put_cached_classicrank_character(record=saved, lifecycle_state=lifecycle_state, cache_generation=cache_generation)
     return saved.clone()
 
 
@@ -101,7 +101,7 @@ async def handle_upsert_classicrank_characters(
     )
     if not params.characters:
         return []
-    scope, cache_generation = get_classicrank_cache_token()
+    lifecycle_state, cache_generation = get_classicrank_cache_token()
 
     async def _write(session: AsyncSession) -> list[ClassicRankCharacterRecord]:
         return await executors.upsert_classicrank_character_rows(
@@ -114,12 +114,12 @@ async def handle_upsert_classicrank_characters(
     try:
         saved_rows = await run_transaction(_write, idempotent=True)
     except Exception:
-        _invalidate_for_characters(items=params.characters, scope=scope)
+        _invalidate_for_characters(items=params.characters, lifecycle_state=lifecycle_state)
         raise
 
     result: list[ClassicRankCharacterRecord] = []
     for row in saved_rows:
-        put_cached_classicrank_character(record=row, scope=scope, cache_generation=cache_generation)
+        put_cached_classicrank_character(record=row, lifecycle_state=lifecycle_state, cache_generation=cache_generation)
         result.append(row.clone())
     return result
 
@@ -131,7 +131,7 @@ async def handle_delete_classicrank_character(
 ) -> ClassicRankCharacterRecord | None:
     """Validates inputs, deletes a persisted ClassicRank character snapshot, and invalidates the L1 cache."""
     params = DeleteClassicRankCharacterInput(world=world, name=name)
-    scope, _ = get_classicrank_cache_token()
+    lifecycle_state, _ = get_classicrank_cache_token()
 
     async def _write(session: AsyncSession) -> ClassicRankCharacterRecord | None:
         return await executors.delete_classicrank_character_row(
@@ -146,7 +146,7 @@ async def handle_delete_classicrank_character(
         invalidate_classicrank_character_cache(
             world=params.world,
             normalized_name=params.normalized_name,
-            scope=scope,
+            lifecycle_state=lifecycle_state,
         )
 
 
@@ -160,7 +160,7 @@ async def handle_delete_classicrank_characters(
     unique_keys = params.normalized_names
     if not unique_keys:
         return 0
-    scope, _ = get_classicrank_cache_token()
+    lifecycle_state, _ = get_classicrank_cache_token()
 
     async def _write(session: AsyncSession) -> int:
         return await executors.delete_classicrank_character_rows(
@@ -176,7 +176,7 @@ async def handle_delete_classicrank_characters(
             invalidate_classicrank_character_cache(
                 world=params.world,
                 normalized_name=key,
-                scope=scope,
+                lifecycle_state=lifecycle_state,
             )
 
 

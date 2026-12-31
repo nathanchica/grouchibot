@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data import client
 from data.classicrank import executors
 from data.classicrank.models import ClassicRankCharacterRecord
-from data.client import ClientCacheScope
+from data.client import DbLifecycleState
 from data.common.retry import run_read
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from utils.cache import AsyncTTLCache
@@ -22,14 +22,14 @@ _classicrank_character_cache: AsyncTTLCache[_CacheKey, ClassicRankCharacterRecor
 )
 
 
-def get_classicrank_cache_token() -> tuple[ClientCacheScope, int]:
-    """Returns `(client_scope, cache_generation)` for safe write-through after async DB mutations."""
-    return (client.get_client_cache_scope(), _classicrank_character_cache.generation)
+def get_classicrank_cache_token() -> tuple[DbLifecycleState, int]:
+    """Returns `(db_lifecycle_state, cache_generation)` for safe write-through after async DB mutations."""
+    return (client.get_db_lifecycle_state(), _classicrank_character_cache.generation)
 
 
-def _make_cache_key(*, world: str, normalized_name: str, scope: ClientCacheScope | None = None) -> _CacheKey:
-    initialized, client_generation = scope if scope is not None else client.get_client_cache_scope()
-    return (initialized, client_generation, world, normalized_name)
+def _make_cache_key(*, world: str, normalized_name: str, lifecycle_state: DbLifecycleState | None = None) -> _CacheKey:
+    initialized, db_lifecycle_id = lifecycle_state if lifecycle_state is not None else client.get_db_lifecycle_state()
+    return (initialized, db_lifecycle_id, world, normalized_name)
 
 
 def clone_classicrank_character(*, record: ClassicRankCharacterRecord) -> ClassicRankCharacterRecord:
@@ -91,8 +91,10 @@ async def get_cached_classicrank_characters(
     if not unique_names:
         return []
 
-    scope = client.get_client_cache_scope()
-    cache_keys = [_make_cache_key(world=world, normalized_name=name, scope=scope) for name in unique_names]
+    lifecycle_state = client.get_db_lifecycle_state()
+    cache_keys = [
+        _make_cache_key(world=world, normalized_name=name, lifecycle_state=lifecycle_state) for name in unique_names
+    ]
 
     async def _load_batch(missed_cache_keys: list[_CacheKey]) -> dict[_CacheKey, ClassicRankCharacterRecord | None]:
         missed_names = [key[3] for key in missed_cache_keys]
@@ -105,7 +107,10 @@ async def get_cached_classicrank_characters(
             )
 
         loaded = await run_read(_read)
-        return {_make_cache_key(world=world, normalized_name=row.normalized_name, scope=scope): row for row in loaded}
+        return {
+            _make_cache_key(world=world, normalized_name=row.normalized_name, lifecycle_state=lifecycle_state): row
+            for row in loaded
+        }
 
     loaded_map = await _classicrank_character_cache.get_many_or_load(
         cache_keys,
@@ -136,14 +141,14 @@ def peek_cached_classicrank_character(
 def put_cached_classicrank_character(
     *,
     record: ClassicRankCharacterRecord,
-    scope: ClientCacheScope | None = None,
+    lifecycle_state: DbLifecycleState | None = None,
     cache_generation: int | None = None,
 ) -> None:
-    """Stores a detached clone of `record` in the L1 cache when the client scope and generation still match."""
-    if scope is not None and client.get_client_cache_scope() != scope:
+    """Stores a detached clone of `record` in the L1 cache when the DB lifecycle state and generation still match."""
+    if lifecycle_state is not None and client.get_db_lifecycle_state() != lifecycle_state:
         return
     _classicrank_character_cache.set(
-        _make_cache_key(world=record.world, normalized_name=record.normalized_name, scope=scope),
+        _make_cache_key(world=record.world, normalized_name=record.normalized_name, lifecycle_state=lifecycle_state),
         record.clone(),
         expected_generation=cache_generation,
     )
@@ -153,14 +158,14 @@ def invalidate_classicrank_character_cache(
     *,
     world: str,
     normalized_name: str,
-    scope: ClientCacheScope | None = None,
+    lifecycle_state: DbLifecycleState | None = None,
 ) -> bool:
-    """Invalidates the cached `ClassicRankCharacterRecord` for `(world, normalized_name)` in `scope`."""
+    """Invalidates the cached `ClassicRankCharacterRecord` for `(world, normalized_name)` in `lifecycle_state`."""
     return _classicrank_character_cache.invalidate(
-        _make_cache_key(world=world, normalized_name=normalized_name, scope=scope)
+        _make_cache_key(world=world, normalized_name=normalized_name, lifecycle_state=lifecycle_state)
     )
 
 
 def clear_classicrank_character_cache() -> None:
-    """Clears all cached ClassicRank character entries across all scopes."""
+    """Clears all cached ClassicRank character entries across all DB lifecycle states."""
     _classicrank_character_cache.clear()

@@ -60,10 +60,10 @@ async def test_get_server_config_defaults_and_cache_cloning(monkeypatch: pytest.
     assert select_mock.await_count == 2
 
 
-async def test_get_server_config_cache_scope_isolates_across_client_generations(monkeypatch: pytest.MonkeyPatch):
-    gen = 1
+async def test_get_server_config_cache_scope_isolates_across_db_lifecycle_ids(monkeypatch: pytest.MonkeyPatch):
+    lifecycle_id = 1
     monkeypatch.setattr(client, "is_client_initialized", lambda: True)
-    monkeypatch.setattr(client, "get_client_generation", lambda: gen)
+    monkeypatch.setattr(client, "get_db_lifecycle_id", lambda: lifecycle_id)
 
     first_cfg = ServerConfig(server_id=111, embed_color=EmbedColor.AQUA, roles=[])
     second_cfg = ServerConfig(server_id=111, embed_color=EmbedColor.RED, roles=[])
@@ -74,8 +74,8 @@ async def test_get_server_config_cache_scope_isolates_across_client_generations(
     assert loaded_1.embed_color == EmbedColor.AQUA
     assert select_mock.await_count == 1
 
-    # Advancing client generation forces a fresh DB read under the new cache scope
-    gen = 2
+    # Advancing DB lifecycle ID forces a fresh DB read under the new lifecycle state
+    lifecycle_id = 2
     loaded_2 = await get_server_config(server_id=111)
     assert loaded_2.embed_color == EmbedColor.RED
     assert select_mock.await_count == 2
@@ -362,8 +362,8 @@ async def test_config_mutations_serialize_per_server_and_guard_scope_changes(
     monkeypatch: pytest.MonkeyPatch,
 ):
     curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
-    current_scope = (True, 1)
-    monkeypatch.setattr(client, "get_client_cache_scope", lambda: current_scope)
+    current_lifecycle_state = (True, 1)
+    monkeypatch.setattr(client, "get_db_lifecycle_state", lambda: current_lifecycle_state)
     monkeypatch.setattr(executors, "select_all_server_configs", AsyncMock(return_value=[]))
     await load_server_config_cache()
 
@@ -398,7 +398,7 @@ async def test_config_mutations_serialize_per_server_and_guard_scope_changes(
     assert order == ["start:first", "end:first", "start:second", "end:second"]
     assert (await get_server_config(server_id=111)).embed_color == EmbedColor.GREEN
 
-    # Mutations started in an old client scope must not invalidate/overwrite a newer scope's cache
+    # Mutations started in an old client lifecycle state must not invalidate/overwrite a newer lifecycle state's cache
     new_cfg = ServerConfig(server_id=111, embed_color=EmbedColor.TEAL, roles=[])
     for step in ("update", "delete"):
         started = asyncio.Event()
@@ -415,7 +415,7 @@ async def test_config_mutations_serialize_per_server_and_guard_scope_changes(
             await _release.wait()
             raise mark_commit_ambiguous(RuntimeError(f"{_step} failed"))
 
-        current_scope = (True, 1)
+        current_lifecycle_state = (True, 1)
         if step == "update":
             monkeypatch.setattr(executors, "upsert_server_config_row", _failing_op)
             op_task = asyncio.create_task(
@@ -426,7 +426,7 @@ async def test_config_mutations_serialize_per_server_and_guard_scope_changes(
             op_task = asyncio.create_task(delete_server_config(server_id=111))
 
         await started.wait()
-        current_scope = (True, 2)
+        current_lifecycle_state = (True, 2)
         config_cache.put_cached_server_config(config=new_cfg)
         release.set()
 
@@ -442,8 +442,8 @@ async def test_load_server_config_cache_marks_concurrent_same_scope_mutation_dir
     monkeypatch: pytest.MonkeyPatch,
 ):
     curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
-    current_scope = (True, 1)
-    monkeypatch.setattr(client, "get_client_cache_scope", lambda: current_scope)
+    current_lifecycle_state = (True, 1)
+    monkeypatch.setattr(client, "get_db_lifecycle_state", lambda: current_lifecycle_state)
 
     load_started = asyncio.Event()
     load_release = asyncio.Event()

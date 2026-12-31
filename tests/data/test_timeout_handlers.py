@@ -603,8 +603,8 @@ async def test_timeout_mutations_serialize_per_server_and_guard_scope_changes(
     monkeypatch: pytest.MonkeyPatch,
 ):
     t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
-    current_scope = (True, 1)
-    monkeypatch.setattr(client, "get_client_cache_scope", lambda: current_scope)
+    current_lifecycle_state = (True, 1)
+    monkeypatch.setattr(client, "get_db_lifecycle_state", lambda: current_lifecycle_state)
     monkeypatch.setattr(executors, "select_all_active_user_timeouts", AsyncMock(return_value=[]))
     await load_user_timeout_cache(curr_time=t0)
 
@@ -648,7 +648,7 @@ async def test_timeout_mutations_serialize_per_server_and_guard_scope_changes(
     final_cached = await get_user_timeout(server_id=111, user_id=222, curr_time=t0)
     assert final_cached is not None and final_cached.expires_at == second_expires
 
-    # Mutations started in an old scope must not mutate or invalidate a new scope's cache
+    # Mutations started in an old lifecycle state must not mutate or invalidate a new lifecycle state's cache
     clear_user_timeout_cache()
     old_timeout = UserTimeout(
         server_id=111,
@@ -686,7 +686,7 @@ async def test_timeout_mutations_serialize_per_server_and_guard_scope_changes(
     )
     await upsert_started.wait()
 
-    current_scope = (True, 2)
+    current_lifecycle_state = (True, 2)
     monkeypatch.setattr(executors, "select_all_active_user_timeouts", AsyncMock(return_value=[new_scope_timeout]))
     await load_user_timeout_cache(curr_time=t0)
 
@@ -696,11 +696,11 @@ async def test_timeout_mutations_serialize_per_server_and_guard_scope_changes(
     loaded_444 = await get_user_timeout(server_id=111, user_id=444, curr_time=t0)
     assert loaded_444 is not None and loaded_444.user_id == 444
 
-    # Ambiguous-commit failures started in old scope must not invalidate or clear new scope's cache
+    # Ambiguous-commit failures from an old lifecycle state must not invalidate or clear a newer state's cache
     select_server_mock = AsyncMock()
     monkeypatch.setattr(executors, "select_server_timeouts", select_server_mock)
     for step in ("upsert", "delete", "prune"):
-        current_scope = (True, 1)
+        current_lifecycle_state = (True, 1)
         err_started = asyncio.Event()
         err_release = asyncio.Event()
 
@@ -734,7 +734,7 @@ async def test_timeout_mutations_serialize_per_server_and_guard_scope_changes(
             op_task = asyncio.create_task(delete_expired_user_timeouts(curr_time=t0))
 
         await err_started.wait()
-        current_scope = (True, 2)
+        current_lifecycle_state = (True, 2)
         err_release.set()
         with pytest.raises(RuntimeError, match=f"{step} failed"):
             await op_task
@@ -749,8 +749,8 @@ async def test_delete_expired_user_timeouts_invalidates_concurrently_mutated_ser
     monkeypatch: pytest.MonkeyPatch,
 ):
     t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
-    current_scope = (True, 1)
-    monkeypatch.setattr(client, "get_client_cache_scope", lambda: current_scope)
+    current_lifecycle_state = (True, 1)
+    monkeypatch.setattr(client, "get_db_lifecycle_state", lambda: current_lifecycle_state)
 
     active_222 = UserTimeout(
         server_id=222,
@@ -864,7 +864,7 @@ async def test_handle_delete_expired_user_timeouts_clears_loaded_at_on_ambiguous
     assert timeout_cache.is_user_timeout_cache_loaded() is True
     assert timeout_cache._loaded_at is not None
 
-    # Active-scope ambiguous commit clears via tx.clear() first, then clear_user_timeout_cache(scope=scope)
+    # Ambiguous commit clears via tx.clear() first, then clear_user_timeout_cache(lifecycle_state=...)
     monkeypatch.setattr(
         executors,
         "delete_expired_user_timeout_rows",

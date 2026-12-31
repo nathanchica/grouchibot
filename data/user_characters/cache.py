@@ -23,8 +23,8 @@ _user_characters_cache: AsyncTTLCache[_CacheKey, tuple[UserCharacter, ...]] = As
 
 
 def _make_cache_key(*, user_id: int) -> _CacheKey:
-    initialized, generation = client.get_client_cache_scope()
-    return (initialized, generation, user_id)
+    initialized, db_lifecycle_id = client.get_db_lifecycle_state()
+    return (initialized, db_lifecycle_id, user_id)
 
 
 def clone_user_character(*, character: UserCharacter) -> UserCharacter:
@@ -79,10 +79,10 @@ def peek_cached_user_characters(*, user_id: int) -> list[UserCharacter] | None:
 
 
 def invalidate_user_characters_cache(*, user_id: int) -> bool:
-    """Invalidates the cached `UserCharacter` list for `user_id` in the active client scope."""
+    """Invalidates the cached `UserCharacter` list for `user_id` in the active DB lifecycle state."""
     return _user_characters_cache.invalidate(_make_cache_key(user_id=user_id))
 
 
 def clear_user_characters_cache() -> None:
-    """Clears all cached user character entries across all scopes."""
+    """Clears all cached user character entries across all DB lifecycle states."""
     _user_characters_cache.clear()

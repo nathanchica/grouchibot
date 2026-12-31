@@ -68,10 +68,10 @@ async def test_get_user_settings_defaults_cache_cloning_and_peek(monkeypatch: py
     assert select_mock.await_count == 2
 
 
-async def test_get_user_settings_cache_scope_isolates_across_client_generations(monkeypatch: pytest.MonkeyPatch):
-    gen = 1
+async def test_get_user_settings_cache_scope_isolates_across_db_lifecycle_ids(monkeypatch: pytest.MonkeyPatch):
+    lifecycle_id = 1
     monkeypatch.setattr(client, "is_client_initialized", lambda: True)
-    monkeypatch.setattr(client, "get_client_generation", lambda: gen)
+    monkeypatch.setattr(client, "get_db_lifecycle_id", lambda: lifecycle_id)
 
     first_settings = UserSettings(user_id=222, timezone="America/Los_Angeles")
     second_settings = UserSettings(user_id=222, timezone="Europe/London")
@@ -82,8 +82,8 @@ async def test_get_user_settings_cache_scope_isolates_across_client_generations(
     assert loaded_1.timezone == "America/Los_Angeles"
     assert select_mock.await_count == 1
 
-    # Advancing client generation forces a fresh DB read under the new cache scope
-    gen = 2
+    # Advancing DB lifecycle ID forces a fresh DB read under the new lifecycle state
+    lifecycle_id = 2
     loaded_2 = await get_user_settings(user_id=222)
     assert loaded_2.timezone == "Europe/London"
     assert select_mock.await_count == 2

@@ -96,9 +96,9 @@ async def test_channel_cache_load_all_scope_and_metrics(monkeypatch: pytest.Monk
         lambda *, server_id, metric_key, user_type: metric_calls.append((server_id, metric_key, user_type)),
     )
 
-    gen = 1
+    lifecycle_id = 1
     monkeypatch.setattr(client, "is_client_initialized", lambda: True)
-    monkeypatch.setattr(client, "get_client_generation", lambda: gen)
+    monkeypatch.setattr(client, "get_db_lifecycle_id", lambda: lifecycle_id)
 
     cache = RotationChannelCache()
     b1 = _binding(server_id=100, channel_id=200, alias="main", status=RotationStatus.RUNNING)
@@ -106,8 +106,8 @@ async def test_channel_cache_load_all_scope_and_metrics(monkeypatch: pytest.Monk
 
     # Scope change mid-load discards the snapshot
     async def _stale_loader():
-        nonlocal gen
-        gen = 2
+        nonlocal lifecycle_id
+        lifecycle_id = 2
         return (b1,)
 
     assert await cache.load_all(loader=_stale_loader) == 0
@@ -343,7 +343,7 @@ async def test_channel_cache_run_mutation_serialization_errors_and_retry_log(
         cache.run_mutation(
             server_id=100,
             operation=_op_one,
-            on_commit=lambda res, scope: cache.put_binding(res, scope=scope),
+            on_commit=lambda res, lifecycle_state: cache.put_binding(res, lifecycle_state=lifecycle_state),
         )
     )
     await first_entered.wait()
@@ -351,7 +351,7 @@ async def test_channel_cache_run_mutation_serialization_errors_and_retry_log(
         cache.run_mutation(
             server_id=100,
             operation=_op_two,
-            on_commit=lambda res, scope: cache.put_binding(res, scope=scope),
+            on_commit=lambda res, lifecycle_state: cache.put_binding(res, lifecycle_state=lifecycle_state),
         )
     )
     await asyncio.sleep(0)
@@ -367,8 +367,8 @@ async def test_channel_cache_run_mutation_serialization_errors_and_retry_log(
         await cache.run_mutation(
             server_id=100,
             operation=AsyncMock(side_effect=RuntimeError("clean boom")),
-            on_commit=lambda _res, _scope: None,
-            on_ambiguous_error=lambda scope: ambiguous_calls.append(scope),
+            on_commit=lambda _res, _lifecycle_state: None,
+            on_ambiguous_error=lambda lifecycle_state: ambiguous_calls.append(lifecycle_state),
         )
     assert ambiguous_calls == []
     assert cache.peek_binding(server_id=100, channel_id=200) == b1
@@ -382,8 +382,8 @@ async def test_channel_cache_run_mutation_serialization_errors_and_retry_log(
         await cache.run_mutation(
             server_id=100,
             operation=_post_commit_boom,
-            on_commit=lambda _res, _scope: None,
-            on_ambiguous_error=lambda scope: ambiguous_calls.append(scope),
+            on_commit=lambda _res, _lifecycle_state: None,
+            on_ambiguous_error=lambda lifecycle_state: ambiguous_calls.append(lifecycle_state),
         )
     assert len(ambiguous_calls) == 1
     assert cache.lookup_binding(server_id=100, channel_id=200) == (False, None)
@@ -394,8 +394,8 @@ async def test_channel_cache_run_mutation_serialization_errors_and_retry_log(
         await cache.run_mutation(
             server_id=100,
             operation=AsyncMock(side_effect=asyncio.CancelledError()),
-            on_commit=lambda _res, _scope: None,
-            on_ambiguous_error=lambda scope: ambiguous_calls.append(scope),
+            on_commit=lambda _res, _lifecycle_state: None,
+            on_ambiguous_error=lambda lifecycle_state: ambiguous_calls.append(lifecycle_state),
         )
     assert len(ambiguous_calls) == 2
     assert cache.lookup_binding(server_id=100, channel_id=200) == (False, None)
@@ -415,7 +415,7 @@ async def test_channel_cache_run_mutation_serialization_errors_and_retry_log(
         result = await cache.run_mutation(
             server_id=100,
             operation=_named_flaky_op,
-            on_commit=lambda _res, _scope: None,
+            on_commit=lambda _res, _lifecycle_state: None,
         )
     assert result == "done"
     assert attempts == 2
@@ -483,7 +483,7 @@ async def test_channel_cache_run_mutation_uncommitted_and_ambiguous_retry_and_on
     # Uncommitted return skips on_commit and leaves cached state intact.
     on_commit_calls = 0
 
-    def _on_commit(_res, _scope) -> None:
+    def _on_commit(_res, _lifecycle_state) -> None:
         nonlocal on_commit_calls
         on_commit_calls += 1
 
@@ -524,7 +524,7 @@ async def test_channel_cache_run_mutation_uncommitted_and_ambiguous_retry_and_on
             server_id=100,
             operation=_commit_then_noop,
             on_commit=_on_commit,
-            on_ambiguous_error=lambda scope: ambiguous_calls.append(scope),
+            on_ambiguous_error=lambda lifecycle_state: ambiguous_calls.append(lifecycle_state),
             idempotent=True,
             uow_factory=_ambiguous_first_factory,
         )
@@ -543,7 +543,7 @@ async def test_channel_cache_run_mutation_uncommitted_and_ambiguous_retry_and_on
             server_id=100,
             operation=_commit_then_noop,
             on_commit=_on_commit,
-            on_ambiguous_error=lambda _scope: (_ for _ in ()).throw(RuntimeError("cb boom")),
+            on_ambiguous_error=lambda _lifecycle_state: (_ for _ in ()).throw(RuntimeError("cb boom")),
             idempotent=True,
             uow_factory=_ambiguous_first_factory,
         )
@@ -563,8 +563,8 @@ async def test_channel_cache_run_mutation_uncommitted_and_ambiguous_retry_and_on
         await cache.run_mutation(
             server_id=100,
             operation=_commit_op,
-            on_commit=lambda _res, _scope: (_ for _ in ()).throw(ValueError("on_commit boom")),
-            on_ambiguous_error=lambda scope: on_commit_fail_ambiguous.append(scope),
+            on_commit=lambda _res, _lifecycle_state: (_ for _ in ()).throw(ValueError("on_commit boom")),
+            on_ambiguous_error=lambda lifecycle_state: on_commit_fail_ambiguous.append(lifecycle_state),
         )
     assert len(on_commit_fail_ambiguous) == 1
     assert cache.lookup_binding(server_id=100, channel_id=200) == (False, None)

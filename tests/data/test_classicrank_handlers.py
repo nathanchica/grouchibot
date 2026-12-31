@@ -117,10 +117,10 @@ async def test_get_classicrank_character_caching_cloning_and_generation_scoping(
     assert found is True
     assert peeked is not None and peeked.level == 94
 
-    # Client generation changes isolate cache scopes
-    gen = 1
+    # DB lifecycle ID changes isolate cache scopes
+    lifecycle_id = 1
     monkeypatch.setattr(client, "is_client_initialized", lambda: True)
-    monkeypatch.setattr(client, "get_client_generation", lambda: gen)
+    monkeypatch.setattr(client, "get_db_lifecycle_id", lambda: lifecycle_id)
     select_gen = AsyncMock(
         side_effect=[
             _make_record(name="Hero", normalized_name="hero", level=50),
@@ -130,7 +130,7 @@ async def test_get_classicrank_character_caching_cloning_and_generation_scoping(
     monkeypatch.setattr(executors, "select_classicrank_character", select_gen)
     r1 = await get_classicrank_character(name="Hero")
     assert r1 is not None and r1.level == 50
-    gen = 2
+    lifecycle_id = 2
     r2 = await get_classicrank_character(name="Hero")
     assert r2 is not None and r2.level == 60
     assert select_gen.await_count == 2
@@ -381,9 +381,9 @@ async def test_classicrank_inflight_upsert_across_generation_change_does_not_pol
     monkeypatch: pytest.MonkeyPatch,
 ):
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
-    gen = 1
+    lifecycle_id = 1
     monkeypatch.setattr(client, "is_client_initialized", lambda: True)
-    monkeypatch.setattr(client, "get_client_generation", lambda: gen)
+    monkeypatch.setattr(client, "get_db_lifecycle_id", lambda: lifecycle_id)
 
     started = asyncio.Event()
     release = asyncio.Event()
@@ -410,8 +410,8 @@ async def test_classicrank_inflight_upsert_across_generation_change_does_not_pol
     )
     await started.wait()
 
-    # Simulate DB client re-init advancing generation while upsert is in flight
-    gen = 2
+    # Simulate DB client re-init advancing db_lifecycle_id while upsert is in flight
+    lifecycle_id = 2
     release.set()
     await task
     assert peek_cached_classicrank_character(world="windia", normalized_name="hero") == (False, None)

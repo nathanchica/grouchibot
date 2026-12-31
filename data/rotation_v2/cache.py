@@ -6,7 +6,7 @@ from types import MappingProxyType
 from typing import Final, Literal
 from uuid import UUID
 
-from data.client import ClientCacheScope
+from data.client import DbLifecycleState
 from data.common.cache import AuthoritativeCache, ScopedKeyMutation
 from data.common.cache_mutations import invoke_ambiguous_error_safely, run_serialized_cache_mutation
 from data.common.retry import format_operation_name
@@ -84,7 +84,7 @@ class RotationChannelCache:
         )
 
     def is_loaded(self) -> bool:
-        """Returns True when the startup snapshot is loaded for the active DB client scope."""
+        """Returns True when the startup snapshot is loaded for the active DB client lifecycle state."""
         return self._cache.is_loaded()
 
     def lookup_binding(
@@ -115,7 +115,7 @@ class RotationChannelCache:
         self,
         binding: CachedRotationChannelBinding,
         *,
-        scope: ClientCacheScope | None = None,
+        lifecycle_state: DbLifecycleState | None = None,
     ) -> bool:
         """Stores `binding` when `binding.server_id` is already cached, evicting stale channel/rotation keys."""
 
@@ -130,18 +130,18 @@ class RotationChannelCache:
             updated[binding.channel_id] = binding
             return MappingProxyType(updated)
 
-        return self._cache.update_if_cached(binding.server_id, updater=_apply, scope=scope)
+        return self._cache.update_if_cached(binding.server_id, updater=_apply, lifecycle_state=lifecycle_state)
 
     def put_server_bindings(
         self,
         *,
         server_id: int,
         bindings: tuple[CachedRotationChannelBinding, ...],
-        scope: ClientCacheScope | None = None,
+        lifecycle_state: DbLifecycleState | None = None,
     ) -> bool:
         """Replaces the authoritative binding map for `server_id` (passing `()` negatively caches it)."""
         binding_map = _build_server_binding_map(server_id=server_id, bindings=bindings)
-        return self._cache.set(server_id, value=binding_map, scope=scope)
+        return self._cache.set(server_id, value=binding_map, lifecycle_state=lifecycle_state)
 
     def set_status(
         self,
@@ -149,7 +149,7 @@ class RotationChannelCache:
         server_id: int,
         rotation_id: UUID,
         status: RotationStatus,
-        scope: ClientCacheScope | None = None,
+        lifecycle_state: DbLifecycleState | None = None,
     ) -> bool:
         """Updates a cached rotation's running or stopped status, invalidating drifted clean server maps."""
         missing_in_cached_server = False
@@ -171,9 +171,9 @@ class RotationChannelCache:
                 return None
             return MappingProxyType(updated)
 
-        applied = self._cache.update_if_cached(server_id, updater=_apply, scope=scope)
+        applied = self._cache.update_if_cached(server_id, updater=_apply, lifecycle_state=lifecycle_state)
         if not applied and missing_in_cached_server:
-            self._cache.invalidate(server_id, scope=scope)
+            self._cache.invalidate(server_id, lifecycle_state=lifecycle_state)
         return applied
 
     def delete_binding(
@@ -182,7 +182,7 @@ class RotationChannelCache:
         server_id: int,
         rotation_id: UUID | None = None,
         channel_id: int | None = None,
-        scope: ClientCacheScope | None = None,
+        lifecycle_state: DbLifecycleState | None = None,
     ) -> bool:
         """Removes cached bindings matching `rotation_id` or `channel_id`, invalidating on two-selector drift."""
         if rotation_id is None and channel_id is None:
@@ -220,23 +220,23 @@ class RotationChannelCache:
                 return None
             return MappingProxyType(remaining) if remaining else _EMPTY_CHANNEL_BINDINGS
 
-        applied = self._cache.update_if_cached(server_id, updater=_apply, scope=scope)
+        applied = self._cache.update_if_cached(server_id, updater=_apply, lifecycle_state=lifecycle_state)
         if not applied and drifted_in_cached_server:
-            self._cache.invalidate(server_id, scope=scope)
+            self._cache.invalidate(server_id, lifecycle_state=lifecycle_state)
         return applied
 
     def invalidate_server(
         self,
         *,
         server_id: int,
-        scope: ClientCacheScope | None = None,
+        lifecycle_state: DbLifecycleState | None = None,
     ) -> bool:
         """Marks `server_id` dirty in authoritative mode or evicts its fallback entry."""
-        return self._cache.invalidate(server_id, scope=scope)
+        return self._cache.invalidate(server_id, lifecycle_state=lifecycle_state)
 
-    def clear(self, *, scope: ClientCacheScope | None = None) -> bool:
+    def clear(self, *, lifecycle_state: DbLifecycleState | None = None) -> bool:
         """Clears all authoritative and fallback channel-binding entries."""
-        return self._cache.clear(scope=scope)
+        return self._cache.clear(lifecycle_state=lifecycle_state)
 
     async def load_all(
         self,
@@ -315,10 +315,10 @@ class RotationChannelCache:
         *,
         server_id: int,
         operation: Callable[[RotationUnitOfWork], Awaitable[R]],
-        on_commit: Callable[[R, ClientCacheScope], object],
+        on_commit: Callable[[R, DbLifecycleState], object],
         idempotent: bool = False,
         operation_name: str | None = None,
-        on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
+        on_ambiguous_error: Callable[[DbLifecycleState], object] | None = None,
         uow_factory: RotationUnitOfWorkFactory | None = None,
     ) -> R:
         """Serializes a `server_id` UoW mutation under the server lock and updates or invalidates cache.
@@ -339,7 +339,7 @@ class RotationChannelCache:
             tx: ScopedKeyMutation[int, Mapping[int, CachedRotationChannelBinding]],
         ) -> None:
             if outcome.committed:
-                on_commit(outcome.value, tx.scope)
+                on_commit(outcome.value, tx.lifecycle_state)
                 return
             if outcome.had_ambiguous_commit:
                 # An earlier retry attempt committed or failed ambiguously before a later attempt
@@ -347,7 +347,7 @@ class RotationChannelCache:
                 tx.invalidate()
                 invoke_ambiguous_error_safely(
                     on_ambiguous_error=on_ambiguous_error,
-                    scope=tx.scope,
+                    lifecycle_state=tx.lifecycle_state,
                 )
 
         outcome = await run_serialized_cache_mutation(
@@ -373,9 +373,9 @@ def get_rotation_channel_cache() -> RotationChannelCache:
     return _default_channel_cache
 
 
-def clear_rotation_channel_cache(*, scope: ClientCacheScope | None = None) -> bool:
+def clear_rotation_channel_cache(*, lifecycle_state: DbLifecycleState | None = None) -> bool:
     """Clears the process-wide default `RotationChannelCache` instance."""
-    return _default_channel_cache.clear(scope=scope)
+    return _default_channel_cache.clear(lifecycle_state=lifecycle_state)
 
 
 async def load_rotation_channel_cache() -> int:

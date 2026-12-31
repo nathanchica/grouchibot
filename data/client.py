@@ -21,9 +21,10 @@ logger = logging.getLogger("grouchibot.data")
 
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
-_client_generation: int = 0
+# Increments only when the singleton DB client is initialized or closed, never per query/connection.
+_db_lifecycle_id: int = 0
 
-type ClientCacheScope = tuple[bool, int]
+type DbLifecycleState = tuple[bool, int]
 
 DATABASE_URL_ENV_VAR: Final[str] = "DATABASE_URL"
 MIN_POSTGRESQL_MAJOR_VERSION: Final[int] = 15
@@ -162,7 +163,7 @@ def init_client(
     disable_prepared_statements: bool | None = None,
 ) -> AsyncEngine:
     """Initializes and caches the singleton SQLAlchemy async engine and session factory."""
-    global _engine, _session_factory, _client_generation
+    global _engine, _session_factory, _db_lifecycle_id
 
     if _engine is not None:
         return _engine
@@ -211,13 +212,13 @@ def init_client(
     )
     _engine = engine
     _session_factory = session_factory
-    _client_generation += 1
+    _db_lifecycle_id += 1
     return _engine
 
 
-def get_client_generation() -> int:
-    """Returns the monotonic client lifecycle generation counter for cache scoping."""
-    return _client_generation
+def get_db_lifecycle_id() -> int:
+    """Returns the monotonic DB client lifecycle ID counter for cache isolation."""
+    return _db_lifecycle_id
 
 
 def is_client_initialized() -> bool:
@@ -225,9 +226,9 @@ def is_client_initialized() -> bool:
     return _engine is not None and _session_factory is not None
 
 
-def get_client_cache_scope() -> ClientCacheScope:
-    """Returns the current `(is_initialized, client_generation)` cache isolation scope."""
-    return (is_client_initialized(), get_client_generation())
+def get_db_lifecycle_state() -> DbLifecycleState:
+    """Returns the current `(is_initialized, db_lifecycle_id)` DB lifecycle state for cache isolation."""
+    return (is_client_initialized(), get_db_lifecycle_id())
 
 
 def get_engine() -> AsyncEngine:
@@ -307,11 +308,11 @@ async def ping_database(
 
 async def close_client() -> None:
     """Disposes the active PostgreSQL engine pool and resets singleton state."""
-    global _engine, _session_factory, _client_generation
+    global _engine, _session_factory, _db_lifecycle_id
     active_engine = _engine
     _engine = None
     _session_factory = None
-    _client_generation += 1
+    _db_lifecycle_id += 1
     if active_engine is None:
         return
     logger.info("Closing PostgreSQL client connection pool...")

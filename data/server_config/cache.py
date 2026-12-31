@@ -2,7 +2,7 @@ from collections.abc import Awaitable, Callable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.client import ClientCacheScope
+from data.client import DbLifecycleState
 from data.common.cache import AuthoritativeCache
 from data.common.cache_mutations import delete_through_cache, save_through_cache
 from data.common.retry import run_read
@@ -48,7 +48,7 @@ _server_config_cache: AuthoritativeCache[int, ServerConfig] = AuthoritativeCache
 
 
 def is_server_config_cache_loaded() -> bool:
-    """Returns True when the authoritative startup config cache is populated for the active client scope."""
+    """Returns True when the authoritative startup config cache is populated for the active DB lifecycle state."""
     return _server_config_cache.is_loaded()
 
 
@@ -108,37 +108,37 @@ async def get_cached_server_config(*, server_id: int) -> ServerConfig:
 def put_cached_server_config(
     *,
     config: ServerConfig,
-    scope: ClientCacheScope | None = None,
+    lifecycle_state: DbLifecycleState | None = None,
 ) -> bool:
-    """Stores a detached clone of `config` in the active cache when `scope` still matches."""
+    """Stores a detached clone of `config` in the active cache when `lifecycle_state` still matches."""
     return _server_config_cache.set(
         config.server_id,
         value=clone_server_config(config=config),
-        scope=scope,
+        lifecycle_state=lifecycle_state,
     )
 
 
 def delete_cached_server_config(
     *,
     server_id: int,
-    scope: ClientCacheScope | None = None,
+    lifecycle_state: DbLifecycleState | None = None,
 ) -> bool:
-    """Removes `server_id`'s persisted config (reverting to default) when `scope` still matches."""
-    return _server_config_cache.delete(server_id, scope=scope)
+    """Removes `server_id`'s persisted config (reverting to default) when `lifecycle_state` still matches."""
+    return _server_config_cache.delete(server_id, lifecycle_state=lifecycle_state)
 
 
 def invalidate_server_config_cache(
     *,
     server_id: int,
-    scope: ClientCacheScope | None = None,
+    lifecycle_state: DbLifecycleState | None = None,
 ) -> bool:
     """Marks `server_id` dirty (or drops fallback entry) so the next read refreshes from Postgres."""
-    return _server_config_cache.invalidate(server_id, scope=scope)
+    return _server_config_cache.invalidate(server_id, lifecycle_state=lifecycle_state)
 
 
-def clear_server_config_cache(*, scope: ClientCacheScope | None = None) -> None:
+def clear_server_config_cache(*, lifecycle_state: DbLifecycleState | None = None) -> None:
     """Clears all authoritative and fallback config cache state."""
-    _server_config_cache.clear(scope=scope)
+    _server_config_cache.clear(lifecycle_state=lifecycle_state)
 
 
 async def save_server_config_through_cache(

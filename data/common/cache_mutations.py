@@ -6,7 +6,7 @@ from typing import cast, overload
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.client import ClientCacheScope
+from data.client import DbLifecycleState
 from data.common.cache import AuthoritativeCache, ScopedGlobalMutation, ScopedKeyMutation
 from data.common.errors import is_commit_ambiguous_error
 from data.common.retry import run_transaction
@@ -21,14 +21,14 @@ def should_invalidate_cache_on_error(*, exc: BaseException) -> bool:
 
 def invoke_ambiguous_error_safely(
     *,
-    on_ambiguous_error: Callable[[ClientCacheScope], object] | None,
-    scope: ClientCacheScope,
+    on_ambiguous_error: Callable[[DbLifecycleState], object] | None,
+    lifecycle_state: DbLifecycleState,
 ) -> None:
     """Runs `on_ambiguous_error` without letting callback failures mask the original error."""
     if on_ambiguous_error is None:
         return
     try:
-        on_ambiguous_error(scope)
+        on_ambiguous_error(lifecycle_state)
     except Exception:
         # Never mask the original database, cancellation, or on_commit failure.
         logger.warning("Failed to run cache on_ambiguous_error callback", exc_info=True)
@@ -40,7 +40,7 @@ async def run_serialized_cache_mutation[K: Hashable, V, R](
     *,
     runner: Callable[[], Awaitable[R]],
     on_commit: Callable[[R, ScopedKeyMutation[K, V]], object],
-    on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
+    on_ambiguous_error: Callable[[DbLifecycleState], object] | None = None,
 ) -> R:
     """Serializes an arbitrary runner under `key`'s mutation scope and updates or invalidates cache."""
     # Lock boundary: keep the key lock held across both DB work and post-commit cache update.
@@ -52,7 +52,7 @@ async def run_serialized_cache_mutation[K: Hashable, V, R](
         except BaseException as err:
             if should_invalidate_cache_on_error(exc=err):
                 tx.invalidate()
-                invoke_ambiguous_error_safely(on_ambiguous_error=on_ambiguous_error, scope=tx.scope)
+                invoke_ambiguous_error_safely(on_ambiguous_error=on_ambiguous_error, lifecycle_state=tx.lifecycle_state)
             raise
 
         # Phase 2: apply the post-commit cache update. Any failure here means the DB already
@@ -61,7 +61,7 @@ async def run_serialized_cache_mutation[K: Hashable, V, R](
             on_commit(result, tx)
         except BaseException:
             tx.invalidate()
-            invoke_ambiguous_error_safely(on_ambiguous_error=on_ambiguous_error, scope=tx.scope)
+            invoke_ambiguous_error_safely(on_ambiguous_error=on_ambiguous_error, lifecycle_state=tx.lifecycle_state)
             raise
         return result
 
@@ -74,7 +74,7 @@ async def run_cached_transaction[K: Hashable, V, R](
     on_commit: Callable[[R, ScopedKeyMutation[K, V]], object],
     idempotent: bool = False,
     operation_name: str | None = None,
-    on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
+    on_ambiguous_error: Callable[[DbLifecycleState], object] | None = None,
 ) -> R:
     """Serializes a transactional mutation under `key`'s lock and writes through or invalidates safely."""
     return await run_serialized_cache_mutation(
@@ -97,7 +97,7 @@ async def run_cached_global_transaction[K: Hashable, V, R](
     on_commit: Callable[[R, ScopedGlobalMutation[K, V]], bool],
     idempotent: bool = False,
     operation_name: str | None = None,
-    on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
+    on_ambiguous_error: Callable[[DbLifecycleState], object] | None = None,
 ) -> R:
     """Runs a cross-key transaction, invalidating concurrent mutations on commit and clearing on ambiguous errors.
 
@@ -109,7 +109,7 @@ async def run_cached_global_transaction[K: Hashable, V, R](
     def _clear_and_notify(tx: ScopedGlobalMutation[K, V]) -> None:
         # Always clear the cache first so a failing callback cannot leave stale state behind.
         tx.clear()
-        invoke_ambiguous_error_safely(on_ambiguous_error=on_ambiguous_error, scope=tx.scope)
+        invoke_ambiguous_error_safely(on_ambiguous_error=on_ambiguous_error, lifecycle_state=tx.lifecycle_state)
 
     async with cache.global_mutation_scope() as tx:
         # Phase 1: run the cross-key transaction. Clear and notify only when commit outcome is uncertain.
@@ -124,7 +124,7 @@ async def run_cached_global_transaction[K: Hashable, V, R](
                 _clear_and_notify(tx)
             raise
 
-        # Phase 2: apply the post-commit cache update and invalidate overlapping same-scope mutations.
+        # Phase 2: apply the post-commit cache update and invalidate overlapping same-lifecycle-state mutations.
         try:
             if on_commit(result, tx):
                 tx.invalidate_concurrent_mutations()
@@ -143,7 +143,7 @@ async def save_through_cache[K: Hashable, V](
     to_cache_value: None = None,
     idempotent: bool = False,
     operation_name: str | None = None,
-    on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
+    on_ambiguous_error: Callable[[DbLifecycleState], object] | None = None,
 ) -> V: ...
 
 
@@ -156,7 +156,7 @@ async def save_through_cache[K: Hashable, V, R](
     to_cache_value: Callable[[R], V],
     idempotent: bool = False,
     operation_name: str | None = None,
-    on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
+    on_ambiguous_error: Callable[[DbLifecycleState], object] | None = None,
 ) -> R: ...
 
 
@@ -168,7 +168,7 @@ async def save_through_cache[K: Hashable, V, R](
     to_cache_value: Callable[[R], V] | None = None,
     idempotent: bool = False,
     operation_name: str | None = None,
-    on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
+    on_ambiguous_error: Callable[[DbLifecycleState], object] | None = None,
 ) -> R:
     """Runs a transaction and replaces `key`'s cached entry with the committed result (optionally mapped)."""
 
@@ -195,7 +195,7 @@ async def update_through_cache[K: Hashable, V, R](
     updater: Callable[[V, R], V | None],
     idempotent: bool = False,
     operation_name: str | None = None,
-    on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
+    on_ambiguous_error: Callable[[DbLifecycleState], object] | None = None,
 ) -> R:
     """Runs a transaction and applies a partial in-place update when `key` is clean or cached."""
 
@@ -220,7 +220,7 @@ async def delete_through_cache[K: Hashable, V, R](
     operation: Callable[[AsyncSession], Awaitable[R]],
     idempotent: bool = False,
     operation_name: str | None = None,
-    on_ambiguous_error: Callable[[ClientCacheScope], object] | None = None,
+    on_ambiguous_error: Callable[[DbLifecycleState], object] | None = None,
 ) -> R:
     """Runs a transaction and removes `key`'s persisted entry (reverting to default) on commit."""
 
