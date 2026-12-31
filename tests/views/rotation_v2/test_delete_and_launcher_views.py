@@ -19,7 +19,7 @@ from services.rotation_v2.slots import DeleteSlotResult, SlotDeleteContext
 from services.rotation_v2.teams import DeleteTeamResult, TeamDeleteContext
 from tests.views.rotation_v2.helpers import make_rotation, make_slot, make_summary, make_team
 from utils.interactions import DeferredNoticeMode
-from views.common import ViewContext
+from views.context import ViewContext
 from views.rotation_v2.delete_view import (
     RotationDeleteConfirmView,
     SlotDeleteConfirmView,

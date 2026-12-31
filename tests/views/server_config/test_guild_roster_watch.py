@@ -20,7 +20,7 @@ from services.server_config.guild_roster_watch import (
 )
 from tests.factories import make_guild_roster_watch_config, make_server_config, make_watched_guild
 from utils.constants import GENERIC_ERROR, SERVER_CONFIG_LOAD_ERROR
-from views.common import ViewContext
+from views.context import ViewContext
 from views.server_config import guild_roster_watch_controls as controls_mod
 from views.server_config import reset as reset_mod
 from views.server_config.guild_roster_watch_controls import (

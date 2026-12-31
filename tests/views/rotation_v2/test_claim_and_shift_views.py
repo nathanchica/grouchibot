@@ -27,7 +27,7 @@ from tests.views.rotation_v2.helpers import (
     make_slot,
     make_team,
 )
-from views.common import ViewContext
+from views.context import ViewContext
 from views.rotation_v2.claim_view import (
     ClaimCustomDurationModal,
     RotationClaimView,

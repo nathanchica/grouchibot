@@ -26,7 +26,8 @@ from tests.views.helpers import (
     make_view_interaction,
 )
 from utils.constants import GENERIC_ERROR
-from views.common import CALLER_ONLY_USER_CONTROL_ERROR, ViewContext
+from views.context import ViewContext
+from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR
 from views.user_characters.confirm_view import CharacterRegisterConfirmView
 from views.user_characters.formatting import (
     CHARACTER_REGISTER_CANCELLED_MESSAGE,
@@ -474,7 +475,7 @@ async def test_confirm_view_resolves_inflight_timeout_race(
 
 
 async def test_confirm_view_admin_target_registers_for_target_user(monkeypatch: pytest.MonkeyPatch) -> None:
-    from views.common import CALLER_ONLY_CONTROL_ERROR
+    from views.interaction_auth import CALLER_ONLY_CONTROL_ERROR
 
     prepared = FoundCharacterRegistration(
         character_name="Asianeu",

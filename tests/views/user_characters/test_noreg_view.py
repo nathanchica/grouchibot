@@ -13,8 +13,10 @@ from services.user_characters.types import (
     UnregisteredServerMembersSnapshot,
 )
 from utils.constants import ADMIN_PERMISSION_ERROR, BOT_ACCESS_DENIED_ERROR
-from views import common as common_views
-from views.common import CALLER_ONLY_CONTROL_ERROR, ViewContext, format_timeout_notice
+from views import interaction_auth
+from views.context import ViewContext
+from views.formatting import format_timeout_notice
+from views.interaction_auth import CALLER_ONLY_CONTROL_ERROR
 from views.roster import ROSTER_INDEX_PAD_CHAR
 from views.user_characters import noreg_view as noreg_view_module
 from views.user_characters.formatting import (
@@ -226,14 +228,16 @@ async def test_noreg_view_pagination_admin_guards_and_timeouts(
         assert view.page == 0
 
         # Blocked role & active timeout restrictions rejected via deferred ephemeral notice.
-        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=BlockedRoleRestriction()))
+        monkeypatch.setattr(
+            interaction_auth, "check_user_restriction", AsyncMock(return_value=BlockedRoleRestriction())
+        )
         blocked_inter = _make_interaction(user_id=222)
         await view.next_button.callback(blocked_inter)  # type: ignore[arg-type]
         blocked_inter.followup.send.assert_awaited_once_with(BOT_ACCESS_DENIED_ERROR, ephemeral=True)
 
         expires_at = datetime(2026, 12, 20, 18, 0, tzinfo=UTC) + timedelta(hours=1)
         monkeypatch.setattr(
-            common_views,
+            interaction_auth,
             "check_user_restriction",
             AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
         )
@@ -245,9 +249,9 @@ async def test_noreg_view_pagination_admin_guards_and_timeouts(
         )
 
         # Demoted admin rejected after deferring with ADMIN_PERMISSION_ERROR.
-        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+        monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
         monkeypatch.setattr(
-            common_views,
+            interaction_auth,
             "authorize_server_admin",
             AsyncMock(side_effect=AdminPermissionError()),
         )
@@ -257,7 +261,7 @@ async def test_noreg_view_pagination_admin_guards_and_timeouts(
         assert view.page == 0
 
         # Authorized admin navigation: noop boundary click does not edit.
-        monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(return_value=SimpleNamespace()))
+        monkeypatch.setattr(interaction_auth, "authorize_server_admin", AsyncMock(return_value=SimpleNamespace()))
         noop_inter = _make_interaction(user_id=222)
         await view.prev_button.callback(noop_inter)  # type: ignore[arg-type]
         noop_inter.response.defer.assert_awaited_once()

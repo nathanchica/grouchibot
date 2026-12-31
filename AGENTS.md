@@ -21,7 +21,7 @@ Commands flow strictly through `cogs/` -> `handlers/` -> `services/` + `views/` 
 - **`services/`**: Parsing, validation, domain invariants, and DB orchestration. Never import `cogs/`, `handlers/`, or `views/`, and never format user-facing error messages here.
   - Raise typed `ServiceError` subclasses carrying `StrEnum` error codes, frozen context dataclasses, and typed `@classmethod` constructors.
   - Guild-scoped services accept `GuildContext` (`services/context.py`) and frozen input/spec DTOs rather than loose `guild_id` or repeated parameters.
-- **`views/`**: Embeds, reply formatters, exhaustive `match` + `assert_never` error formatters (`views/*/formatting.py`), and `discord.ui` views/modals. Caller-owned views inherit `ViewContextMixin` and accept `ViewContext` (`views/common.py`).
+- **`views/`**: Embeds, reply formatters, exhaustive `match` + `assert_never` error formatters (`views/*/formatting.py`), and `discord.ui` views/modals. Caller-owned views inherit `ViewContextMixin` and accept `ViewContext` (`views/context.py`).
 - **`data/`**: SQLAlchemy async models, Alembic migrations (`data/migrations/`), Pydantic validators, queries, mutations, and caches. Never import `discord.py` or any other app layer.
   - Follow the migration naming convention in `data/migrations/versions/`: `YYYYMMDD_NNNN_<short_slug>.py` with sequential 4-digit revision IDs.
 - **`core/`**: Bot-runtime plumbing (`GrouchiBot`, command tree, lifecycle, metrics hooks, daily maintenance). Only `bot.py`, `sync.py`, and `tests/` may import `core/`.

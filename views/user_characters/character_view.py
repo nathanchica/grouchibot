@@ -11,11 +11,8 @@ from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 from services.classicrank.types import ClassicRankLookupResult
 from utils.constants import GENERIC_ERROR
 from utils.interactions import DeferredNoticeMode, send_ephemeral_followup_notice
-from views.common import (
-    CALLER_ONLY_USER_CONTROL_ERROR,
-    ViewContextMixin,
-    defer_and_authorize_caller_interaction,
-)
+from views.context import ViewContextMixin
+from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR, defer_and_authorize_caller_interaction
 from views.roster import (
     ROSTER_SELECT_PLACEHOLDER,
     CharacterRosterEntry,

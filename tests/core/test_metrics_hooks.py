@@ -28,7 +28,7 @@ from services.errors import (
 )
 from tests.factories import make_mock_context, make_mock_guild, make_mock_interaction
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR
-from views.common import format_timeout_notice
+from views.formatting import format_timeout_notice
 
 
 async def test_on_command_error_handles_timeouts_db_errors_command_not_found_and_fallback(

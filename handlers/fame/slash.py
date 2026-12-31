@@ -26,7 +26,7 @@ from utils.interactions import (
     send_deferred_ephemeral_notice,
     send_ephemeral_followup_error,
 )
-from views.common import ViewContext
+from views.context import ViewContext
 from views.fame.board_image import build_fame_board_payload
 from views.fame.board_view import FameBoardView
 from views.fame.formatting import (

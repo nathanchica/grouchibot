@@ -7,14 +7,9 @@ import discord
 from services.party.errors import PartyError
 from services.party.types import PartySelfInfoResult, UpdatePartySelfResult
 from utils.interactions import send_ephemeral_notice
-from views.common import (
-    CALLER_ONLY_USER_CONTROL_ERROR,
-    ViewContext,
-    ViewContextMixin,
-    authorize_caller_interaction,
-    edit_view_from_interaction,
-    safe_edit_layout_view,
-)
+from views.components import edit_view_from_interaction, safe_edit_layout_view
+from views.context import ViewContext, ViewContextMixin
+from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR, authorize_caller_interaction
 from views.party.formatting import (
     PARTY_NO_LONGER_EXISTS_ERROR,
     PARTY_VIEW_TIMEOUT_SECONDS,

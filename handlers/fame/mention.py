@@ -25,7 +25,7 @@ from utils.constants import GENERIC_ERROR
 from utils.documentation import CommandDoc
 from utils.interactions import send_non_pinging_reply
 from utils.lock import KeyedAsyncLock
-from views.common import ViewContext
+from views.context import ViewContext
 from views.fame.board_image import build_fame_board_payload
 from views.fame.board_view import FameBoardView
 from views.fame.formatting import (

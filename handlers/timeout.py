@@ -17,7 +17,7 @@ from services.timeout.actions import (
 from services.timeout.errors import TimeoutServiceError
 from utils.documentation import build_command_usage_embed, get_bot_mention_label
 from utils.interactions import send_non_pinging_reply
-from views.common import ViewContext
+from views.context import ViewContext
 from views.timeout.formatting import (
     TIMEOUT_LIST_PAGE_SIZE,
     build_timeout_list_embed,

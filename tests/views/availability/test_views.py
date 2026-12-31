@@ -40,7 +40,7 @@ from views.availability.availability_view import AvailabilityView
 from views.availability.clear_view import AvailabilityClearConfirmView
 from views.availability.launcher_view import AvailabilityEditLauncherView
 from views.availability.modals import SpecialAvailabilityModal, WeeklyAvailabilityModal
-from views.common import ViewContext
+from views.context import ViewContext
 
 
 def _collect_text(item: object) -> str:

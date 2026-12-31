@@ -27,7 +27,7 @@ from services.server_config.guild_roster_watch import (
 )
 from utils.documentation import build_command_usage_embed, get_bot_mention_label
 from utils.interactions import send_non_pinging_reply
-from views.common import ViewContext
+from views.context import ViewContext
 from views.server_config.daily_levelup_editor import DailyLevelupConfigEditView
 from views.server_config.daily_levelup_formatting import (
     build_daily_levelup_config_embed,

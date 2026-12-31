@@ -8,8 +8,10 @@ import pytest
 from data.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
 from services.common import BlockedRoleRestriction, TimeoutRestriction
 from utils.constants import BOT_ACCESS_DENIED_ERROR
-from views import common as common_views
-from views.common import CALLER_ONLY_USER_CONTROL_ERROR, ViewContext, format_timeout_notice
+from views import interaction_auth
+from views.context import ViewContext
+from views.formatting import format_timeout_notice
+from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR
 from views.roster import (
     DEFAULT_ROSTER_PAGE_SIZE,
     MAX_ROSTER_SELECT_OPTIONS,
@@ -521,7 +523,7 @@ async def test_character_roster_view_pagination_guards_and_timeouts(
         assert f"`15` **Char15** • Hero Lv. 185\n{INDENT_2}<@1015>" in page0_text
         assert "Char16" not in page0_text
 
-        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+        monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
 
         # Non-caller rejected.
         other_inter = _make_interaction(user_id=999)
@@ -531,7 +533,7 @@ async def test_character_roster_view_pagination_guards_and_timeouts(
 
         # Blocked role & timeout restrictions rejected.
         monkeypatch.setattr(
-            common_views,
+            interaction_auth,
             "check_user_restriction",
             AsyncMock(return_value=BlockedRoleRestriction()),
         )
@@ -541,7 +543,7 @@ async def test_character_roster_view_pagination_guards_and_timeouts(
 
         expires_at = datetime(2026, 12, 16, 18, 0, tzinfo=UTC) + timedelta(hours=2)
         monkeypatch.setattr(
-            common_views,
+            interaction_auth,
             "check_user_restriction",
             AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
         )
@@ -553,7 +555,7 @@ async def test_character_roster_view_pagination_guards_and_timeouts(
         )
 
         # Allowed caller navigation.
-        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+        monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
 
         noop_inter = _make_interaction(user_id=100)
         await view.prev_button.callback(noop_inter)  # type: ignore[arg-type]
@@ -590,7 +592,7 @@ async def test_character_roster_view_pagination_guards_and_timeouts(
             view.disable_all()
             return None
 
-        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(side_effect=_timeout_during_auth))
+        monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(side_effect=_timeout_during_auth))
         race_inter = _make_interaction(user_id=100)
         await view.next_button.callback(race_inter)  # type: ignore[arg-type]
         assert view.page == 1

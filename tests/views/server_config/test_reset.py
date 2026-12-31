@@ -10,7 +10,7 @@ from services.server_config.errors import ServerConfigError
 from tests.factories import make_server_config
 from tests.views.helpers import defer_auth_ok, make_mock_message, make_view_interaction
 from utils.constants import GENERIC_ERROR
-from views.common import ViewContext
+from views.context import ViewContext
 from views.server_config import reset as reset_module
 from views.server_config.formatting import SELF_LOCKOUT_ERROR, SERVER_CONFIG_SAVE_ERROR
 from views.server_config.reset import ServerConfigResetConfirmView

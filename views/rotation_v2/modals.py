@@ -39,12 +39,12 @@ from utils.interactions import (
     set_interaction_deferred_mode,
 )
 from utils.user import is_bot_or_system_user, lookup_guild_member
-from views.common import (
+from views.formatting import sanitize_db_error_message
+from views.interaction_auth import (
     CALLER_ONLY_USER_CONTROL_ERROR,
     authorize_caller_interaction,
     authorize_guild_user_interaction,
     precheck_interaction_guild_caller,
-    sanitize_db_error_message,
 )
 from views.rotation_v2.common import (
     build_server_membership_snapshot,

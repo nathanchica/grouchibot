@@ -24,7 +24,7 @@ Every command, authorized UI interaction, reaction fame action, and domain lifec
 - **`unknown`**: Actor without cached role/permission data (e.g., DM commands or uncached `on_raw_reaction_add` events where `payload.member` is absent).
 - **`system`**: Internal efficiency and background metrics (cache hits/misses, debouncer coalescing, reaction fast-path drops/passes, DB retries, idempotency deduplications, and background temp-member expiration sweeps).
 
-On `usage_daily_actors`, precedence `admin > regular > unknown` ensures a user seen in both roles on the same UTC day retains `admin`. UI interactions (`ui.component.invoked`, `ui.modal.submitted`) and their actor DAU entries are recorded only **after** guild, caller, restriction, and admin authorization checks succeed (`views/common.py`).
+On `usage_daily_actors`, precedence `admin > regular > unknown` ensures a user seen in both roles on the same UTC day retains `admin`. UI interactions (`ui.component.invoked`, `ui.modal.submitted`) and their actor DAU entries are recorded only **after** guild, caller, restriction, and admin authorization checks succeed (`views/interaction_auth.py`).
 
 ---
 

@@ -30,8 +30,9 @@ from services.party.types import (
 from tests.factories import make_party, make_party_member
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
 from utils.duration import DurationErrorCode
-from views import common as common_views
-from views.common import CALLER_ONLY_USER_CONTROL_ERROR, format_timeout_notice
+from views import interaction_auth
+from views.formatting import format_timeout_notice
+from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR
 from views.party import modals as modals_module
 from views.party.modals import (
     AddPartyMembersModal,
@@ -148,7 +149,7 @@ async def test_modal_timeout_and_guild_checks_block_timed_out_users_and_deduplic
         return TimeoutRestriction(expires_at=expires_at)
 
     timeout_lookup = AsyncMock(side_effect=_timeout_after_defer)
-    monkeypatch.setattr(common_views, "check_user_restriction", timeout_lookup)
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", timeout_lookup)
 
     modal = CreatePartyModal()
     timed_out_ix = _make_interaction(guild_id=1, user_id=100)
@@ -176,7 +177,7 @@ async def test_modal_timeout_and_guild_checks_block_timed_out_users_and_deduplic
     )
 
     monkeypatch.setattr(
-        common_views,
+        interaction_auth,
         "check_user_restriction",
         AsyncMock(return_value=BlockedRoleRestriction()),
     )
@@ -200,7 +201,7 @@ async def test_modal_timeout_and_guild_checks_block_timed_out_users_and_deduplic
         return None
 
     clear_lookup = AsyncMock(side_effect=_clear_after_defer)
-    monkeypatch.setattr(common_views, "check_user_restriction", clear_lookup)
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", clear_lookup)
 
     caller_modal = CreatePartyModal(author_id=100)
     wrong_caller_ix = _make_interaction(guild_id=1, user_id=999)
@@ -255,7 +256,7 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     assert len(payload) == 5
     assert [row["label"] for row in payload] == ["Name", "Alias", "Category", "Access", "Description"]
 
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
     missing_cat_ix = _make_interaction()
     await create_modal.on_submit(missing_cat_ix)  # type: ignore[arg-type]
     missing_cat_ix.response.defer.assert_awaited_once_with(ephemeral=False, thinking=True)
@@ -388,7 +389,7 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
 async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
     party = _make_party()
     assert party.id is not None
 
@@ -511,7 +512,7 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
 async def test_modal_post_commit_on_success_failure_reports_saved_change_instead_of_retry_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
     party = _make_party()
     assert party.id is not None
     http_err = discord.HTTPException(MagicMock(status=500, reason="Error"), "edit failed")
@@ -635,7 +636,7 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
 async def test_add_party_members_modal_layout_resolution_and_submission_paths(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
     party = _make_party()
     assert party.id is not None
 
@@ -838,14 +839,14 @@ async def test_add_party_members_modal_layout_resolution_and_submission_paths(
 async def test_modal_defer_edge_cases_abort_mutation_on_defer_failure_and_skip_double_defer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
     party = _make_party()
     create_mock = AsyncMock(return_value=CreatePartyResult(party=party))
     monkeypatch.setattr(modals_module, "create_server_party", create_mock)
 
     # 1. If defer fails (e.g. 10062 Unknown interaction), restriction lookup and mutation do NOT run.
     restriction_mock = AsyncMock(return_value=None)
-    monkeypatch.setattr(common_views, "check_user_restriction", restriction_mock)
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", restriction_mock)
     on_created = AsyncMock()
     modal = CreatePartyModal(on_success=on_created)
     modal.name_input._value = "Zakum Run"
@@ -864,7 +865,7 @@ async def test_modal_defer_edge_cases_abort_mutation_on_defer_failure_and_skip_d
     # 2. Public thinking modal routes restriction failure and DB lookup failure through delete + ephemeral followup.
     expires_at = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     monkeypatch.setattr(
-        common_views,
+        interaction_auth,
         "check_user_restriction",
         AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
     )
@@ -878,7 +879,7 @@ async def test_modal_defer_edge_cases_abort_mutation_on_defer_failure_and_skip_d
     )
 
     monkeypatch.setattr(
-        common_views,
+        interaction_auth,
         "check_user_restriction",
         AsyncMock(side_effect=DatabaseUnavailableError("db down")),
     )
@@ -900,7 +901,7 @@ async def test_modal_defer_edge_cases_abort_mutation_on_defer_failure_and_skip_d
     card_restricted_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
 
     # Standalone modal (on_success=None -> ephemeral_notice) edits @original on validation & domain errors.
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
     standalone_modal = CreatePartyModal(on_success=None)
     missing_cat_standalone_ix = _make_interaction()
     await standalone_modal.on_submit(missing_cat_standalone_ix)  # type: ignore[arg-type]
@@ -932,7 +933,7 @@ async def test_modal_defer_edge_cases_abort_mutation_on_defer_failure_and_skip_d
         CreatePartyModal(on_success=None, response_mode="bogus")  # type: ignore[arg-type]
 
     # 3. interaction_check + on_submit carries public-thinking flag into on_submit error cleanup.
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
     monkeypatch.setattr(
         modals_module,
         "create_server_party",
@@ -973,7 +974,7 @@ async def test_modal_defer_edge_cases_abort_mutation_on_defer_failure_and_skip_d
 async def test_join_and_add_modals_support_party_ref_by_alias_and_self_modal_not_member_callback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
     party = _make_party(alias="zak")
     assert party.id is not None
 
@@ -1102,7 +1103,7 @@ async def test_join_and_add_modals_support_party_ref_by_alias_and_self_modal_not
 
 
 async def test_party_modal_maps_pydantic_validation_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
 
     # 1. JoinPartyModal validates inputs end-to-end and rejects before calling join_server_party.
     join_mock = AsyncMock()

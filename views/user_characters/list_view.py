@@ -8,14 +8,10 @@ from services.user_characters.types import ServerCharactersSnapshot
 from utils.perms import has_role
 from utils.text import normalize_single_line
 from utils.validation import is_strict_int
-from views.common import (
-    CALLER_ONLY_USER_CONTROL_ERROR,
-    ViewContext,
-    build_default_role_values,
-    defer_and_authorize_caller_interaction,
-    edit_view_from_interaction,
-    require_positive_int,
-)
+from views.components import build_default_role_values, edit_view_from_interaction
+from views.context import ViewContext
+from views.formatting import require_positive_int
+from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR, defer_and_authorize_caller_interaction
 from views.roster import MAX_ROSTER_SELECT_OPTIONS, CharacterRosterEntry, CharacterRosterView
 from views.user_characters.character_view import CharacterRosterSelect
 from views.user_characters.formatting import (

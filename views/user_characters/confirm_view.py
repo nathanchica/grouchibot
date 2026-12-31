@@ -15,17 +15,15 @@ from services.user_characters.types import (
 )
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
-from views.common import (
+from views.components import edit_view_from_interaction, safe_edit_layout_view
+from views.context import ViewContext, ViewContextMixin
+from views.formatting import sanitize_db_error_message
+from views.interaction_auth import (
     CALLER_ONLY_CONTROL_ERROR,
     CALLER_ONLY_USER_CONTROL_ERROR,
-    ViewContext,
-    ViewContextMixin,
     authorize_caller_interaction,
     defer_and_authorize_admin_interaction,
     defer_and_authorize_caller_interaction,
-    edit_view_from_interaction,
-    safe_edit_layout_view,
-    sanitize_db_error_message,
 )
 from views.user_characters.character_view import build_character_profile_items
 from views.user_characters.formatting import (

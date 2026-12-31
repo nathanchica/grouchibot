@@ -54,7 +54,7 @@ from utils.metrics import (
     observe_latency_ms,
 )
 from utils.text import escape_discord_text
-from views.common import format_user_restriction_notice
+from views.formatting import format_user_restriction_notice
 
 logger = logging.getLogger("grouchibot")
 

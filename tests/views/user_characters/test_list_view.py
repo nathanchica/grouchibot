@@ -14,8 +14,10 @@ from services.classicrank.types import ClassicRankLookupResult, ClassicRankLooku
 from services.common import BlockedRoleRestriction, TimeoutRestriction
 from services.user_characters.types import ServerCharacterEntry, ServerCharactersSnapshot
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR
-from views import common as common_views
-from views.common import CALLER_ONLY_USER_CONTROL_ERROR, ViewContext, format_timeout_notice
+from views import interaction_auth
+from views.context import ViewContext
+from views.formatting import format_timeout_notice
+from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR
 from views.roster import (
     MAX_ROSTER_SELECT_OPTIONS,
     CharacterRosterEntry,
@@ -405,7 +407,7 @@ async def test_server_characters_list_view_select_callback_and_guards(
 
         # Blocked role & timeout restrictions rejected via deferred ephemeral cleanup.
         monkeypatch.setattr(
-            common_views,
+            interaction_auth,
             "check_user_restriction",
             AsyncMock(return_value=BlockedRoleRestriction()),
         )
@@ -418,7 +420,7 @@ async def test_server_characters_list_view_select_callback_and_guards(
 
         expires_at = datetime(2026, 12, 16, 18, 0, tzinfo=UTC) + timedelta(hours=2)
         monkeypatch.setattr(
-            common_views,
+            interaction_auth,
             "check_user_restriction",
             AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
         )
@@ -431,7 +433,7 @@ async def test_server_characters_list_view_select_callback_and_guards(
         )
 
         # Authorized caller selects Char1 -> sends CharacterView publicly and resets list selection.
-        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+        monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
         lookup_result = ClassicRankLookupResult(
             character=ClassicRankCharacter(
                 world="windia",
@@ -499,7 +501,7 @@ async def test_server_characters_list_view_select_callback_and_guards(
             view.set_page(page=1)
             return None
 
-        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(side_effect=_flip_page_during_auth))
+        monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(side_effect=_flip_page_during_auth))
         race_inter = _make_interaction(user_id=222)
         select._values = ["0"]
         with patch(
@@ -512,7 +514,7 @@ async def test_server_characters_list_view_select_callback_and_guards(
 
         # Reset still runs in finally if followup.send raises.
         view.set_page(page=0)
-        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+        monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
         list_msg.edit.reset_mock()
         send_fail_inter = _make_interaction(user_id=222)
         send_fail_inter.followup.send = AsyncMock(side_effect=RuntimeError("send failed"))
@@ -627,7 +629,9 @@ async def test_server_characters_list_view_role_select_filtering_and_guards(
         assert view.selected_role_id is None
 
         # Blocked role & timeout restrictions rejected via deferred ephemeral notice.
-        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=BlockedRoleRestriction()))
+        monkeypatch.setattr(
+            interaction_auth, "check_user_restriction", AsyncMock(return_value=BlockedRoleRestriction())
+        )
         blocked_inter = _make_interaction(user_id=222, guild=guild)
         role_select._values = [role_501]  # type: ignore[assignment]
         await role_select.callback(blocked_inter)  # type: ignore[arg-type]
@@ -637,7 +641,7 @@ async def test_server_characters_list_view_role_select_filtering_and_guards(
 
         expires_at = datetime(2026, 12, 16, 18, 0, tzinfo=UTC) + timedelta(hours=2)
         monkeypatch.setattr(
-            common_views,
+            interaction_auth,
             "check_user_restriction",
             AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
         )
@@ -651,7 +655,7 @@ async def test_server_characters_list_view_role_select_filtering_and_guards(
         assert view.selected_role_id is None
 
         # Selecting a role from page 2 filters via SnowflakeList, resets to page 0, and preserves header base.
-        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+        monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
         view.set_page(page=1)
         assert view.page == 1
 
@@ -789,7 +793,7 @@ async def test_server_characters_list_view_role_select_filtering_and_guards(
             view.disable_all()
             return None
 
-        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(side_effect=_timeout_during_auth))
+        monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(side_effect=_timeout_during_auth))
         race_inter = _make_interaction(user_id=222, guild=guild)
         role_select._values = [active_roles[502]]  # type: ignore[assignment]
         await role_select.callback(race_inter)  # type: ignore[arg-type]
@@ -991,7 +995,9 @@ async def test_server_characters_list_view_job_select_filtering_composition_and_
         assert view.selected_job_family is None
 
         # Blocked role & timeout restrictions rejected via deferred ephemeral notice.
-        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=BlockedRoleRestriction()))
+        monkeypatch.setattr(
+            interaction_auth, "check_user_restriction", AsyncMock(return_value=BlockedRoleRestriction())
+        )
         blocked_inter = _make_interaction(user_id=222, guild=guild)
         job_select._values = ["Warrior"]
         await job_select.callback(blocked_inter)  # type: ignore[arg-type]
@@ -1001,7 +1007,7 @@ async def test_server_characters_list_view_job_select_filtering_composition_and_
 
         expires_at = datetime(2026, 12, 16, 18, 0, tzinfo=UTC) + timedelta(hours=2)
         monkeypatch.setattr(
-            common_views,
+            interaction_auth,
             "check_user_restriction",
             AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
         )
@@ -1015,7 +1021,7 @@ async def test_server_characters_list_view_job_select_filtering_composition_and_
         assert view.selected_job_family is None
 
         # Filter by each family and verify exact matches (case-insensitive, trimmed, excludes blanks/unscanned/unknown).
-        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+        monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(return_value=None))
         expected_by_family: dict[str, list[str]] = {
             "Beginner": ["BegMain"],
             "Bowman": ["BowMain"],
@@ -1182,7 +1188,7 @@ async def test_server_characters_list_view_job_select_filtering_composition_and_
             view.disable_all()
             return None
 
-        monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(side_effect=_timeout_during_auth))
+        monkeypatch.setattr(interaction_auth, "check_user_restriction", AsyncMock(side_effect=_timeout_during_auth))
         race_inter = _make_interaction(user_id=222, guild=guild)
         job_select._values = ["Thief"]
         await job_select.callback(race_inter)  # type: ignore[arg-type]

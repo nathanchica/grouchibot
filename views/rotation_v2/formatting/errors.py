@@ -29,7 +29,7 @@ from services.rotation_v2.errors import (
     RotationV2ServiceError,
 )
 from utils.text import escape_discord_text, format_code_preview, format_discord_timestamp, format_english_list
-from views.common import format_validation_error_messages
+from views.formatting import format_validation_error_messages
 from views.rotation_v2.formatting.common import ROTATION_NO_LONGER_EXISTS_ERROR, format_rotation_time_range
 
 _ROTATION_ROLE_WARNING_MESSAGES: Final[dict[PartyRoleWarningCode, str]] = {

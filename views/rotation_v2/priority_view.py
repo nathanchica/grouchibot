@@ -16,16 +16,13 @@ from utils.interactions import send_ephemeral_notice
 from utils.text import escape_discord_text, normalize_single_line
 from utils.user import is_bot_or_system_user, lookup_guild_member, resolve_display_names
 from utils.validation import is_strict_int
-from views.common import (
+from views.components import edit_view_from_interaction, safe_edit_layout_view
+from views.context import ViewContext, ViewContextMixin
+from views.formatting import format_user_profile_link, sanitize_db_error_message
+from views.interaction_auth import (
     CALLER_ONLY_USER_CONTROL_ERROR,
-    ViewContext,
-    ViewContextMixin,
     authorize_caller_interaction,
     defer_and_authorize_caller_interaction,
-    edit_view_from_interaction,
-    format_user_profile_link,
-    safe_edit_layout_view,
-    sanitize_db_error_message,
 )
 from views.rotation_v2.common import (
     GuardedRotationViewMixin,

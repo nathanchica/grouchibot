@@ -6,14 +6,9 @@ import discord
 from services.availability.types import SaveAvailabilityResult, UserAvailabilityState
 from views.availability.formatting import AVAILABILITY_VIEW_TIMEOUT_SECONDS
 from views.availability.modals import AvailabilityModalKind, build_availability_modal
-from views.common import (
-    CALLER_ONLY_USER_CONTROL_ERROR,
-    ViewContext,
-    ViewContextMixin,
-    authorize_caller_interaction,
-    edit_view_from_interaction,
-    safe_edit_layout_view,
-)
+from views.components import edit_view_from_interaction, safe_edit_layout_view
+from views.context import ViewContext, ViewContextMixin
+from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR, authorize_caller_interaction
 
 # Maps each modal kind to `(button_label, heading, instruction)` so weekly and special launchers share one path.
 _LAUNCHER_COPY: Final[dict[AvailabilityModalKind, tuple[str, str, str]]] = {

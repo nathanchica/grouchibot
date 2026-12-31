@@ -17,7 +17,7 @@ from data.server_config.constants import DEFAULT_EMBED_COLOR
 from services.rotation_v2.constants import MAX_TEAM_SLOTS
 from utils.text import escape_discord_text, format_bounded_discord_text, format_discord_timestamp
 from utils.validation import is_strict_int
-from views.common import format_pagination_footer
+from views.formatting import format_pagination_footer
 
 ROTATION_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
 ROTATION_VIEW_TIMEOUT_SECONDS: Final[float] = 300.0

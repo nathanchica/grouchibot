@@ -28,7 +28,7 @@ from services.rotation_v2.queries import (
     RotationRosterPageResult,
 )
 from utils.text import escape_discord_text, format_bounded_discord_text, format_discord_timestamp
-from views.common import (
+from views.formatting import (
     MAX_USER_DISPLAY_NAME_LENGTH,
     format_user_display_name,
     format_user_profile_link,

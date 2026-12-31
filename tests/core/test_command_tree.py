@@ -27,7 +27,7 @@ from services.errors import (
 )
 from tests.factories import make_mock_guild, make_mock_interaction, make_timeout
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR
-from views.common import format_timeout_notice
+from views.formatting import format_timeout_notice
 
 
 async def test_command_tree_interaction_check_allows_blocks_and_handles_autocomplete():

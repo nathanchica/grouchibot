@@ -49,7 +49,7 @@ from utils.metrics import (
     increment_metric,
     set_target_metric_metadata,
 )
-from views.common import format_user_restriction_notice
+from views.formatting import format_user_restriction_notice
 
 logger = logging.getLogger("grouchibot")
 

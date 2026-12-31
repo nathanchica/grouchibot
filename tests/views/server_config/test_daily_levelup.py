@@ -12,7 +12,7 @@ from services.server_config.errors import ServerConfigError
 from tests.factories import make_daily_levelup_config, make_server_config
 from utils.constants import GENERIC_ERROR, SERVER_CONFIG_LOAD_ERROR
 from views.classicrank.levelup_image import DailyLevelUpRow
-from views.common import ViewContext
+from views.context import ViewContext
 from views.server_config import daily_levelup_controls as controls_mod
 from views.server_config import reset as reset_mod
 from views.server_config.daily_levelup_editor import DailyLevelupConfigEditView

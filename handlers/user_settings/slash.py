@@ -24,7 +24,7 @@ from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResu
 from utils.constants import GENERIC_ERROR
 from utils.interactions import edit_ephemeral_deferred_error, edit_original_view, ensure_interaction_deferred
 from utils.timezone import MAX_TIMEZONE_AUTOCOMPLETE_RESULTS
-from views.common import ViewContext
+from views.context import ViewContext
 from views.user_settings.clear_timezone_view import TimezoneClearConfirmView
 from views.user_settings.formatting import (
     format_timezone_autocomplete_label,

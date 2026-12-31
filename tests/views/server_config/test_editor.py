@@ -13,7 +13,8 @@ from services.server_config.errors import ServerConfigError
 from tests.factories import make_server_config
 from tests.views.helpers import make_mock_message, make_view_interaction
 from utils.constants import ADMIN_PERMISSION_ERROR, BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR, SERVER_CONFIG_LOAD_ERROR
-from views.common import ViewContext, format_timeout_notice
+from views.context import ViewContext
+from views.formatting import format_timeout_notice
 from views.server_config import editor as editor_module
 from views.server_config.editor import ServerConfigEditView
 from views.server_config.formatting import SERVER_CONFIG_SAVE_ERROR

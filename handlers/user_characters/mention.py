@@ -36,7 +36,7 @@ from services.user_characters.parser import (
 )
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import send_non_pinging_reply
-from views.common import ViewContext
+from views.context import ViewContext
 from views.roster import CharacterRosterView
 from views.user_characters.character_view import CharacterView
 from views.user_characters.confirm_view import CharacterRegisterConfirmView

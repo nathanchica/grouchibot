@@ -19,14 +19,12 @@ from services.rotation_v2.queries import RotationScheduleViewResult, get_rotatio
 from services.user_settings.actions import load_user_settings
 from utils.constants import GENERIC_ERROR
 from utils.interactions import DeferredNoticeMode, edit_ephemeral_deferred_error, send_ephemeral_notice
-from views.common import (
+from views.context import ViewContext, ViewContextMixin
+from views.formatting import format_select_option_text, sanitize_db_error_message
+from views.interaction_auth import (
     CALLER_ONLY_USER_CONTROL_ERROR,
-    ViewContext,
-    ViewContextMixin,
     defer_and_authorize_caller_interaction,
     defer_and_authorize_guild_user_interaction,
-    format_select_option_text,
-    sanitize_db_error_message,
 )
 from views.rotation_v2.formatting.common import (
     ROTATION_NO_LONGER_EXISTS_ERROR,
