@@ -1,6 +1,6 @@
 # GitHub Copilot Review Instructions
 
-This repository (`grouchibot`) is a Python 3.12 Discord bot using `discord.py`, SQLAlchemy async, Alembic, and PostgreSQL (Neon free tier, scale-to-zero compute), deployed as a single systemd process on a GCP `e2-micro` VM.
+This repository (`grouchibot`) is a Python 3.12 Discord bot using `discord.py`, SQLAlchemy async, Alembic, and PostgreSQL 15+, deployed as a single systemd process on a small Linux VM (1 to 2 GB RAM).
 
 See `docs/Architecture.md` for system flows.
 
@@ -11,7 +11,7 @@ See `docs/Architecture.md` for system flows.
 - **Keyword-only arguments:** Ruff enforces `PLR0917` (`max-positional-args = 2`) outside `tests/`. Functions taking more than 2 parameters intentionally use keyword-only `*`.
 - **Single-process caching:** The bot runs as a single process, so bounded in-memory TTL caches in `data/` are intentionally invalidated synchronously on commit. Do not recommend Redis or distributed cache invalidation.
 - **Cache read discipline:** Handlers and views use `use_cache=True`. Authoritative write pre-checks inside service locks intentionally re-read with `use_cache=False`.
-- **Neon scale-to-zero & latency guards:** Minimal background polling and the `1.25s` `run_autocomplete_lookup` guard are intentional to allow DB suspend and stay within Discord's 3-second autocomplete window.
+- **Scale-to-zero & latency guards:** Minimal background polling and the `1.25s` `run_autocomplete_lookup` guard are intentional to stay compatible with scale-to-zero PostgreSQL providers (such as Neon) and within Discord's 3-second autocomplete window.
 - **Typed service errors & exhaustive formatters:** `services/` raises typed `ServiceError` subclasses with `StrEnum` error codes (never user-facing message strings). `views/*/formatting.py` formats them with exhaustive `match` + `assert_never`.
 - **Direct imports only:** Avoid pass-through re-export shims (`from x import y as y`). Callers import directly from canonical defining modules.
 - **Code ordering:** Files generally follow bottom-up order (docstring/imports, constants, types, helpers, public functions, public classes; inside classes: constants/attributes, `__init__`/dunders, private helpers, public methods).

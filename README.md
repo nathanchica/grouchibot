@@ -1,6 +1,6 @@
 # grouchibot
 
-A simple Python Discord bot with various features
+A Python Discord bot for fame tracking, parties, availability schedules, and character lists.
 
 ## Features
 
@@ -29,13 +29,13 @@ Commands are available as slash commands (`/`) and `@grouchibot` mention command
 
 ### Technical Features
 
-- **Modular Cog & View Architecture**: Slash and mention commands are organized in `cogs/`, interactive Discord Views in `views/`, and database persistence in `data/` (PostgreSQL 15+ + SQLAlchemy + Alembic).
-- **Atomic PostgreSQL Persistence & Debounced Edits**: Uses SQLAlchemy async transactions (`data/`), Alembic migrations (`data/migrations/`), persistent `fame_messages` tracking, partial unique indexing on `fame_transactions` (`(server_id, source, source_id, giver_id, receiver_id)` and `idempotency_key`) to enforce one-time per-user fame actions, and per-message async debouncing for live reaction-count message edits.
+- **Modular Cog & View Architecture**: Slash and mention commands live in `cogs/`, interactive Discord Views in `views/`, and persistence in `data/`.
+- **Atomic PostgreSQL Persistence & Debounced Edits**: Uses SQLAlchemy async transactions and Alembic migrations (PostgreSQL 15+) in `data/`. Persistent `fame_messages` tracking and partial unique indexes on `fame_transactions` (`(server_id, source, source_id, giver_id, receiver_id)` and `idempotency_key`) enforce one-time per-user fame actions, while per-message async debouncing batches live reaction-count message edits.
 - **Pillow Fame Board & Group Avatar Graphics**: Concurrently downloads, caches, and renders circular RGBA avatars (`utils/avatars.py`) and paginated fame board table graphics (`views/fame/board_image.py`) in worker threads.
-- **In-Memory Caching**: Preloads authoritative server configurations and active user timeouts into memory at startup (with per-server locked write-through on mutations and fallback single-server reload on ambiguous commits), uses `AsyncTTLCache` in `data/` and `utils/avatars.py` for personal user settings, user availability, user characters, ClassicRank, and avatar PNGs, and uses `async-lru` in `utils/` for Discord user/webhook bot checks and display names (alongside `bot.cached_messages` lookups to minimize REST calls).
-- **On-Demand Slash Command Sync**: Fast bot startup with rate-limit protection using `sync.py`.
-- **Hot Reloading**: Fast local development via `dev.py`.
-- **On-Demand Testing, Deployment & Docs Publishing**: Commenting `!run-tests` on an open PR (publishes a `ci/run-tests` commit status), or `!deploy` (optionally `!deploy --sync` for global slash command sync) or `!publish-docs` on a PR merged into `main` (or triggering `workflow_dispatch`), runs GitHub Actions; CI runs execute Ruff lint/format checks, Pyright type checks, and `pytest`, `!deploy` requires `ci/run-tests` to have passed on the PR head commit and re-runs CI on `main` before deploying over SSH to the GCP systemd service via `scripts/deploy.sh`, and workflows comment back on the PR with the result (see the [Deployment Guide](docs/Deployment.md)).
+- **In-Memory Caching**: Preloads authoritative server configs and active user timeouts at startup, with per-server locked write-through on mutations and single-server reload on ambiguous commits. Uses `AsyncTTLCache` in `data/` and `utils/avatars.py` for user settings, availability, characters, ClassicRank, and avatar PNGs. Uses `async-lru` in `utils/` for Discord user/webhook bot checks and display names (alongside `bot.cached_messages` lookups to cut REST calls).
+- **On-Demand Slash Command Sync**: Sync slash commands via `sync.py` to keep startup fast and avoid Discord rate limits.
+- **Hot Reloading**: Auto-restart on code edits during local development via `dev.py`.
+- **On-Demand Testing, Deployment & Docs Publishing**: GitHub Actions handles `!run-tests` on open PRs (publishing `ci/run-tests`), plus `!deploy` (with optional `--sync`) and `!publish-docs` on merged PRs or via `workflow_dispatch`. CI runs Ruff lint/format checks, Pyright, and `pytest`. `!deploy` requires `ci/run-tests` to pass on the PR head commit, re-runs CI on `main`, deploys over SSH via `scripts/deploy.sh`, and comments back on the PR (see the [Deployment Guide](docs/Deployment.md)).
 - **Runtime, Deployment & Health Alerting**: Sends deduplicated, rate-limited Discord webhook notifications via `ALERT_WEBHOOK_URL` on unexpected runtime errors (`utils/alerting.py`), if a `main` deploy workflow fails (`.github/workflows/deploy.yml`), or if VM health checks (`scripts/health_alert.sh`) detect service stops/restarts, kernel OOM kills, or RAM/swap/disk threshold breaches.
 
 ## Setup & Running
@@ -121,11 +121,11 @@ See the [Server Configuration Guide](docs/ServerConfig.md) for all available com
 
 ## Deployment
 
-Automated CI checks (`ruff` + `pyright` + `pytest`) and SSH deployments to the GCP `e2-micro` systemd service ([grouchibot.service](grouchibot.service)) are configured via GitHub Actions. See the [Deployment Guide](docs/Deployment.md) for one-time VM and GitHub secret setup.
+Automated CI checks (`ruff` + `pyright` + `pytest`) and SSH deployments to a Linux systemd service ([grouchibot.service](grouchibot.service)) are configured via GitHub Actions. See the [Deployment Guide](docs/Deployment.md) for a reference VM setup (GCP Always Free example) and GitHub secret configuration.
 
 ## Development & Code Quality
 
-This project uses **[Ruff](https://docs.astral.sh/ruff/)** for linting/formatting, **[Pyright](https://github.com/microsoft/pyright)** for static type checking (configured in `pyproject.toml`), and **[pre-commit](https://pre-commit.com/)** to trigger checks automatically before git commits and pushes (Pyright runs on `pre-push`).
+This project uses [Ruff](https://docs.astral.sh/ruff/) for linting and formatting, [Pyright](https://github.com/microsoft/pyright) for static type checking (configured in `pyproject.toml`), and [pre-commit](https://pre-commit.com/) to run checks before commits and pushes (Pyright runs on `pre-push`).
 
 Whenever you want to run checks manually:
 
