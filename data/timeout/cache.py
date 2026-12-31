@@ -7,7 +7,8 @@ from typing import Final
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.client import ClientCacheScope
-from data.common.cache import AuthoritativeCache
+from data.common.cache import AuthoritativeCache, ScopedGlobalMutation
+from data.common.cache_mutations import run_cached_global_transaction, update_through_cache
 from data.common.retry import run_read
 from data.common.validators import ensure_utc_datetime
 from data.metrics.constants import MetricName, MetricUserType
@@ -47,6 +48,40 @@ def _default_timeouts_entry(server_id: int) -> _ServerTimeoutsEntry:
 
 def _is_default_timeouts_entry(entry: _ServerTimeoutsEntry) -> bool:
     return not entry.timeouts and _loaded_at is not None and entry.loaded_at <= _loaded_at
+
+
+def _with_user_timeout(current: _ServerTimeoutsEntry, *, timeout: UserTimeout) -> _ServerTimeoutsEntry:
+    updated = dict(current.timeouts)
+    updated[timeout.user_id] = clone_user_timeout(timeout=timeout)
+    return _ServerTimeoutsEntry(loaded_at=current.loaded_at, timeouts=updated)
+
+
+def _without_user_timeout(current: _ServerTimeoutsEntry, *, user_id: int) -> _ServerTimeoutsEntry | None:
+    if user_id not in current.timeouts:
+        return None
+    remaining = {uid: item for uid, item in current.timeouts.items() if uid != user_id}
+    return _ServerTimeoutsEntry(
+        loaded_at=current.loaded_at,
+        timeouts=remaining or _EMPTY_TIMEOUTS,
+    )
+
+
+def _prune_expired_timeouts_entry(
+    entry: _ServerTimeoutsEntry,
+    *,
+    resolved_curr_time: datetime,
+) -> tuple[_ServerTimeoutsEntry | None, int]:
+    remaining = {uid: item for uid, item in entry.timeouts.items() if item.expires_at > resolved_curr_time}
+    removed = len(entry.timeouts) - len(remaining)
+    if removed == 0:
+        return None, 0
+    return (
+        _ServerTimeoutsEntry(
+            loaded_at=max(entry.loaded_at, resolved_curr_time),
+            timeouts=remaining or _EMPTY_TIMEOUTS,
+        ),
+        removed,
+    )
 
 
 _user_timeout_cache: AuthoritativeCache[int, _ServerTimeoutsEntry] = AuthoritativeCache(
@@ -155,13 +190,11 @@ def put_cached_user_timeout(
     scope: ClientCacheScope | None = None,
 ) -> bool:
     """Updates an authoritative or already-cached fallback server timeout map with `timeout`."""
-
-    def _apply(current: _ServerTimeoutsEntry) -> _ServerTimeoutsEntry:
-        updated = dict(current.timeouts)
-        updated[timeout.user_id] = clone_user_timeout(timeout=timeout)
-        return _ServerTimeoutsEntry(loaded_at=current.loaded_at, timeouts=updated)
-
-    return _user_timeout_cache.update_if_cached(timeout.server_id, updater=_apply, scope=scope)
+    return _user_timeout_cache.update_if_cached(
+        timeout.server_id,
+        updater=lambda current: _with_user_timeout(current, timeout=timeout),
+        scope=scope,
+    )
 
 
 def delete_cached_user_timeout(
@@ -171,17 +204,11 @@ def delete_cached_user_timeout(
     scope: ClientCacheScope | None = None,
 ) -> bool:
     """Removes `user_id` from an authoritative or already-cached fallback server timeout map."""
-
-    def _apply(current: _ServerTimeoutsEntry) -> _ServerTimeoutsEntry | None:
-        if user_id not in current.timeouts:
-            return None
-        remaining = {uid: item for uid, item in current.timeouts.items() if uid != user_id}
-        return _ServerTimeoutsEntry(
-            loaded_at=current.loaded_at,
-            timeouts=remaining or _EMPTY_TIMEOUTS,
-        )
-
-    return _user_timeout_cache.update_if_cached(server_id, updater=_apply, scope=scope)
+    return _user_timeout_cache.update_if_cached(
+        server_id,
+        updater=lambda current: _without_user_timeout(current, user_id=user_id),
+        scope=scope,
+    )
 
 
 def peek_cached_expired_user_timeouts(
@@ -212,15 +239,9 @@ def prune_cached_expired_user_timeouts(
 
     def _prune_entry(entry: _ServerTimeoutsEntry) -> _ServerTimeoutsEntry | None:
         nonlocal pruned
-        remaining = {uid: item for uid, item in entry.timeouts.items() if item.expires_at > resolved_curr_time}
-        removed = len(entry.timeouts) - len(remaining)
-        if removed == 0:
-            return None
+        updated, removed = _prune_expired_timeouts_entry(entry, resolved_curr_time=resolved_curr_time)
         pruned += removed
-        return _ServerTimeoutsEntry(
-            loaded_at=max(entry.loaded_at, resolved_curr_time),
-            timeouts=remaining or _EMPTY_TIMEOUTS,
-        )
+        return updated
 
     _user_timeout_cache.transform_active_entries(updater=_prune_entry, scope=scope)
     return pruned
@@ -242,32 +263,63 @@ def clear_user_timeout_cache(*, scope: ClientCacheScope | None = None) -> None:
         _loaded_at = None
 
 
-async def run_user_timeout_mutation[R](
+async def save_user_timeout_through_cache(
     *,
     server_id: int,
-    operation: Callable[[AsyncSession], Awaitable[R]],
-    on_commit: Callable[[R, ClientCacheScope], object],
+    operation: Callable[[AsyncSession], Awaitable[UserTimeout]],
     idempotent: bool = False,
-) -> R:
-    """Serializes a `server_id` timeout transaction and writes through or invalidates on commit ambiguity."""
-    return await _user_timeout_cache.run_mutation(
+) -> UserTimeout:
+    """Serializes a `server_id` timeout upsert and updates the cached server timeout map on commit."""
+    return await update_through_cache(
+        _user_timeout_cache,
         server_id,
         operation=operation,
-        on_commit=on_commit,
+        updater=lambda current, saved: _with_user_timeout(current, timeout=saved),
         idempotent=idempotent,
     )
 
 
-async def run_user_timeout_global_mutation[R](
+async def delete_user_timeout_through_cache[R](
     *,
+    server_id: int,
+    user_id: int,
     operation: Callable[[AsyncSession], Awaitable[R]],
-    on_commit: Callable[[R, ClientCacheScope], bool],
     idempotent: bool = False,
 ) -> R:
-    """Runs a cross-server timeout transaction, invalidating servers touched by concurrent mutations on prune."""
-    return await _user_timeout_cache.run_global_mutation(
+    """Serializes a `server_id` timeout deletion and removes `user_id` from cache on commit."""
+    return await update_through_cache(
+        _user_timeout_cache,
+        server_id,
         operation=operation,
-        on_commit=on_commit,
+        updater=lambda current, _deleted: _without_user_timeout(current, user_id=user_id),
+        idempotent=idempotent,
+    )
+
+
+async def prune_expired_user_timeouts_through_cache(
+    *,
+    curr_time: datetime,
+    operation: Callable[[AsyncSession], Awaitable[int]],
+    idempotent: bool = False,
+) -> int:
+    """Runs a cross-server prune transaction and removes expired cached entries when rows are deleted."""
+    resolved_curr_time = ensure_utc_datetime(curr_time)
+
+    def _on_commit(deleted_count: int, tx: ScopedGlobalMutation[int, _ServerTimeoutsEntry]) -> bool:
+        if deleted_count <= 0:
+            return False
+        tx.transform_active_entries(
+            updater=lambda entry: _prune_expired_timeouts_entry(
+                entry,
+                resolved_curr_time=resolved_curr_time,
+            )[0]
+        )
+        return True
+
+    return await run_cached_global_transaction(
+        _user_timeout_cache,
+        operation=operation,
+        on_commit=_on_commit,
         on_ambiguous_error=lambda scope: clear_user_timeout_cache(scope=scope),
         idempotent=idempotent,
     )

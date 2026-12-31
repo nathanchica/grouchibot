@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.client import ClientCacheScope
 from data.common.cache import AuthoritativeCache
+from data.common.cache_mutations import delete_through_cache, save_through_cache
 from data.common.retry import run_read
 from data.metrics.constants import MetricName, MetricUserType
 from data.server_config import executors
@@ -140,17 +141,32 @@ def clear_server_config_cache(*, scope: ClientCacheScope | None = None) -> None:
     _server_config_cache.clear(scope=scope)
 
 
-async def run_server_config_mutation[R](
+async def save_server_config_through_cache(
+    *,
+    server_id: int,
+    operation: Callable[[AsyncSession], Awaitable[ServerConfig]],
+    idempotent: bool = False,
+) -> ServerConfig:
+    """Serializes a `server_id` config upsert and stores a detached clone on commit."""
+    return await save_through_cache(
+        _server_config_cache,
+        server_id,
+        operation=operation,
+        to_cache_value=lambda saved: clone_server_config(config=saved),
+        idempotent=idempotent,
+    )
+
+
+async def delete_server_config_through_cache[R](
     *,
     server_id: int,
     operation: Callable[[AsyncSession], Awaitable[R]],
-    on_commit: Callable[[R, ClientCacheScope], object],
     idempotent: bool = False,
 ) -> R:
-    """Serializes a `server_id` config transaction and writes through or invalidates on commit ambiguity."""
-    return await _server_config_cache.run_mutation(
+    """Serializes a `server_id` config deletion and reverts cache to default on commit."""
+    return await delete_through_cache(
+        _server_config_cache,
         server_id,
         operation=operation,
-        on_commit=on_commit,
         idempotent=idempotent,
     )

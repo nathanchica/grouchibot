@@ -2,15 +2,12 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.client import ClientCacheScope
 from data.common.validators import CurrTimeInput
 from data.timeout import executors
 from data.timeout.cache import (
-    delete_cached_user_timeout,
-    prune_cached_expired_user_timeouts,
-    put_cached_user_timeout,
-    run_user_timeout_global_mutation,
-    run_user_timeout_mutation,
+    delete_user_timeout_through_cache,
+    prune_expired_user_timeouts_through_cache,
+    save_user_timeout_through_cache,
 )
 from data.timeout.models import UserTimeout
 from data.timeout.validators import DeleteUserTimeoutInput, UpdateUserTimeoutInput
@@ -43,10 +40,9 @@ async def handle_update_user_timeout(
             curr_time=params.curr_time,
         )
 
-    return await run_user_timeout_mutation(
+    return await save_user_timeout_through_cache(
         server_id=params.server_id,
         operation=_write,
-        on_commit=lambda saved, scope: put_cached_user_timeout(timeout=saved, scope=scope),
         idempotent=True,
     )
 
@@ -75,14 +71,10 @@ async def handle_delete_user_timeout(
             include_expired=params.include_expired,
         )
 
-    return await run_user_timeout_mutation(
+    return await delete_user_timeout_through_cache(
         server_id=params.server_id,
+        user_id=params.user_id,
         operation=_write,
-        on_commit=lambda _deleted, scope: delete_cached_user_timeout(
-            server_id=params.server_id,
-            user_id=params.user_id,
-            scope=scope,
-        ),
     )
 
 
@@ -96,13 +88,7 @@ async def handle_delete_expired_user_timeouts(*, curr_time: datetime) -> int:
             curr_time=params.curr_time,
         )
 
-    def _on_commit(deleted_count: int, scope: ClientCacheScope) -> bool:
-        if deleted_count <= 0:
-            return False
-        prune_cached_expired_user_timeouts(curr_time=params.curr_time, scope=scope)
-        return True
-
-    return await run_user_timeout_global_mutation(
+    return await prune_expired_user_timeouts_through_cache(
+        curr_time=params.curr_time,
         operation=_write,
-        on_commit=_on_commit,
     )

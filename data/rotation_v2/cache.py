@@ -1,6 +1,5 @@
 """Authoritative in-memory cache for rotation v2 channel-to-rotation bindings."""
 
-import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from types import MappingProxyType
@@ -8,7 +7,8 @@ from typing import Final, Literal
 from uuid import UUID
 
 from data.client import ClientCacheScope
-from data.common.cache import AuthoritativeCache
+from data.common.cache import AuthoritativeCache, ScopedKeyMutation
+from data.common.cache_mutations import invoke_ambiguous_error_safely, run_serialized_cache_mutation
 from data.common.retry import format_operation_name
 from data.metrics.constants import MetricName, MetricUserType
 from data.rotation_v2.constants import RotationStatus
@@ -26,7 +26,6 @@ from data.rotation_v2.uow import (
 )
 from utils.metrics import increment_metric
 
-logger = logging.getLogger("grouchibot.data.rotation_v2.cache")
 _EMPTY_CHANNEL_BINDINGS: Final[Mapping[int, CachedRotationChannelBinding]] = MappingProxyType({})
 
 
@@ -335,24 +334,24 @@ class RotationChannelCache:
         effective_factory = uow_factory if uow_factory is not None else self._uow_factory
         resolved_name = format_operation_name(operation, operation_name=operation_name)
 
-        def _on_outcome(outcome: UowRetryOutcome[R], scope: ClientCacheScope) -> None:
+        def _on_outcome(
+            outcome: UowRetryOutcome[R],
+            tx: ScopedKeyMutation[int, Mapping[int, CachedRotationChannelBinding]],
+        ) -> None:
             if outcome.committed:
-                on_commit(outcome.value, scope)
+                on_commit(outcome.value, tx.scope)
                 return
             if outcome.had_ambiguous_commit:
                 # An earlier retry attempt committed or failed ambiguously before a later attempt
                 # returned cleanly without committing, so cached state can no longer be trusted.
-                self._cache.invalidate(server_id, scope=scope)
-                if on_ambiguous_error is not None:
-                    try:
-                        on_ambiguous_error(scope)
-                    except Exception:
-                        logger.warning(
-                            "Failed to run rotation v2 on_ambiguous_error callback",
-                            exc_info=True,
-                        )
+                tx.invalidate()
+                invoke_ambiguous_error_safely(
+                    on_ambiguous_error=on_ambiguous_error,
+                    scope=tx.scope,
+                )
 
-        outcome = await self._cache.run_serialized_mutation(
+        outcome = await run_serialized_cache_mutation(
+            self._cache,
             server_id,
             runner=lambda: run_uow_with_retry_outcome(
                 operation,
