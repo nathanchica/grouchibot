@@ -45,6 +45,7 @@ Commands flow strictly through `cogs/` -> `handlers/` -> `services/` + `views/` 
 ## Repo Lint & Code Conventions
 
 - Enforced in `pyproject.toml`: Python 3.12 target, 120-char line length, and `PLR0917` (`max-positional-args = 2`) outside `tests/`. Use keyword-only `*` for functions taking more than 2 parameters.
+- Prefer `@dataclass(frozen=True, slots=True, kw_only=True)` over positional tuples or `NamedTuple` for composite keys and multi-field return values (especially 3+ fields, repeated types, or values passed across functions). Keep plain `tuple` for immutable homogeneous sequences (`tuple[T, ...]`) and obvious local pairs.
 - If adding a new top-level package, add it to `[tool.ruff.lint.isort].known-first-party` in `pyproject.toml`.
 
 ## Testing Conventions

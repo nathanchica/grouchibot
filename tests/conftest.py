@@ -7,8 +7,8 @@ from data.server_config.cache import clear_server_config_cache
 from data.timeout.cache import clear_user_timeout_cache
 from handlers.rotation_v2.roles import clear_rotation_role_meta_locks
 from handlers.rotation_v2.runtime import clear_rotation_v2_runtime
-from services.classicrank.actions import clear_classicrank_caches
 from services.classicrank.client import close_classicrank_client
+from services.classicrank.lookup_cache import clear_classicrank_caches
 from services.party.scheduler import set_party_expiration_scheduler
 from services.rotation_hooks import clear_rotation_hook_listeners
 from services.rotation_v2.sticky import clear_sticky_board_store

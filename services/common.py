@@ -370,6 +370,34 @@ async def check_user_restriction(
     return None
 
 
+async def check_user_timeout_only(
+    *,
+    guild_id: int | None,
+    user: object,
+    timeout: float | None = None,
+    log_timeout_as_warning: bool = False,
+) -> TimeoutRestriction | None:
+    """Checks whether `user` has an active timeout in `guild_id`, bypassing server blocked roles.
+
+    Returns None outside a guild or when no timeout is active.
+    Raises TimeoutLookupError on lookup failure or RestrictionVerificationError on an invalid user ID.
+    """
+    if guild_id is None:
+        return None
+
+    user_id = _extract_restriction_user_id(user=user)
+    timeout_lookup_timeout = DEFAULT_TIMEOUT_LOOKUP_SECONDS if timeout is None else timeout
+    active_timeout = await _fetch_active_timeout_for_restriction(
+        guild_id=guild_id,
+        user_id=user_id,
+        timeout=timeout_lookup_timeout,
+        log_timeout_as_warning=log_timeout_as_warning,
+    )
+    if active_timeout is not None:
+        return TimeoutRestriction(expires_at=active_timeout.expires_at)
+    return None
+
+
 async def get_embed_color(*, guild_id: int | None) -> int:
     """Returns the configured embed hex color for `guild_id`, or the default color."""
     if guild_id is None:

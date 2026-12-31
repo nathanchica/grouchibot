@@ -35,6 +35,7 @@ from utils.duration import DurationErrorCode, DurationErrorContext
 from utils.interactions import DeferredNoticeMode
 from views import common as common_views
 from views.common import (
+    CALLER_ONLY_APPLICANT_CONTROL_ERROR,
     CALLER_ONLY_CONTROL_ERROR,
     MAX_DISCORD_ALLOWED_USER_MENTIONS,
     MAX_USER_DISPLAY_NAME_LENGTH,
@@ -42,14 +43,21 @@ from views.common import (
     ViewContextMixin,
     authorize_admin_interaction,
     authorize_admin_server_config,
+    authorize_applicant_interaction,
     authorize_caller_interaction,
     authorize_guild_user_interaction,
+    authorize_shared_admin_interaction,
+    authorize_shared_admin_server_config,
     build_paginated_card_items,
     build_user_allowed_mentions,
     defer_and_authorize_admin_interaction,
     defer_and_authorize_admin_server_config,
+    defer_and_authorize_applicant_interaction,
     defer_and_authorize_caller_interaction,
     defer_and_authorize_guild_user_interaction,
+    defer_and_authorize_shared_admin_interaction,
+    defer_and_authorize_shared_admin_server_config,
+    edit_view_from_interaction,
     format_duration_error,
     format_pagination_footer,
     format_select_option_text,
@@ -60,6 +68,7 @@ from views.common import (
     format_validation_error_messages,
     precheck_interaction_guild_caller,
     require_positive_int,
+    safe_edit_layout_view,
     sanitize_db_error_message,
     send_modal_validation_error_notice,
 )
@@ -977,3 +986,333 @@ async def test_send_modal_validation_error_notice(
             rec.levelno == logging.ERROR and "Unexpected validation error submitting modal DemoModal" in rec.message
             for rec in caplog.records
         )
+
+
+async def test_authorize_applicant_and_defer_helpers_bypass_blocklist_and_enforce_timeout_and_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from data.metrics.constants import MetricName, MetricUserType
+    from data.metrics.types import FlushUsageMetricsResult
+    from utils.metrics import MetricsCollector, set_metrics_collector
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    notices: list[str] = []
+
+    async def fake_send_notice(*, interaction: object, message: str) -> None:
+        notices.append(message)
+
+    monkeypatch.setattr(utils_interactions, "send_ephemeral_notice", fake_send_notice)
+    mock_full_restriction = AsyncMock(return_value=BlockedRoleRestriction())
+    monkeypatch.setattr(common_views, "check_user_restriction", mock_full_restriction)
+
+    # DM and wrong-applicant checks fail synchronously before any defer or timeout lookup.
+    dm_ix = _make_interaction(guild_id=None, user_id=10)
+    assert await defer_and_authorize_applicant_interaction(interaction=dm_ix, applicant_user_id=10) is False  # type: ignore[arg-type]
+    dm_ix.response.defer.assert_not_awaited()
+
+    wrong_ix = _make_interaction(guild_id=1, user_id=99)
+    wrong_ix.type = discord.InteractionType.component
+    wrong_ix.extras = {}
+    assert await defer_and_authorize_applicant_interaction(interaction=wrong_ix, applicant_user_id=10) is False  # type: ignore[arg-type]
+    wrong_ix.response.defer.assert_not_awaited()
+
+    # Lookup error returns GENERIC_ERROR.
+    monkeypatch.setattr(common_views, "check_user_timeout_only", AsyncMock(side_effect=TimeoutLookupError("down")))
+    err_ix = _make_interaction(guild_id=1, user_id=10)
+    assert await authorize_applicant_interaction(interaction=err_ix, applicant_user_id=10) is False  # type: ignore[arg-type]
+
+    # Active timeout blocks applicant and records UI_INTERACTION_RESTRICTED.
+    expires_at = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr(
+        common_views,
+        "check_user_timeout_only",
+        AsyncMock(return_value=TimeoutRestriction(expires_at=expires_at)),
+    )
+    to_ix = _make_interaction(guild_id=1, user_id=10)
+    to_ix.type = discord.InteractionType.component
+    to_ix.extras = {}
+    assert await authorize_applicant_interaction(interaction=to_ix, applicant_user_id=10) is False  # type: ignore[arg-type]
+
+    # Undeferred applicant check omits timeout= kwarg and succeeds with UI modal metric.
+    undeferred_check = AsyncMock(return_value=None)
+    monkeypatch.setattr(common_views, "check_user_timeout_only", undeferred_check)
+    ok_ix = _make_interaction(guild_id=1, user_id=10)
+    ok_ix.type = discord.InteractionType.modal_submit
+    ok_ix.extras = {}
+    assert await authorize_applicant_interaction(interaction=ok_ix, applicant_user_id=10) is True  # type: ignore[arg-type]
+    assert undeferred_check.await_args is not None
+    assert "timeout" not in undeferred_check.await_args.kwargs
+
+    # Deferred check with applicant_user_id=None allows any guild user, defers first, and uses cold-start timeout.
+    events: list[str] = []
+
+    async def recording_check(**kwargs: object) -> None:
+        events.append("check")
+        assert kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
+
+    deferred_ix = _make_interaction(guild_id=1, user_id=777)
+    deferred_ix.type = discord.InteractionType.component
+    deferred_ix.extras = {}
+    orig_defer = deferred_ix.response.defer
+
+    async def recording_defer(*args: object, **kwargs: object) -> None:
+        events.append("defer")
+        await orig_defer(*args, **kwargs)
+
+    deferred_ix.response.defer = AsyncMock(side_effect=recording_defer)
+    monkeypatch.setattr(common_views, "check_user_timeout_only", AsyncMock(side_effect=recording_check))
+    assert (
+        await defer_and_authorize_applicant_interaction(
+            interaction=deferred_ix,  # type: ignore[arg-type]
+            deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+        )
+        is True
+    )
+    assert events == ["defer", "check"]
+    orig_defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+
+    # Already-deferred wrong-caller routes notice via edit_original_response without double deferring.
+    done_wrong_ix = _make_interaction(guild_id=1, user_id=99)
+    done_wrong_ix.response.is_done.return_value = True
+    assert (
+        await defer_and_authorize_applicant_interaction(
+            interaction=done_wrong_ix,  # type: ignore[arg-type]
+            applicant_user_id=10,
+            deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+        )
+        is False
+    )
+    done_wrong_ix.response.defer.assert_not_awaited()
+    assert done_wrong_ix.edit_original_response.await_args.kwargs["content"] == CALLER_ONLY_APPLICANT_CONTROL_ERROR
+
+    mock_full_restriction.assert_not_awaited()
+    assert notices == [
+        GUILD_ONLY_ERROR,
+        CALLER_ONLY_APPLICANT_CONTROL_ERROR,
+        GENERIC_ERROR,
+        format_timeout_notice(expires_at=expires_at),
+    ]
+
+    await collector.flush_once()
+    assert flush_mock.await_args is not None
+    counters, actors, _ = flush_mock.await_args.args
+    counter_map = {(c.metric_key, c.user_type): c.delta for c in counters}
+    assert counter_map[(MetricName.UI_INTERACTION_CALLER_DENIED, MetricUserType.UNKNOWN)] == 2
+    assert counter_map[(MetricName.UI_INTERACTION_RESTRICTED, MetricUserType.UNKNOWN)] == 1
+    assert counter_map[(MetricName.UI_MODAL_SUBMITTED, MetricUserType.UNKNOWN)] == 1
+    assert counter_map[(MetricName.UI_COMPONENT_INVOKED, MetricUserType.UNKNOWN)] == 1
+    assert {a.user_id for a in actors} == {10, 777}
+
+
+async def test_shared_admin_authorization_helpers_allow_any_unrestricted_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from data.metrics.constants import MetricName, MetricUserType
+    from data.metrics.types import FlushUsageMetricsResult
+    from utils.metrics import MetricsCollector, set_metrics_collector
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    notices: list[str] = []
+
+    async def fake_send_notice(*, interaction: object, message: str) -> None:
+        notices.append(message)
+
+    monkeypatch.setattr(utils_interactions, "send_ephemeral_notice", fake_send_notice)
+
+    # DM rejected without defer.
+    dm_ix = _make_interaction(guild_id=None, user_id=50)
+    assert await defer_and_authorize_shared_admin_server_config(interaction=dm_ix) is None  # type: ignore[arg-type]
+    dm_ix.response.defer.assert_not_awaited()
+
+    # Restricted user (blocked role) rejected before admin lookup.
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=BlockedRoleRestriction()))
+    mock_admin = AsyncMock()
+    monkeypatch.setattr(common_views, "authorize_server_admin", mock_admin)
+    blocked_ix = _make_interaction(guild_id=123, user_id=50)
+    assert await authorize_shared_admin_interaction(interaction=blocked_ix) is False  # type: ignore[arg-type]
+    mock_admin.assert_not_awaited()
+
+    # Non-admin, DB error, and unexpected error return appropriate notices.
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    admin_ix = _make_interaction(guild_id=123, user_id=50)
+
+    monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(side_effect=AdminPermissionError()))
+    assert await authorize_shared_admin_server_config(interaction=admin_ix) is None  # type: ignore[arg-type]
+
+    monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(side_effect=DatabaseUnavailableError("down")))
+    assert await authorize_shared_admin_server_config(interaction=admin_ix) is None  # type: ignore[arg-type]
+
+    monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(side_effect=RuntimeError("corrupt")))
+    assert await authorize_shared_admin_server_config(interaction=admin_ix) is None  # type: ignore[arg-type]
+
+    # Defer-then-authorize works for any admin user ID with cold-start timeout and records ADMIN metrics.
+    admin_cfg = make_server_config(server_id=123, admin_role_ids=[999])
+    events: list[str] = []
+
+    async def recording_check(**kwargs: object) -> None:
+        events.append("check")
+        assert kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
+
+    ok_ix = _make_interaction(guild_id=123, user_id=888)
+    ok_ix.user = SimpleNamespace(
+        id=888,
+        bot=False,
+        roles=[SimpleNamespace(id=999)],
+        guild_permissions=discord.Permissions.none(),
+    )
+    ok_ix.type = discord.InteractionType.component
+    ok_ix.extras = {}
+    orig_defer = ok_ix.response.defer
+
+    async def recording_defer(*args: object, **kwargs: object) -> None:
+        events.append("defer")
+        await orig_defer(*args, **kwargs)
+
+    ok_ix.response.defer = AsyncMock(side_effect=recording_defer)
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(side_effect=recording_check))
+    monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(return_value=admin_cfg))
+
+    assert (
+        await defer_and_authorize_shared_admin_interaction(
+            interaction=ok_ix,  # type: ignore[arg-type]
+            deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+        )
+        is True
+    )
+    assert events == ["defer", "check"]
+    orig_defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+
+    assert notices == [
+        GUILD_ONLY_ERROR,
+        BOT_ACCESS_DENIED_ERROR,
+        ADMIN_PERMISSION_ERROR,
+        GENERIC_ERROR,
+        SERVER_CONFIG_LOAD_ERROR,
+    ]
+
+    await collector.flush_once()
+    assert flush_mock.await_args is not None
+    counters, actors, _ = flush_mock.await_args.args
+    counter_map = {(c.metric_key, c.user_type): c.delta for c in counters}
+    assert counter_map[(MetricName.UI_COMPONENT_INVOKED, MetricUserType.ADMIN)] == 1
+    assert {a.user_id for a in actors} == {888}
+
+
+async def test_edit_view_and_safe_edit_layout_view_support_optional_attachments() -> None:
+    view = discord.ui.LayoutView()
+    sample_file = MagicMock(spec=discord.File)
+
+    # 1. edit_view_from_interaction omits attachments when None and forwards them when specified.
+    open_ix = _make_interaction()
+    open_ix.response.edit_message = AsyncMock()
+    await edit_view_from_interaction(interaction=open_ix, view=view)  # type: ignore[arg-type]
+    assert open_ix.response.edit_message.await_count == 1
+    assert open_ix.response.edit_message.await_args is not None
+    assert set(open_ix.response.edit_message.await_args.kwargs) == {"view", "allowed_mentions"}
+    assert open_ix.response.edit_message.await_args.kwargs["view"] is view
+    assert open_ix.response.edit_message.await_args.kwargs["allowed_mentions"].users is False
+
+    open_ix.response.edit_message.reset_mock()
+    await edit_view_from_interaction(interaction=open_ix, view=view, attachments=[])  # type: ignore[arg-type]
+    assert open_ix.response.edit_message.await_count == 1
+    assert open_ix.response.edit_message.await_args is not None
+    assert set(open_ix.response.edit_message.await_args.kwargs) == {"view", "attachments", "allowed_mentions"}
+    assert open_ix.response.edit_message.await_args.kwargs["view"] is view
+    assert open_ix.response.edit_message.await_args.kwargs["attachments"] == []
+    assert open_ix.response.edit_message.await_args.kwargs["allowed_mentions"].users is False
+
+    done_ix = _make_interaction()
+    done_ix.response.is_done.return_value = True
+    await edit_view_from_interaction(interaction=done_ix, view=view)  # type: ignore[arg-type]
+    assert done_ix.edit_original_response.await_count == 1
+    assert set(done_ix.edit_original_response.await_args.kwargs) == {"view", "allowed_mentions"}
+    assert done_ix.edit_original_response.await_args.kwargs["view"] is view
+
+    done_ix.edit_original_response.reset_mock()
+    await edit_view_from_interaction(interaction=done_ix, view=view, attachments=[sample_file])  # type: ignore[arg-type]
+    assert done_ix.edit_original_response.await_count == 1
+    assert set(done_ix.edit_original_response.await_args.kwargs) == {"view", "attachments", "allowed_mentions"}
+    assert done_ix.edit_original_response.await_args.kwargs["attachments"] == [sample_file]
+
+    # 2. safe_edit_layout_view omits attachments when None, forwards when provided, and ignores HTTP errors.
+    msg = MagicMock(spec=discord.Message)
+    msg.id = 555
+    msg.edit = AsyncMock()
+    await safe_edit_layout_view(
+        view=view,
+        is_ephemeral=False,
+        message=msg,
+        interaction=None,
+        context_label="test",
+    )
+    assert msg.edit.await_count == 1
+    assert set(msg.edit.await_args.kwargs) == {"view", "allowed_mentions"}
+    assert msg.edit.await_args.kwargs["view"] is view
+
+    msg.edit.reset_mock()
+    await safe_edit_layout_view(
+        view=view,
+        is_ephemeral=False,
+        message=msg,
+        interaction=None,
+        context_label="test",
+        attachments=[],
+    )
+    assert msg.edit.await_count == 1
+    assert set(msg.edit.await_args.kwargs) == {"view", "attachments", "allowed_mentions"}
+    assert msg.edit.await_args.kwargs["attachments"] == []
+
+    msg.edit = AsyncMock(
+        side_effect=discord.NotFound(response=MagicMock(status=404, reason="Not Found"), message="Gone")
+    )
+    await safe_edit_layout_view(
+        view=view,
+        is_ephemeral=False,
+        message=msg,
+        interaction=None,
+        context_label="test",
+        attachments=[],
+    )
+
+    eph_ix = _make_interaction()
+    await safe_edit_layout_view(
+        view=view,
+        is_ephemeral=True,
+        message=None,
+        interaction=eph_ix,  # type: ignore[arg-type]
+        context_label="test",
+        attachments=[],
+    )
+    assert eph_ix.edit_original_response.await_count == 1
+    assert set(eph_ix.edit_original_response.await_args.kwargs) == {"view", "attachments", "allowed_mentions"}
+    assert eph_ix.edit_original_response.await_args.kwargs["attachments"] == []
+
+    eph_ix.edit_original_response = AsyncMock(
+        side_effect=discord.HTTPException(response=MagicMock(status=500, reason="Error"), message="Boom")
+    )
+    await safe_edit_layout_view(
+        view=view,
+        is_ephemeral=True,
+        message=None,
+        interaction=eph_ix,  # type: ignore[arg-type]
+        context_label="test",
+        attachments=[sample_file],
+    )
+
+    # Ephemeral edit with no interaction is a no-op.
+    await safe_edit_layout_view(
+        view=view,
+        is_ephemeral=True,
+        message=None,
+        interaction=None,
+        context_label="test",
+        attachments=[],
+    )

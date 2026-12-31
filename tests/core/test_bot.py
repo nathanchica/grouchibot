@@ -51,7 +51,7 @@ def test_grouchibot_initialization_configures_tree_and_global_check():
     assert bot.case_insensitive is True
     assert bot.intents.members is True
     assert bot.intents.guilds is True
-    assert bot.intents.message_content is False
+    assert bot.intents.message_content is True
     assert bot.connect_db is False
     assert bot.enable_error_alerts is False
     assert bot.error_alert_handler is None
@@ -366,6 +366,7 @@ async def test_on_ready_schedules_guild_roster_watch_scheduler_and_deduplicates_
 
 async def test_on_message_edit_filters_bots_unchanged_stale_and_processes_recent_edits():
     bot = GrouchiBot(connect_db=False)
+    fake_bot_id = 777777777777777777
 
     def make_msg(
         *,
@@ -383,35 +384,79 @@ async def test_on_message_edit_filters_bots_unchanged_stale_and_processes_recent
         return msg
 
     with patch.object(bot, "process_commands", new=AsyncMock()) as mock_process:
+        # Edits before bot.user is populated are ignored even when content looks like a mention
+        await bot.on_message_edit(
+            make_msg(content="before"),
+            make_msg(content=f"<@{fake_bot_id}> help"),
+        )
+        mock_process.assert_not_awaited()
+
+        bot._connection.user = MagicMock(id=fake_bot_id)
+
         # Bot edits ignored
-        await bot.on_message_edit(make_msg(), make_msg(content="edited", is_bot=True))
+        await bot.on_message_edit(
+            make_msg(content=f"<@{fake_bot_id}> before"),
+            make_msg(content=f"<@{fake_bot_id}> edited", is_bot=True),
+        )
+        mock_process.assert_not_awaited()
+
+        # Normal chat edits without a leading bot mention prefix are ignored early
+        for non_command_content in (
+            "after",
+            "<@999> help",
+            f"hey <@{fake_bot_id}> help",
+            f"<@{fake_bot_id}>",
+        ):
+            await bot.on_message_edit(
+                make_msg(content="before"),
+                make_msg(content=non_command_content),
+            )
         mock_process.assert_not_awaited()
 
         # Unchanged content & attachments (e.g. embed unfurl) ignored
         await bot.on_message_edit(
-            make_msg(content="same", attachment_ids=(1, 2)),
-            make_msg(content="same", attachment_ids=(1, 2)),
+            make_msg(content=f"<@{fake_bot_id}> same", attachment_ids=(1, 2)),
+            make_msg(content=f"<@{fake_bot_id}> same", attachment_ids=(1, 2)),
         )
         mock_process.assert_not_awaited()
 
         # Stale edit (> COMMAND_EDIT_MAX_AGE) ignored
         stale_time = datetime.now(UTC) - COMMAND_EDIT_MAX_AGE - timedelta(seconds=1)
         await bot.on_message_edit(
-            make_msg(content="before"),
-            make_msg(content="after", created_at=stale_time),
+            make_msg(content=f"<@{fake_bot_id}> before"),
+            make_msg(content=f"<@{fake_bot_id}> after", created_at=stale_time),
         )
         mock_process.assert_not_awaited()
 
-        # Recent content edit re-processed
-        edited = make_msg(content="after", created_at=datetime.now(UTC) - timedelta(minutes=5))
-        await bot.on_message_edit(make_msg(content="before"), edited)
+        # Recent content edit with standard mention prefix re-processed
+        edited = make_msg(
+            content=f"<@{fake_bot_id}> after",
+            created_at=datetime.now(UTC) - timedelta(minutes=5),
+        )
+        await bot.on_message_edit(make_msg(content=f"<@{fake_bot_id}> before"), edited)
         mock_process.assert_awaited_once_with(edited)
+
+        # Legacy nickname mention prefix re-processed
+        mock_process.reset_mock()
+        legacy_edited = make_msg(
+            content=f"<@!{fake_bot_id}> after",
+            created_at=datetime.now(UTC) - timedelta(minutes=5),
+        )
+        await bot.on_message_edit(make_msg(content="before"), legacy_edited)
+        mock_process.assert_awaited_once_with(legacy_edited)
 
         # Naive UTC timestamp within 15 minutes and attachment change re-processed
         mock_process.reset_mock()
         naive_recent = (datetime.now(UTC) - timedelta(minutes=2)).replace(tzinfo=None)
-        att_changed = make_msg(content="same", attachment_ids=(99,), created_at=naive_recent)
-        await bot.on_message_edit(make_msg(content="same", attachment_ids=()), att_changed)
+        att_changed = make_msg(
+            content=f"<@{fake_bot_id}> same",
+            attachment_ids=(99,),
+            created_at=naive_recent,
+        )
+        await bot.on_message_edit(
+            make_msg(content=f"<@{fake_bot_id}> same", attachment_ids=()),
+            att_changed,
+        )
         mock_process.assert_awaited_once_with(att_changed)
 
 
