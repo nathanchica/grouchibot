@@ -15,6 +15,13 @@ from data.classicrank.models import (
 from data.common.models import Base
 from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevelupRole
 from data.fame.models import FameMessage, FameMessageTarget, FameTransaction, UserFameTotal
+from data.guild_applications.models import (
+    GuildApplication,
+    ServerApplicationConfig,
+    ServerApplicationGuild,
+    ServerApplicationGuildQuestion,
+    ServerApplicationGuildRole,
+)
 from data.guild_roster_watch.models import (
     GuildRosterWatchPostRecord,
     ServerGuildRosterWatchConfig,
@@ -52,6 +59,7 @@ __all__ = [
     "FameMessage",
     "FameMessageTarget",
     "FameTransaction",
+    "GuildApplication",
     "GuildRosterWatchPostRecord",
     "Party",
     "PartyLeader",
@@ -68,6 +76,10 @@ __all__ = [
     "RotationSlot",
     "RotationSlotPriority",
     "RotationTeam",
+    "ServerApplicationConfig",
+    "ServerApplicationGuild",
+    "ServerApplicationGuildQuestion",
+    "ServerApplicationGuildRole",
     "ServerConfig",
     "ServerConfigRole",
     "ServerDailyLevelupConfig",
