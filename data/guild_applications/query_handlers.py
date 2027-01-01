@@ -53,6 +53,7 @@ from data.guild_applications.validators import (
     GetServerApplicationConfigInput,
     GetTrackedApplicationThreadInput,
     GetWaitlistPendingByOfferedTimeInput,
+    HasActiveWaitlistWithRoleInput,
 )
 
 
@@ -484,6 +485,51 @@ async def handle_get_applications_pending_removal_thread_cleanup(
     return await run_read(_read)
 
 
+async def handle_get_applications_pending_removal_waitlist_role_cleanup(
+    *,
+    server_id: int | None = None,
+    limit: int | None = None,
+) -> list[MaintenanceApplicationTarget]:
+    """Validates filters and returns guild-removed applications awaiting Waitlist Role cleanup."""
+    params = GetPendingRemovalCleanupInput(server_id=server_id, limit=limit)
+
+    async def _read(session: AsyncSession) -> list[MaintenanceApplicationTarget]:
+        return await executors.select_applications_pending_removal_waitlist_role_cleanup(
+            session=session,
+            server_id=params.server_id,
+            limit=params.limit,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_has_active_waitlist_with_role(
+    *,
+    server_id: int,
+    applicant_user_id: int,
+    role_id: int,
+    exclude_application_id: int | None = None,
+) -> bool:
+    """Validates IDs and checks whether the applicant holds another confirmed `waitlisted` row with `role_id`."""
+    params = HasActiveWaitlistWithRoleInput(
+        server_id=server_id,
+        applicant_user_id=applicant_user_id,
+        role_id=role_id,
+        exclude_application_id=exclude_application_id,
+    )
+
+    async def _read(session: AsyncSession) -> bool:
+        return await executors.select_has_active_waitlist_with_role(
+            session=session,
+            server_id=params.server_id,
+            applicant_user_id=params.applicant_user_id,
+            role_id=params.role_id,
+            exclude_application_id=params.exclude_application_id,
+        )
+
+    return await run_read(_read)
+
+
 async def handle_get_active_applications_for_thread_health_check(
     *,
     null_thread_created_before: datetime,
@@ -610,7 +656,7 @@ async def handle_get_applications_due_for_thread_deletion(
     server_id: int | None = None,
     limit: int | None = None,
 ) -> list[MaintenanceApplicationTarget]:
-    """Validates filters and returns resolved applications whose threads are due for deletion."""
+    """Validates filters and returns waitlisted or resolved applications whose threads are due for deletion."""
     params = GetApplicationsDueForThreadDeletionInput(
         delete_before=delete_before,
         server_id=server_id,

@@ -27,6 +27,7 @@ from data.guild_applications.query_handlers import (
     handle_get_applications_due_for_thread_deletion,
     handle_get_applications_pending_removal_card_cleanup,
     handle_get_applications_pending_removal_thread_cleanup,
+    handle_get_applications_pending_removal_waitlist_role_cleanup,
     handle_get_expired_draft_applications,
     handle_get_expired_waitlist_pending_applications,
     handle_get_guild_application,
@@ -40,6 +41,7 @@ from data.guild_applications.query_handlers import (
     handle_get_server_application_config,
     handle_get_tracked_application_thread,
     handle_get_waitlist_pending_applications_needing_reminder,
+    handle_has_active_waitlist_with_role,
 )
 from data.guild_applications.types import (
     GuildApplicationStatusCounts,
@@ -457,6 +459,50 @@ async def get_applications_pending_removal_thread_cleanup(
     return await handle_get_applications_pending_removal_thread_cleanup(server_id=server_id, limit=limit)
 
 
+async def get_applications_pending_removal_waitlist_role_cleanup(
+    *,
+    server_id: int | None = None,
+    limit: int | None = None,
+) -> list[MaintenanceApplicationTarget]:
+    """Returns guild-removed applications awaiting Waitlist Role cleanup.
+
+    Args:
+        server_id: Optional Discord server snowflake ID filter.
+        limit: Optional maximum number of rows to return (must be positive when provided).
+
+    Returns:
+        List of lightweight `MaintenanceApplicationTarget` projections with
+        `removal_waitlist_role_cleanup_pending = true`, ordered by `id` ascending.
+    """
+    return await handle_get_applications_pending_removal_waitlist_role_cleanup(server_id=server_id, limit=limit)
+
+
+async def has_active_waitlist_with_role(
+    *,
+    server_id: int,
+    applicant_user_id: int,
+    role_id: int,
+    exclude_application_id: int | None = None,
+) -> bool:
+    """Returns True if an applicant holds another confirmed `waitlisted` row with `role_id`.
+
+    Args:
+        server_id: Discord server snowflake ID.
+        applicant_user_id: Applicant Discord user snowflake ID.
+        role_id: Waitlist Role snowflake ID to match against `assigned_waitlist_role_id`.
+        exclude_application_id: Optional application ID to exclude from the check.
+
+    Returns:
+        `True` when at least one matching confirmed `waitlisted` row exists, otherwise `False`.
+    """
+    return await handle_has_active_waitlist_with_role(
+        server_id=server_id,
+        applicant_user_id=applicant_user_id,
+        role_id=role_id,
+        exclude_application_id=exclude_application_id,
+    )
+
+
 async def get_active_applications_for_thread_health_check(
     *,
     null_thread_created_before: datetime,
@@ -590,7 +636,7 @@ async def get_applications_due_for_thread_deletion(
     server_id: int | None = None,
     limit: int | None = None,
 ) -> list[MaintenanceApplicationTarget]:
-    """Returns accepted/rejected applications whose open threads are due for deletion.
+    """Returns waitlisted, accepted, or rejected applications whose open threads are due for deletion.
 
     Args:
         delete_before: Inclusive upper-bound UTC cutoff matched against `thread_delete_after`
@@ -599,9 +645,9 @@ async def get_applications_due_for_thread_deletion(
         limit: Optional maximum number of rows to return (must be positive when provided).
 
     Returns:
-        List of lightweight `MaintenanceApplicationTarget` projections for `accepted`/`rejected`
-        rows with non-null `thread_id`, non-null `thread_delete_after`, and null
-        `thread_deleted_at`, ordered by `thread_delete_after` ascending then `id` ascending.
+        List of lightweight `MaintenanceApplicationTarget` projections for `waitlisted`,
+        `accepted`, or `rejected` rows with non-null `thread_id`, non-null `thread_delete_after`,
+        and null `thread_deleted_at`, ordered by `thread_delete_after` ascending then `id` ascending.
     """
     return await handle_get_applications_due_for_thread_deletion(
         delete_before=delete_before,

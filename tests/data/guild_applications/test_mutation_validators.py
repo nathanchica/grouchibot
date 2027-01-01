@@ -10,18 +10,25 @@ from data.guild_applications.constants import (
     GUILD_APPLICATION_DESCRIPTION_MAX_LENGTH,
     GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH,
     GUILD_APPLICATION_QUESTION_PROMPT_MAX_LENGTH,
+    GUILD_APPLICATION_WAITLIST_NOTE_MAX_LENGTH,
     GuildApplicationDraftStep,
     GuildApplicationResolutionReason,
     GuildApplicationStatus,
 )
 from data.guild_applications.mutation_validators import (
     AcceptGuildApplicationInput,
+    AttachWaitlistChatThreadInput,
     CancelGuildApplicationInput,
     ClearRemovalCardCleanupInput,
+    ClearRemovalWaitlistRoleCleanupInput,
+    ConfirmApplicationWaitlistInput,
     CreateDraftApplicationInput,
+    CreateManualWaitlistApplicationInput,
+    ExtendWaitlistThreadDeleteAfterInput,
     RecoverApplicationThreadInput,
     RejectGuildApplicationInput,
     ReplaceApplicationGuildQuestionsInput,
+    TransitionApplicationToManualWaitlistInput,
     UpdateApplicationCardDeliveryInput,
     UpdateApplicationGuildInput,
     UpdateApplicationGuildRolesInput,
@@ -485,3 +492,107 @@ def test_resolution_and_delivery_validators():
     )
     assert msg_in.expected_status == GuildApplicationStatus.WAITLIST_PENDING
     assert msg_in.waitlist_prompt_message_id == 700
+
+
+def test_waitlist_v2_mutation_validators():
+    with pytest.raises(ValidationError, match="waitlist_status_message_id cannot be set"):
+        UpdateServerApplicationConfigInput.model_validate(
+            {
+                "server_id": 100,
+                "curr_time": NOW,
+                "waitlist_status_channel_id": None,
+                "waitlist_status_message_id": 999,
+            }
+        )
+
+    confirm_in = ConfirmApplicationWaitlistInput.model_validate(
+        {
+            "server_id": 100,
+            "application_id": 10,
+            "curr_time": NOW,
+            "thread_delete_after": NOW,
+            "assigned_waitlist_role_id": 888,
+        }
+    )
+    assert confirm_in.assigned_waitlist_role_id == 888
+
+    manual_in = CreateManualWaitlistApplicationInput.model_validate(
+        {
+            "guild_config_id": 1,
+            "server_id": 100,
+            "normalized_guild_name": "HIVE",
+            "guild_name_snapshot": "Hive",
+            "applicant_user_id": 200,
+            "waitlist_added_by_user_id": 300,
+            "curr_time": NOW,
+            "waitlist_note": "  Migrated from sheet  ",
+            "assigned_waitlist_role_id": 888,
+            "character_snapshot": {"name": "Lumi", "is_verified": False},
+        }
+    )
+    assert manual_in.normalized_guild_name == "hive"
+    assert manual_in.waitlist_note == "Migrated from sheet"
+
+    with pytest.raises(ValidationError, match=str(GUILD_APPLICATION_WAITLIST_NOTE_MAX_LENGTH)):
+        TransitionApplicationToManualWaitlistInput.model_validate(
+            {
+                "server_id": 100,
+                "application_id": 10,
+                "waitlist_added_by_user_id": 300,
+                "curr_time": NOW,
+                "waitlist_note": "x" * (GUILD_APPLICATION_WAITLIST_NOTE_MAX_LENGTH + 1),
+            }
+        )
+
+    with pytest.raises(ValidationError, match="cannot be blank"):
+        CreateManualWaitlistApplicationInput.model_validate(
+            {
+                "guild_config_id": 1,
+                "server_id": 100,
+                "normalized_guild_name": "hive",
+                "guild_name_snapshot": "Hive",
+                "applicant_user_id": 200,
+                "waitlist_added_by_user_id": 300,
+                "curr_time": NOW,
+                "waitlist_note": "   ",
+            }
+        )
+
+    chat_in = AttachWaitlistChatThreadInput(
+        server_id=100,
+        application_id=10,
+        thread_id=777,
+        thread_delete_after=NOW,
+        curr_time=NOW,
+    )
+    assert chat_in.thread_id == 777
+
+    role_clear_in = ClearRemovalWaitlistRoleCleanupInput(
+        server_id=100,
+        application_id=10,
+        curr_time=NOW,
+    )
+    assert role_clear_in.application_id == 10
+
+    # Deleted-thread recovery is restricted to open and waitlist_pending (never waitlisted).
+    with pytest.raises(ValidationError, match="open or waitlist_pending"):
+        RecoverApplicationThreadInput.model_validate(
+            {
+                "server_id": 100,
+                "application_id": 10,
+                "expected_old_thread_id": 700,
+                "new_thread_id": 701,
+                "curr_time": NOW,
+                "allowed_statuses": [GuildApplicationStatus.WAITLISTED],
+            }
+        )
+
+    extend_in = ExtendWaitlistThreadDeleteAfterInput(
+        server_id=100,
+        application_id=10,
+        expected_thread_id=700,
+        last_activity_at=NOW,
+        thread_delete_after=NOW + timedelta(days=7),
+        curr_time=NOW,
+    )
+    assert extend_in.expected_thread_id == 700

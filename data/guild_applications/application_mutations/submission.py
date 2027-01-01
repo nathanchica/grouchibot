@@ -445,6 +445,9 @@ async def handle_set_application_edit_prompt(
         )
         if app is None or app.status not in SUBMITTED_ACTIVE_GUILD_APPLICATION_STATUSES:
             return None
+        # Refuse opening a new edit prompt on unsubmitted manual waitlist rows (clearing remains allowed).
+        if params.edit_prompt_message_id is not None and app.submitted_at is None:
+            return None
         if (
             not isinstance(params.expected_edit_prompt_message_id, UnsetType)
             and app.edit_prompt_message_id != params.expected_edit_prompt_message_id
@@ -500,6 +503,8 @@ async def handle_update_submitted_answers(
         )
         if app is None or app.status not in SUBMITTED_ACTIVE_GUILD_APPLICATION_STATUSES:
             return None
+        if app.submitted_at is None:
+            return None
         if app.edit_prompt_message_id != params.expected_edit_prompt_message_id:
             return None
         if params.require_open_thread and app.thread_id is None:
@@ -510,6 +515,7 @@ async def handle_update_submitted_answers(
         app.answers_edited_at = params.curr_time
         app.last_activity_at = params.curr_time
         app.card_revision += 1
+        app.card_resend_pending = True
         app.updated_at = params.curr_time
         apply_unset_fields(
             target=app,

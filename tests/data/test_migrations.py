@@ -242,7 +242,7 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0019_daily_levelup_streaks"]
+    assert heads == ["0020_guild_apps_waitlist_v2"]
 
 
 def test_alembic_revision_ids_fit_version_num_column():
@@ -369,6 +369,26 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "ALTER TABLE server_daily_levelup_configs ADD COLUMN show_streaks BOOLEAN DEFAULT true NOT NULL;" in (
         upgrade_sql
     )
+    assert "ALTER TABLE server_application_configs ADD COLUMN waitlist_status_channel_id BIGINT;" in upgrade_sql
+    assert "ALTER TABLE server_application_configs ADD COLUMN waitlist_status_message_id BIGINT;" in upgrade_sql
+    assert "ALTER TABLE server_application_configs ADD COLUMN waitlist_role_id BIGINT;" in upgrade_sql
+    assert "ck_server_application_configs_channels_distinct" in upgrade_sql
+    assert "ck_server_application_configs_waitlist_status_msg_ch_req" in upgrade_sql
+    assert "ALTER TABLE guild_applications ADD COLUMN card_resend_pending BOOLEAN DEFAULT false NOT NULL;" in (
+        upgrade_sql
+    )
+    assert "ALTER TABLE guild_applications ADD COLUMN is_manual_waitlist BOOLEAN DEFAULT false NOT NULL;" in (
+        upgrade_sql
+    )
+    assert "ALTER TABLE guild_applications ADD COLUMN waitlist_added_by_user_id BIGINT;" in upgrade_sql
+    assert "ALTER TABLE guild_applications ADD COLUMN waitlist_note VARCHAR(1000);" in upgrade_sql
+    assert "ALTER TABLE guild_applications ADD COLUMN assigned_waitlist_role_id BIGINT;" in upgrade_sql
+    assert (
+        "ALTER TABLE guild_applications ADD COLUMN removal_waitlist_role_cleanup_pending "
+        "BOOLEAN DEFAULT false NOT NULL;" in upgrade_sql
+    )
+    assert "ALTER TABLE guild_applications ADD COLUMN removal_waitlist_role_id BIGINT;" in upgrade_sql
+    assert "ix_guild_apps_removal_wl_role_pending" in upgrade_sql
 
     migration_tables, migration_indexes = _extract_migration_ddl(upgrade_sql)
     dialect = postgresql.dialect()
@@ -444,6 +464,36 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert downgrade_sql.index("DROP TABLE rotation_teams;") < downgrade_sql.index("DROP TABLE rotations;")
     assert downgrade_sql.index("DROP TABLE rotation_members;") < downgrade_sql.index("DROP TABLE rotations;")
     assert downgrade_sql.index("DROP TABLE rotation_leaders;") < downgrade_sql.index("DROP TABLE rotations;")
+
+    step_down_0020_buf = io.StringIO()
+    step_down_0020_cfg = _make_alembic_config(output_buffer=step_down_0020_buf)
+    command.downgrade(step_down_0020_cfg, "0020_guild_apps_waitlist_v2:0019_daily_levelup_streaks", sql=True)
+    step_down_0020_sql = step_down_0020_buf.getvalue()
+    assert "DROP INDEX ix_guild_apps_removal_wl_role_pending;" in step_down_0020_sql
+    assert (
+        "WHERE status IN ('accepted', 'rejected') AND thread_delete_after IS NOT NULL AND thread_deleted_at IS NULL"
+        in (step_down_0020_sql)
+    )
+    assert "WHERE status IN ('open', 'waitlisted')" in step_down_0020_sql
+    assert "ALTER TABLE guild_applications DROP COLUMN removal_waitlist_role_id;" in step_down_0020_sql
+    assert "ALTER TABLE guild_applications DROP COLUMN removal_waitlist_role_cleanup_pending;" in step_down_0020_sql
+    assert "ALTER TABLE guild_applications DROP COLUMN assigned_waitlist_role_id;" in step_down_0020_sql
+    assert "ALTER TABLE guild_applications DROP COLUMN waitlist_note;" in step_down_0020_sql
+    assert "ALTER TABLE guild_applications DROP COLUMN waitlist_added_by_user_id;" in step_down_0020_sql
+    assert "ALTER TABLE guild_applications DROP COLUMN is_manual_waitlist;" in step_down_0020_sql
+    assert "ALTER TABLE guild_applications DROP COLUMN card_resend_pending;" in step_down_0020_sql
+    assert "ALTER TABLE server_application_configs DROP COLUMN waitlist_role_id;" in step_down_0020_sql
+    assert "ALTER TABLE server_application_configs DROP COLUMN waitlist_status_message_id;" in step_down_0020_sql
+    assert "ALTER TABLE server_application_configs DROP COLUMN waitlist_status_channel_id;" in step_down_0020_sql
+    # Ensure modified constraints referencing is_manual_waitlist are dropped BEFORE dropping the column.
+    assert step_down_0020_sql.index("DROP CONSTRAINT ck_guild_applications_submitted_at_status;") < (
+        step_down_0020_sql.index("DROP COLUMN is_manual_waitlist;")
+    )
+    assert step_down_0020_sql.index("DROP CONSTRAINT ck_guild_applications_removal_card_cleanup_valid;") < (
+        step_down_0020_sql.index("DROP COLUMN is_manual_waitlist;")
+    )
+    # Restored 0018 constraints must reappear after column drops.
+    assert "thread_delete_after IS NULL OR status IN ('accepted', 'rejected')" in step_down_0020_sql
 
     step_down_0019_buf = io.StringIO()
     step_down_0019_cfg = _make_alembic_config(output_buffer=step_down_0019_buf)

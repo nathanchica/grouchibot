@@ -23,10 +23,12 @@ from data.guild_applications.errors import (
     GuildApplicationThreadAlreadyAssignedError,
     GuildApplicationWaitlistCapacityError,
     GuildApplicationWaitlistPositionError,
+    GuildApplicationWaitlistRoleConflictError,
 )
 from data.guild_applications.models import GuildApplication
 from data.guild_applications.types import (
     AttachDecisionThreadResult,
+    ManualWaitlistResult,
     OfferWaitlistResult,
     RegisterApplicationGuildResult,
     RemoveApplicationGuildResult,
@@ -426,3 +428,33 @@ def test_result_dataclasses_reject_transient_none_status_with_value_error():
 
     with pytest.raises(ValueError, match="got None"):
         AttachDecisionThreadResult(application=transient_app, attached=True)
+
+    wl_conflict = GuildApplicationWaitlistRoleConflictError(
+        role_id=888,
+        conflicting_guild_config_id=5,
+        conflicting_action_kind=GuildApplicationRoleAction.ACCEPT_ADD,
+    )
+    assert wl_conflict.role_id == 888
+    assert wl_conflict.conflicting_guild_config_id == 5
+    assert "accept_add" in str(wl_conflict)
+
+    manual_app = _make_app(status=GuildApplicationStatus.WAITLISTED, waitlist_position=2)
+    manual_app.is_manual_waitlist = True
+    manual_ok = ManualWaitlistResult(
+        application=manual_app,
+        waitlist_total=2,
+        previous_status=GuildApplicationStatus.OPEN,
+    )
+    assert manual_ok.previous_status == GuildApplicationStatus.OPEN
+    with pytest.raises(ValueError, match="is_manual_waitlist=True"):
+        non_manual = _make_app(status=GuildApplicationStatus.WAITLISTED, waitlist_position=1)
+        non_manual.is_manual_waitlist = False
+        ManualWaitlistResult(application=non_manual, waitlist_total=1)
+    with pytest.raises(ValueError, match="must equal waitlist_total"):
+        ManualWaitlistResult(application=manual_app, waitlist_total=3)
+    with pytest.raises(ValueError, match="None, draft, or open"):
+        ManualWaitlistResult(
+            application=manual_app,
+            waitlist_total=2,
+            previous_status=GuildApplicationStatus.WAITLIST_PENDING,
+        )

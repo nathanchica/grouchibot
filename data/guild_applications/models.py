@@ -47,10 +47,12 @@ from data.guild_applications.constants import (
     GUILD_APPLICATION_TEMPLATE_MAX_LENGTH,
     GUILD_APPLICATION_TRANSCRIPT_FILENAME_MAX_LENGTH,
     GUILD_APPLICATION_TRANSCRIPT_FILENAME_PATTERN,
+    GUILD_APPLICATION_WAITLIST_NOTE_MAX_LENGTH,
     GUILD_APPLICATIONS_MAX_QUESTIONS,
     GUILD_APPLICATIONS_MAX_WAITLIST_SIZE,
-    SUBMITTED_ACTIVE_GUILD_APPLICATION_STATUSES,
+    MANUAL_WAITLIST_ALLOWED_STATUSES,
     TERMINAL_GUILD_APPLICATION_STATUSES,
+    THREAD_AUTO_DELETE_GUILD_APPLICATION_STATUSES,
     WAITLIST_GUILD_APPLICATION_STATUSES,
     GuildApplicationDraftStep,
     GuildApplicationResolutionReason,
@@ -66,9 +68,13 @@ def _sql_enum_values(values: tuple[GuildApplicationStatus, ...]) -> str:
 
 
 _ACTIVE_STATUSES_SQL = _sql_enum_values(ACTIVE_GUILD_APPLICATION_STATUSES)
-_SUBMITTED_ACTIVE_STATUSES_SQL = _sql_enum_values(SUBMITTED_ACTIVE_GUILD_APPLICATION_STATUSES)
+_OPEN_WAITLIST_PENDING_STATUSES_SQL = _sql_enum_values(
+    (GuildApplicationStatus.OPEN, GuildApplicationStatus.WAITLIST_PENDING)
+)
 _WAITLIST_STATUSES_SQL = _sql_enum_values(WAITLIST_GUILD_APPLICATION_STATUSES)
 _TERMINAL_STATUSES_SQL = _sql_enum_values(TERMINAL_GUILD_APPLICATION_STATUSES)
+_MANUAL_WAITLIST_STATUSES_SQL = _sql_enum_values(MANUAL_WAITLIST_ALLOWED_STATUSES)
+_THREAD_AUTO_DELETE_STATUSES_SQL = _sql_enum_values(THREAD_AUTO_DELETE_GUILD_APPLICATION_STATUSES)
 
 
 class ServerApplicationConfig(TimestampMixin, Base):
@@ -78,6 +84,9 @@ class ServerApplicationConfig(TimestampMixin, Base):
 
     server_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     landing_channel_id: Mapped[OptionalSnowflake] = mapped_column(default=None)
+    waitlist_status_channel_id: Mapped[OptionalSnowflake] = mapped_column(default=None)
+    waitlist_status_message_id: Mapped[OptionalSnowflake] = mapped_column(default=None)
+    waitlist_role_id: Mapped[OptionalSnowflake] = mapped_column(default=None)
 
     guilds: Mapped[list["ServerApplicationGuild"]] = relationship(
         back_populates="application_config",
@@ -92,6 +101,27 @@ class ServerApplicationConfig(TimestampMixin, Base):
         CheckConstraint(
             "landing_channel_id IS NULL OR landing_channel_id > 0",
             name="landing_channel_id_positive",
+        ),
+        CheckConstraint(
+            "waitlist_status_channel_id IS NULL OR waitlist_status_channel_id > 0",
+            name="waitlist_status_ch_positive",
+        ),
+        CheckConstraint(
+            "waitlist_status_message_id IS NULL OR waitlist_status_message_id > 0",
+            name="waitlist_status_msg_positive",
+        ),
+        CheckConstraint(
+            "waitlist_role_id IS NULL OR waitlist_role_id > 0",
+            name="waitlist_role_id_positive",
+        ),
+        CheckConstraint(
+            "landing_channel_id IS NULL OR waitlist_status_channel_id IS NULL "
+            "OR landing_channel_id != waitlist_status_channel_id",
+            name="channels_distinct",
+        ),
+        CheckConstraint(
+            "waitlist_status_message_id IS NULL OR waitlist_status_channel_id IS NOT NULL",
+            name="waitlist_status_msg_ch_req",
         ),
     )
 
@@ -527,10 +557,31 @@ class GuildApplication(TimestampMixin, Base):
         default=0,
         server_default=text("0"),
     )
+    # Durable flag ensuring an overtaking in-place edit never swallows an undelivered Edit Answers .txt resend.
+    card_resend_pending: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
     waitlist_position: Mapped[int | None] = mapped_column(SmallInteger, nullable=True, default=None)
     waitlist_offered_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True, default=None)
     waitlist_reminder_sent_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True, default=None)
     last_keepalive_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True, default=None)
+    is_manual_waitlist: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
+    waitlist_added_by_user_id: Mapped[OptionalSnowflake] = mapped_column(default=None)
+    waitlist_note: Mapped[str | None] = mapped_column(
+        String(GUILD_APPLICATION_WAITLIST_NOTE_MAX_LENGTH),
+        nullable=True,
+        default=None,
+    )
+    # Snapshot the exact Waitlist Role ID granted so later config changes never strip the wrong role.
+    assigned_waitlist_role_id: Mapped[OptionalSnowflake] = mapped_column(default=None)
     timezone_snapshot: Mapped[str | None] = mapped_column(
         String(USER_TIMEZONE_MAX_LENGTH),
         nullable=True,
@@ -590,6 +641,13 @@ class GuildApplication(TimestampMixin, Base):
         server_default=text("false"),
     )
     removal_archive_channel_id: Mapped[OptionalSnowflake] = mapped_column(default=None)
+    removal_waitlist_role_cleanup_pending: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
+    removal_waitlist_role_id: Mapped[OptionalSnowflake] = mapped_column(default=None)
     last_activity_at: Mapped[datetime] = mapped_column(
         UTCDateTime(),
         nullable=False,
@@ -670,6 +728,35 @@ class GuildApplication(TimestampMixin, Base):
         CheckConstraint("(card_channel_id IS NULL) = (card_message_id IS NULL)", name="card_pointer_pair"),
         CheckConstraint("card_revision >= 0", name="card_revision_nonnegative"),
         CheckConstraint(
+            "is_manual_waitlist = (waitlist_added_by_user_id IS NOT NULL)",
+            name="manual_waitlist_added_by_pair",
+        ),
+        CheckConstraint(
+            "waitlist_added_by_user_id IS NULL OR waitlist_added_by_user_id > 0",
+            name="waitlist_added_by_positive",
+        ),
+        CheckConstraint(
+            f"NOT is_manual_waitlist OR status IN ({_MANUAL_WAITLIST_STATUSES_SQL})",
+            name="manual_waitlist_status",
+        ),
+        CheckConstraint(
+            "waitlist_note IS NULL OR (is_manual_waitlist AND waitlist_note ~ '[^[:space:]]')",
+            name="waitlist_note_valid",
+        ),
+        CheckConstraint(
+            "assigned_waitlist_role_id IS NULL OR assigned_waitlist_role_id > 0",
+            name="assigned_waitlist_role_pos",
+        ),
+        CheckConstraint(
+            "removal_waitlist_role_id IS NULL OR (removal_waitlist_role_id > 0 AND status = 'guild_removed')",
+            name="removal_waitlist_role_valid",
+        ),
+        CheckConstraint(
+            "NOT removal_waitlist_role_cleanup_pending "
+            "OR (status = 'guild_removed' AND removal_waitlist_role_id IS NOT NULL)",
+            name="removal_wl_role_cleanup_valid",
+        ),
+        CheckConstraint(
             "questions_revision_snapshot IS NULL OR questions_revision_snapshot >= 0",
             name="questions_rev_snapshot_nonneg",
         ),
@@ -710,7 +797,8 @@ class GuildApplication(TimestampMixin, Base):
         ),
         CheckConstraint(
             f"(status = 'draft' AND submitted_at IS NULL) "
-            f"OR (status IN ({_SUBMITTED_ACTIVE_STATUSES_SQL}) AND submitted_at IS NOT NULL) "
+            f"OR (status IN ({_OPEN_WAITLIST_PENDING_STATUSES_SQL}) AND submitted_at IS NOT NULL) "
+            "OR (status = 'waitlisted' AND (submitted_at IS NOT NULL OR is_manual_waitlist)) "
             f"OR status IN ({_TERMINAL_STATUSES_SQL})",
             name="submitted_at_status",
         ),
@@ -744,9 +832,10 @@ class GuildApplication(TimestampMixin, Base):
             name="rejection_override_valid",
         ),
         CheckConstraint("NOT is_bypassed OR status = 'accepted'", name="bypassed_requires_accepted"),
-        # Only submitted guild-removed applications require archive/card cleanup.
+        # Only submitted or manual-waitlist guild-removed applications require archive/card cleanup.
         CheckConstraint(
-            "NOT removal_card_cleanup_pending OR (status = 'guild_removed' AND submitted_at IS NOT NULL)",
+            "NOT removal_card_cleanup_pending "
+            "OR (status = 'guild_removed' AND (submitted_at IS NOT NULL OR is_manual_waitlist))",
             name="removal_card_cleanup_valid",
         ),
         CheckConstraint(
@@ -759,7 +848,8 @@ class GuildApplication(TimestampMixin, Base):
             name="active_requires_guild_config",
         ),
         CheckConstraint(
-            "thread_delete_after IS NULL OR status IN ('accepted', 'rejected')",
+            "thread_delete_after IS NULL OR status IN ('accepted', 'rejected') "
+            "OR (status = 'waitlisted' AND thread_id IS NOT NULL)",
             name="thread_delete_after_status",
         ),
         # Keep thread_deleted_at strictly on terminal rows so active recovery never skips Day-7 cleanup later.
@@ -803,13 +893,14 @@ class GuildApplication(TimestampMixin, Base):
         Index(
             "ix_guild_apps_keepalive",
             "last_keepalive_at",
-            postgresql_where=text("status IN ('open', 'waitlisted')"),
+            postgresql_where=text("status = 'open'"),
         ),
         Index(
             "ix_guild_apps_thread_delete_after",
             "thread_delete_after",
             postgresql_where=text(
-                "status IN ('accepted', 'rejected') AND thread_delete_after IS NOT NULL AND thread_deleted_at IS NULL"
+                f"status IN ({_THREAD_AUTO_DELETE_STATUSES_SQL}) "
+                "AND thread_id IS NOT NULL AND thread_delete_after IS NOT NULL AND thread_deleted_at IS NULL"
             ),
         ),
         Index(
@@ -821,5 +912,10 @@ class GuildApplication(TimestampMixin, Base):
             "ix_guild_apps_removal_thread_pending",
             "id",
             postgresql_where=text("removal_thread_cleanup_pending"),
+        ),
+        Index(
+            "ix_guild_apps_removal_wl_role_pending",
+            "id",
+            postgresql_where=text("removal_waitlist_role_cleanup_pending"),
         ),
     )

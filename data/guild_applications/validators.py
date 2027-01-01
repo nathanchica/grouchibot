@@ -206,8 +206,17 @@ class GetApplicationsDueForKeepaliveInput(DataInputModel):
 
 
 class GetApplicationsDueForThreadDeletionInput(DataInputModel):
-    """Validated input parameters for selecting resolved applications whose threads are due for deletion."""
+    """Validated input parameters for selecting waitlisted or resolved applications with threads due for deletion."""
 
     delete_before: UtcDatetime
     server_id: SnowflakeId | None = None
     limit: PositiveBigInt | None = None
+
+
+class HasActiveWaitlistWithRoleInput(DataInputModel):
+    """Validated input parameters for checking whether a user holds another confirmed waitlist role row."""
+
+    server_id: SnowflakeId
+    applicant_user_id: SnowflakeId
+    role_id: SnowflakeId
+    exclude_application_id: PositiveBigInt | None = None

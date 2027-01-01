@@ -1,7 +1,7 @@
 """Pure waitlist ordering, compaction, position parsing, and diff helpers for guild applications."""
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -81,6 +81,21 @@ class WaitlistDiff:
     def live_thread_updates(self) -> tuple[WaitlistPositionChange, ...]:
         """Returns position changes eligible for live thread updates, or an empty tuple if over threshold."""
         return self.changes if self.should_update_threads else ()
+
+    def select_live_thread_updates(
+        self,
+        *,
+        eligible_application_ids: Collection[int],
+    ) -> tuple[WaitlistPositionChange, ...]:
+        """Filters changes to eligible IDs (e.g. `waitlist_pending`) before enforcing `live_update_threshold`."""
+        # Validate every supplied ID up front so malformed caller input always raises immediately.
+        eligible_ids = {
+            require_positive_int(value=app_id, name="eligible_application_ids") for app_id in eligible_application_ids
+        }
+        if not eligible_ids:
+            return ()
+        filtered = tuple(change for change in self.changes if change.application_id in eligible_ids)
+        return filtered if 0 < len(filtered) <= self.live_update_threshold else ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

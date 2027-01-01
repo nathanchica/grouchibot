@@ -28,6 +28,7 @@ from data.guild_applications.queries import (
     get_applications_due_for_thread_deletion,
     get_applications_pending_removal_card_cleanup,
     get_applications_pending_removal_thread_cleanup,
+    get_applications_pending_removal_waitlist_role_cleanup,
     get_expired_draft_applications,
     get_expired_waitlist_pending_applications,
     get_guild_application,
@@ -41,6 +42,7 @@ from data.guild_applications.queries import (
     get_server_application_config,
     get_tracked_application_thread,
     get_waitlist_pending_applications_needing_reminder,
+    has_active_waitlist_with_role,
 )
 from data.guild_applications.types import (
     GuildApplicationStatusCounts,
@@ -192,6 +194,12 @@ async def test_application_waitlist_count_and_maintenance_queries(monkeypatch: p
     monkeypatch.setattr(executors, "select_server_active_application_counts", AsyncMock(return_value=server_counts))
     monkeypatch.setattr(executors, "select_applications_pending_removal_card_cleanup", card_cleanup_mock)
     monkeypatch.setattr(executors, "select_applications_pending_removal_thread_cleanup", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        executors,
+        "select_applications_pending_removal_waitlist_role_cleanup",
+        AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr(executors, "select_has_active_waitlist_with_role", AsyncMock(return_value=True))
     monkeypatch.setattr(executors, "select_active_applications_for_thread_health_check", AsyncMock(return_value=[]))
     monkeypatch.setattr(executors, "select_expired_draft_applications", AsyncMock(return_value=[]))
     monkeypatch.setattr(executors, "select_expired_waitlist_pending_applications", AsyncMock(return_value=[]))
@@ -223,6 +231,16 @@ async def test_application_waitlist_count_and_maintenance_queries(monkeypatch: p
     assert await get_applications_pending_removal_card_cleanup(server_id=100, limit=5) == []
     assert await_kwargs(card_cleanup_mock)["limit"] == 5
     assert await get_applications_pending_removal_thread_cleanup(server_id=100, limit=5) == []
+    assert await get_applications_pending_removal_waitlist_role_cleanup(server_id=100, limit=5) == []
+    assert (
+        await has_active_waitlist_with_role(
+            server_id=100,
+            applicant_user_id=200,
+            role_id=888,
+            exclude_application_id=10,
+        )
+        is True
+    )
     assert await get_active_applications_for_thread_health_check(null_thread_created_before=offset_now) == []
     assert await get_expired_draft_applications(inactive_before=offset_now) == []
     assert await get_expired_waitlist_pending_applications(offered_before=offset_now) == []

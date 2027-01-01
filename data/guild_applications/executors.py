@@ -18,6 +18,7 @@ from data.guild_applications.cache.index_common import (
 from data.guild_applications.constants import (
     ACTIVE_GUILD_APPLICATION_STATUSES,
     RESOLVED_DECISION_GUILD_APPLICATION_STATUSES,
+    THREAD_AUTO_DELETE_GUILD_APPLICATION_STATUSES,
     WAITLIST_GUILD_APPLICATION_STATUSES,
     GuildApplicationStatus,
 )
@@ -87,6 +88,7 @@ async def _select_maintenance_targets(
             GuildApplication.last_keepalive_at,
             GuildApplication.last_activity_at,
             GuildApplication.thread_delete_after,
+            GuildApplication.removal_waitlist_role_id,
             GuildApplication.created_at,
         )
         .where(*predicates)
@@ -121,6 +123,7 @@ async def _select_maintenance_targets(
             last_keepalive_at=row.last_keepalive_at,
             last_activity_at=row.last_activity_at,
             thread_delete_after=row.thread_delete_after,
+            removal_waitlist_role_id=row.removal_waitlist_role_id,
             created_at=row.created_at,
         )
         for row in result.all()
@@ -652,6 +655,46 @@ async def select_applications_pending_removal_thread_cleanup(
     )
 
 
+async def select_applications_pending_removal_waitlist_role_cleanup(
+    *,
+    session: AsyncSession,
+    server_id: int | None = None,
+    limit: int | None = None,
+) -> list[MaintenanceApplicationTarget]:
+    """Selects guild-removed rows awaiting Waitlist Role cleanup, hitting `ix_guild_apps_removal_wl_role_pending`."""
+    # Use `== true()` rather than `IS true` so PostgreSQL matches the partial index predicate.
+    predicates: list[ColumnElement[bool]] = [GuildApplication.removal_waitlist_role_cleanup_pending == true()]
+    if server_id is not None:
+        predicates.append(GuildApplication.server_id == server_id)
+    return await _select_maintenance_targets(
+        session=session,
+        predicates=predicates,
+        order_by=(GuildApplication.id.asc(),),
+        limit=limit,
+    )
+
+
+async def select_has_active_waitlist_with_role(
+    *,
+    session: AsyncSession,
+    server_id: int,
+    applicant_user_id: int,
+    role_id: int,
+    exclude_application_id: int | None = None,
+) -> bool:
+    """Returns True if the applicant holds another confirmed `waitlisted` row with `assigned_waitlist_role_id`."""
+    predicates: list[ColumnElement[bool]] = [
+        GuildApplication.server_id == server_id,
+        GuildApplication.applicant_user_id == applicant_user_id,
+        GuildApplication.status == GuildApplicationStatus.WAITLISTED,
+        GuildApplication.assigned_waitlist_role_id == role_id,
+    ]
+    if exclude_application_id is not None:
+        predicates.append(GuildApplication.id != exclude_application_id)
+    statement = select(GuildApplication.id).where(*predicates).limit(1)
+    return (await session.scalar(statement)) is not None
+
+
 async def select_active_applications_for_thread_health_check(
     *,
     session: AsyncSession,
@@ -779,9 +822,9 @@ async def select_applications_due_for_thread_deletion(
     server_id: int | None = None,
     limit: int | None = None,
 ) -> list[MaintenanceApplicationTarget]:
-    """Selects accepted/rejected rows with open threads due for deletion at or before `delete_before`."""
+    """Selects waitlisted/accepted/rejected rows with open threads due for deletion at or before `delete_before`."""
     predicates: list[ColumnElement[bool]] = [
-        GuildApplication.status.in_(RESOLVED_DECISION_GUILD_APPLICATION_STATUSES),
+        GuildApplication.status.in_(THREAD_AUTO_DELETE_GUILD_APPLICATION_STATUSES),
         GuildApplication.thread_id.is_not(None),
         GuildApplication.thread_delete_after.is_not(None),
         GuildApplication.thread_delete_after <= delete_before,

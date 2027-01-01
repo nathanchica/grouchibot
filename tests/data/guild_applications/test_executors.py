@@ -394,6 +394,32 @@ async def test_maintenance_executors_compile_expected_predicates_and_hydrate_row
     assert "questions_snapshot" not in sql
     assert "LIMIT" in sql
 
+    await executors.select_applications_pending_removal_waitlist_role_cleanup(session=session, server_id=100, limit=7)
+    sql, _ = compile_pg(session.execute.await_args.args[0])
+    assert "guild_applications.removal_waitlist_role_cleanup_pending = true" in sql
+    assert "IS true" not in sql
+    assert "removal_waitlist_role_id" in sql
+    assert "LIMIT" in sql
+
+    session.scalar = AsyncMock(return_value=42)
+    assert (
+        await executors.select_has_active_waitlist_with_role(
+            session=session,
+            server_id=100,
+            applicant_user_id=200,
+            role_id=888,
+            exclude_application_id=10,
+        )
+        is True
+    )
+    has_role_sql, has_role_params = compile_pg(session.scalar.await_args.args[0])
+    assert "guild_applications.status =" in has_role_sql
+    assert "guild_applications.assigned_waitlist_role_id =" in has_role_sql
+    assert "guild_applications.id !=" in has_role_sql
+    assert GuildApplicationStatus.WAITLISTED in has_role_params.values()
+    assert 888 in has_role_params.values()
+    assert 10 in has_role_params.values()
+
     await executors.select_active_applications_for_thread_health_check(
         session=session,
         null_thread_created_before=cutoff,
@@ -469,6 +495,7 @@ async def test_maintenance_executors_compile_expected_predicates_and_hydrate_row
             last_keepalive_at=cutoff,
             last_activity_at=cutoff,
             thread_delete_after=cutoff,
+            removal_waitlist_role_id=None,
             created_at=cutoff,
         )
     ]
@@ -491,4 +518,8 @@ async def test_maintenance_executors_compile_expected_predicates_and_hydrate_row
     assert "guild_applications.thread_deleted_at IS NULL" in sql
     assert "ORDER BY guild_applications.thread_delete_after ASC, guild_applications.id ASC" in sql
     status_param = next(val for val in params.values() if isinstance(val, tuple | list))
-    assert set(status_param) == {GuildApplicationStatus.ACCEPTED, GuildApplicationStatus.REJECTED}
+    assert set(status_param) == {
+        GuildApplicationStatus.WAITLISTED,
+        GuildApplicationStatus.ACCEPTED,
+        GuildApplicationStatus.REJECTED,
+    }

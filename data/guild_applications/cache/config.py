@@ -30,6 +30,26 @@ from utils.validation import require_positive_int
 
 def _require_consistent_config(*, config: ServerApplicationConfig) -> ServerApplicationConfig:
     require_positive_int(value=config.server_id, name="server_id")
+    if config.landing_channel_id is not None:
+        require_positive_int(value=config.landing_channel_id, name="landing_channel_id")
+    if config.waitlist_status_channel_id is not None:
+        require_positive_int(value=config.waitlist_status_channel_id, name="waitlist_status_channel_id")
+    if config.waitlist_status_message_id is not None:
+        require_positive_int(value=config.waitlist_status_message_id, name="waitlist_status_message_id")
+    if config.waitlist_role_id is not None:
+        require_positive_int(value=config.waitlist_role_id, name="waitlist_role_id")
+    if (
+        config.landing_channel_id is not None
+        and config.waitlist_status_channel_id is not None
+        and config.landing_channel_id == config.waitlist_status_channel_id
+    ):
+        raise ValueError(
+            f"landing_channel_id and waitlist_status_channel_id must differ for server '{config.server_id}'"
+        )
+    if config.waitlist_status_message_id is not None and config.waitlist_status_channel_id is None:
+        raise ValueError(
+            f"waitlist_status_message_id requires waitlist_status_channel_id for server '{config.server_id}'"
+        )
     seen_guild_keys: set[tuple[str, str]] = set()
     seen_guild_ids: set[int] = set()
     for guild in config.guilds:
@@ -58,7 +78,14 @@ def _require_consistent_config(*, config: ServerApplicationConfig) -> ServerAppl
 def default_server_application_config(*, server_id: int) -> ServerApplicationConfig:
     """Returns an unsaved default `ServerApplicationConfig` for `server_id`."""
     validated_server_id = require_positive_int(value=server_id, name="server_id")
-    return ServerApplicationConfig(server_id=validated_server_id, landing_channel_id=None, guilds=[])
+    return ServerApplicationConfig(
+        server_id=validated_server_id,
+        landing_channel_id=None,
+        waitlist_status_channel_id=None,
+        waitlist_status_message_id=None,
+        waitlist_role_id=None,
+        guilds=[],
+    )
 
 
 def clone_server_application_guild(*, guild: ServerApplicationGuild) -> ServerApplicationGuild:
@@ -122,6 +149,9 @@ def clone_server_application_config(*, config: ServerApplicationConfig) -> Serve
     return ServerApplicationConfig(
         server_id=config.server_id,
         landing_channel_id=config.landing_channel_id,
+        waitlist_status_channel_id=config.waitlist_status_channel_id,
+        waitlist_status_message_id=config.waitlist_status_message_id,
+        waitlist_role_id=config.waitlist_role_id,
         created_at=config.created_at,
         updated_at=config.updated_at,
         guilds=[clone_server_application_guild(guild=guild) for guild in config.guilds],
