@@ -85,12 +85,21 @@ async def upsert_server_application_config_row(
     server_id: int,
     curr_time: datetime,
     landing_channel_id: int | UnsetType | None = UNSET,
+    waitlist_status_channel_id: int | UnsetType | None = UNSET,
+    waitlist_status_message_id: int | UnsetType | None = UNSET,
+    waitlist_role_id: int | UnsetType | None = UNSET,
     load_guilds: bool = True,
 ) -> ServerApplicationConfig:
     """Inserts or partially updates a `server_application_configs` row for `server_id`."""
     optional_updates: dict[str, object] = {}
     if not isinstance(landing_channel_id, UnsetType):
         optional_updates["landing_channel_id"] = landing_channel_id
+    if not isinstance(waitlist_status_channel_id, UnsetType):
+        optional_updates["waitlist_status_channel_id"] = waitlist_status_channel_id
+    if not isinstance(waitlist_status_message_id, UnsetType):
+        optional_updates["waitlist_status_message_id"] = waitlist_status_message_id
+    if not isinstance(waitlist_role_id, UnsetType):
+        optional_updates["waitlist_role_id"] = waitlist_role_id
 
     insert_values: dict[str, object] = {
         "server_id": server_id,
@@ -502,18 +511,27 @@ async def transition_applications_to_guild_removed(
     for app in applications:
         guild_key = GuildApplicationKey(world=app.world, normalized_guild_name=app.normalized_guild_name)
         archive_channel_id = archive_channel_by_guild_key.get(guild_key)
-        is_submitted = app.submitted_at is not None
+        previous_status = app.status
+        # Coerce with bool() because unsaved ORM instances leave is_manual_waitlist as None before INSERT flush.
+        has_card = bool(app.submitted_at is not None or app.is_manual_waitlist)
+        needs_waitlist_role_cleanup = (
+            previous_status == GuildApplicationStatus.WAITLISTED and app.assigned_waitlist_role_id is not None
+        )
 
         app.status = GuildApplicationStatus.GUILD_REMOVED
         app.draft_step = None
         app.waitlist_position = None
         app.edit_prompt_message_id = None
+        app.thread_delete_after = None
+        app.card_resend_pending = False
         app.resolved_at = curr_time
         app.resolution_reason = GuildApplicationResolutionReason.GUILD_REMOVED
         app.card_revision += 1
-        app.removal_card_cleanup_pending = is_submitted
+        app.removal_card_cleanup_pending = has_card
         app.removal_thread_cleanup_pending = app.thread_id is not None
-        app.removal_archive_channel_id = archive_channel_id if is_submitted else None
+        app.removal_archive_channel_id = archive_channel_id if has_card else None
+        app.removal_waitlist_role_id = app.assigned_waitlist_role_id if needs_waitlist_role_cleanup else None
+        app.removal_waitlist_role_cleanup_pending = needs_waitlist_role_cleanup
         app.updated_at = curr_time
         snapshots.append(_clone_detached_guild_application(application=app, guild_config_id=None))
 

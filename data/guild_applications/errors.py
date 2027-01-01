@@ -132,6 +132,25 @@ class GuildApplicationRoleOverlapError(GuildApplicationsDataError, RoleOverlapEr
         super().__init__(f"{outcome.title()} add and remove role lists cannot overlap (roles: {role_list})")
 
 
+class GuildApplicationWaitlistRoleConflictError(GuildApplicationsDataError, RoleOverlapError):
+    """Raised when the server Waitlist Role overlaps with a guild's accept or reject role list."""
+
+    def __init__(
+        self,
+        *,
+        role_id: int,
+        conflicting_guild_config_id: int,
+        conflicting_action_kind: GuildApplicationRoleAction,
+    ) -> None:
+        self.role_id = role_id
+        self.conflicting_guild_config_id = conflicting_guild_config_id
+        self.conflicting_action_kind = conflicting_action_kind
+        super().__init__(
+            f"Waitlist role '{role_id}' conflicts with '{conflicting_action_kind.value}' "
+            f"on guild config '{conflicting_guild_config_id}'"
+        )
+
+
 class GuildApplicationQuestionCapacityError(GuildApplicationsDataError, ValueError):
     """Raised when replacing a guild's questions with more than the configured maximum."""
 

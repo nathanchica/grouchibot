@@ -445,3 +445,37 @@ class TestCalculateDiffAndDefensiveGuards:
             reorder_waitlist(entries=gapped, application_id=1, target_position=2)
         with pytest.raises(ValueError, match="contiguous"):
             remove_from_waitlist(entries=gapped, application_id=1)
+
+    def test_select_live_thread_updates_filters_before_threshold(self) -> None:
+        # Total shift of 40 exceeds the 25-row threshold, yet only 25 rows are eligible (WAITLIST_PENDING).
+        entries = _make_entries(*range(1, 51))
+        result = reorder_waitlist(entries=entries, application_id=1, target_position=40)
+        assert result.diff.affected_count == 40
+        assert result.diff.exceeds_live_update_threshold is True
+        assert result.diff.live_thread_updates == ()
+
+        eligible_25 = [change.application_id for change in result.diff.changes[:25]]
+        selected_25 = result.diff.select_live_thread_updates(eligible_application_ids=eligible_25)
+        assert selected_25 == result.diff.changes[:25]
+
+        # Crossing 26 eligible rows suppresses live thread updates.
+        eligible_26 = [change.application_id for change in result.diff.changes[:26]]
+        assert result.diff.select_live_thread_updates(eligible_application_ids=eligible_26) == ()
+
+        # Empty eligible set and IDs absent from diff both return ().
+        assert result.diff.select_live_thread_updates(eligible_application_ids=()) == ()
+        assert result.diff.select_live_thread_updates(eligible_application_ids={999}) == ()
+
+        # Zero threshold suppresses even 1 eligible change.
+        zero_diff = calculate_waitlist_diff(
+            before=_make_entries(1, 2),
+            after=_make_entries(2, 1),
+            live_update_threshold=0,
+        )
+        assert zero_diff.select_live_thread_updates(eligible_application_ids={1}) == ()
+
+        # Invalid IDs fail fast even when no changes exist.
+        empty_diff = calculate_waitlist_diff(before=(), after=())
+        for bad_id in (0, -1, True, "1"):
+            with pytest.raises(ValueError, match="eligible_application_ids"):
+                empty_diff.select_live_thread_updates(eligible_application_ids=(bad_id,))  # type: ignore[arg-type]

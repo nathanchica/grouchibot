@@ -12,6 +12,7 @@ GUILD_APPLICATION_DESCRIPTION_MAX_LENGTH: Final[int] = 1_000
 GUILD_APPLICATION_QUESTION_PROMPT_MAX_LENGTH: Final[int] = 500
 GUILD_APPLICATION_TEMPLATE_MAX_LENGTH: Final[int] = 1_000
 GUILD_APPLICATION_ADMIN_NOTE_MAX_LENGTH: Final[int] = 1_000
+GUILD_APPLICATION_WAITLIST_NOTE_MAX_LENGTH: Final[int] = 1_000
 GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH: Final[int] = 17
 GUILD_APPLICATION_DISCORD_NAME_MAX_LENGTH: Final[int] = 100
 GUILD_APPLICATION_TRANSCRIPT_FILENAME_MAX_LENGTH: Final[int] = 100
@@ -84,4 +85,16 @@ TERMINAL_GUILD_APPLICATION_STATUSES: Final[tuple[GuildApplicationStatus, ...]] =
     GuildApplicationStatus.REJECTED,
     GuildApplicationStatus.USER_CANCELLED,
     GuildApplicationStatus.GUILD_REMOVED,
+)
+MANUAL_WAITLIST_ALLOWED_STATUSES: Final[tuple[GuildApplicationStatus, ...]] = (
+    GuildApplicationStatus.WAITLISTED,
+    GuildApplicationStatus.ACCEPTED,
+    GuildApplicationStatus.REJECTED,
+    GuildApplicationStatus.USER_CANCELLED,
+    GuildApplicationStatus.GUILD_REMOVED,
+)
+THREAD_AUTO_DELETE_GUILD_APPLICATION_STATUSES: Final[tuple[GuildApplicationStatus, ...]] = (
+    GuildApplicationStatus.WAITLISTED,
+    GuildApplicationStatus.ACCEPTED,
+    GuildApplicationStatus.REJECTED,
 )

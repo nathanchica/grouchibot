@@ -87,6 +87,7 @@ async def handle_accept_guild_application(
         app.draft_step = None
         app.waitlist_position = None
         app.edit_prompt_message_id = None
+        app.card_resend_pending = False
         app.resolved_at = params.curr_time
         app.resolved_by_user_id = params.resolved_by_user_id
         app.resolution_reason = (
@@ -303,6 +304,7 @@ async def handle_reject_guild_application(
         app.draft_step = None
         app.waitlist_position = None
         app.edit_prompt_message_id = None
+        app.card_resend_pending = False
         app.resolved_at = params.curr_time
         app.resolved_by_user_id = params.resolved_by_user_id
         app.admin_note = params.admin_note
@@ -392,6 +394,7 @@ async def handle_cancel_guild_application(
         app.draft_step = None
         app.waitlist_position = None
         app.edit_prompt_message_id = None
+        app.card_resend_pending = False
         app.resolved_at = params.curr_time
         app.resolved_by_user_id = params.resolved_by_user_id
         app.resolution_reason = params.resolution_reason

@@ -38,6 +38,10 @@ def _make_app(
     submitted_at: datetime | None = NOW,
     thread_id: int | None = 700,
     waitlist_position: int | None = None,
+    is_manual_waitlist: bool = False,
+    assigned_waitlist_role_id: int | None = None,
+    thread_delete_after: datetime | None = None,
+    card_resend_pending: bool = False,
 ) -> GuildApplication:
     return GuildApplication(
         id=app_id,
@@ -51,6 +55,10 @@ def _make_app(
         submitted_at=submitted_at,
         thread_id=thread_id,
         waitlist_position=waitlist_position,
+        is_manual_waitlist=is_manual_waitlist,
+        assigned_waitlist_role_id=assigned_waitlist_role_id,
+        thread_delete_after=thread_delete_after,
+        card_resend_pending=card_resend_pending,
         card_revision=2,
         last_activity_at=NOW,
         created_at=NOW,
@@ -87,10 +95,16 @@ async def test_config_mutation_executors_compile_expected_postgres_sql():
         server_id=100,
         curr_time=NOW,
         landing_channel_id=500,
+        waitlist_status_channel_id=510,
+        waitlist_status_message_id=610,
+        waitlist_role_id=710,
     )
     upsert_sql, upsert_params = compile_pg(session.execute.await_args.args[0])
     assert "ON CONFLICT (server_id) DO UPDATE" in upsert_sql
-    assert 500 in upsert_params.values()
+    assert "waitlist_status_channel_id" in upsert_sql
+    assert "waitlist_status_message_id" in upsert_sql
+    assert "waitlist_role_id" in upsert_sql
+    assert {500, 510, 610, 710}.issubset(set(upsert_params.values()))
 
     await mutation_executors.upsert_server_application_config_row(
         session=session,
@@ -208,17 +222,36 @@ async def test_select_identity_and_transition_to_guild_removed_flush_before_dele
         submitted_at=NOW,
         thread_id=None,
         waitlist_position=1,
+        assigned_waitlist_role_id=888,
+        card_resend_pending=True,
+    )
+    manual_wl_app = _make_app(
+        app_id=3,
+        status=GuildApplicationStatus.WAITLISTED,
+        submitted_at=None,
+        thread_id=703,
+        waitlist_position=2,
+        is_manual_waitlist=True,
+        thread_delete_after=NOW,
+    )
+    waitlist_pending_app = _make_app(
+        app_id=4,
+        status=GuildApplicationStatus.WAITLIST_PENDING,
+        submitted_at=NOW,
+        thread_id=704,
+        waitlist_position=3,
+        assigned_waitlist_role_id=888,
     )
     snapshots = await mutation_executors.transition_applications_to_guild_removed(
         session=session,
-        applications=(draft_app, waitlisted_app),
+        applications=(draft_app, waitlisted_app, manual_wl_app, waitlist_pending_app),
         archive_channel_by_guild_key={key: 999},
         curr_time=NOW,
     )
     session.flush.assert_awaited_once()
-    assert len(snapshots) == 2
+    assert len(snapshots) == 4
 
-    draft_snap, wl_snap = snapshots
+    draft_snap, wl_snap, manual_snap, pending_snap = snapshots
     assert draft_snap.status == GuildApplicationStatus.GUILD_REMOVED
     assert draft_snap.guild_config_id is None
     assert draft_snap.resolution_reason == GuildApplicationResolutionReason.GUILD_REMOVED
@@ -226,14 +259,34 @@ async def test_select_identity_and_transition_to_guild_removed_flush_before_dele
     assert draft_snap.removal_card_cleanup_pending is False
     assert draft_snap.removal_thread_cleanup_pending is True
     assert draft_snap.removal_archive_channel_id is None
+    assert draft_snap.removal_waitlist_role_cleanup_pending is False
+    assert draft_snap.removal_waitlist_role_id is None
 
     assert wl_snap.status == GuildApplicationStatus.GUILD_REMOVED
     assert wl_snap.guild_config_id is None
     assert wl_snap.waitlist_position is None
     assert wl_snap.card_revision == 3
+    assert wl_snap.card_resend_pending is False
     assert wl_snap.removal_card_cleanup_pending is True
     assert wl_snap.removal_thread_cleanup_pending is False
     assert wl_snap.removal_archive_channel_id == 999
+    assert wl_snap.removal_waitlist_role_cleanup_pending is True
+    assert wl_snap.removal_waitlist_role_id == 888
+
+    assert manual_snap.status == GuildApplicationStatus.GUILD_REMOVED
+    assert manual_snap.thread_delete_after is None
+    assert manual_snap.removal_card_cleanup_pending is True
+    assert manual_snap.removal_archive_channel_id == 999
+    assert manual_snap.removal_thread_cleanup_pending is True
+    assert manual_snap.removal_waitlist_role_cleanup_pending is False
+    assert manual_snap.removal_waitlist_role_id is None
+
+    assert pending_snap.status == GuildApplicationStatus.GUILD_REMOVED
+    assert pending_snap.removal_card_cleanup_pending is True
+    assert pending_snap.removal_archive_channel_id == 999
+    assert pending_snap.removal_thread_cleanup_pending is True
+    assert pending_snap.removal_waitlist_role_cleanup_pending is False
+    assert pending_snap.removal_waitlist_role_id is None
 
 
 async def test_remaining_mutation_executors_compile_postgres_sql():

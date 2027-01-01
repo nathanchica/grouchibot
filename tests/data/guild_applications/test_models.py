@@ -13,10 +13,13 @@ from data.guild_applications.constants import (
     GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH,
     GUILD_APPLICATION_TEMPLATE_MAX_LENGTH,
     GUILD_APPLICATION_TRANSCRIPT_FILENAME_MAX_LENGTH,
+    GUILD_APPLICATION_WAITLIST_NOTE_MAX_LENGTH,
     GUILD_APPLICATIONS_MAX_WAITLIST_SIZE,
+    MANUAL_WAITLIST_ALLOWED_STATUSES,
     RESOLVED_DECISION_GUILD_APPLICATION_STATUSES,
     SUBMITTED_ACTIVE_GUILD_APPLICATION_STATUSES,
     TERMINAL_GUILD_APPLICATION_STATUSES,
+    THREAD_AUTO_DELETE_GUILD_APPLICATION_STATUSES,
     WAITLIST_GUILD_APPLICATION_STATUSES,
     GuildApplicationRoleAction,
     GuildApplicationStatus,
@@ -50,6 +53,12 @@ def test_guild_applications_status_group_partition_invariants():
     assert submitted_active == active - {GuildApplicationStatus.DRAFT}
     assert waitlist < submitted_active
     assert set(RESOLVED_DECISION_GUILD_APPLICATION_STATUSES) < terminal
+    assert set(MANUAL_WAITLIST_ALLOWED_STATUSES) == {GuildApplicationStatus.WAITLISTED} | terminal
+    assert set(THREAD_AUTO_DELETE_GUILD_APPLICATION_STATUSES) == {
+        GuildApplicationStatus.WAITLISTED,
+        GuildApplicationStatus.ACCEPTED,
+        GuildApplicationStatus.REJECTED,
+    }
 
 
 def test_guild_applications_deferrable_and_fk_delete_policies():
@@ -101,3 +110,38 @@ def test_guild_applications_data_and_service_constant_parity():
     assert GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH == PREFERRED_NAME_MAX_LENGTH
     assert GUILD_APPLICATION_TEMPLATE_MAX_LENGTH == MAX_TEMPLATE_LENGTH
     assert GUILD_APPLICATION_TRANSCRIPT_FILENAME_MAX_LENGTH == MAX_TRANSCRIPT_FILENAME_LENGTH
+    assert GUILD_APPLICATION_WAITLIST_NOTE_MAX_LENGTH == 1_000
+
+
+def test_guild_applications_waitlist_v2_constraints_and_indexes():
+    configs_sql = _compile_table_ddl("server_application_configs")
+    assert "ck_server_application_configs_waitlist_status_ch_positive" in configs_sql
+    assert "ck_server_application_configs_waitlist_status_msg_positive" in configs_sql
+    assert "ck_server_application_configs_waitlist_role_id_positive" in configs_sql
+    assert "ck_server_application_configs_channels_distinct" in configs_sql
+    assert "ck_server_application_configs_waitlist_status_msg_ch_req" in configs_sql
+
+    apps_sql = _compile_table_ddl("guild_applications")
+    assert "card_resend_pending BOOLEAN DEFAULT false NOT NULL" in apps_sql
+    assert "is_manual_waitlist BOOLEAN DEFAULT false NOT NULL" in apps_sql
+    assert "waitlist_note VARCHAR(1000)" in apps_sql
+    assert "ck_guild_applications_manual_waitlist_added_by_pair" in apps_sql
+    assert "ck_guild_applications_waitlist_added_by_positive" in apps_sql
+    assert "ck_guild_applications_manual_waitlist_status" in apps_sql
+    assert "ck_guild_applications_waitlist_note_valid" in apps_sql
+    assert "ck_guild_applications_assigned_waitlist_role_pos" in apps_sql
+    assert "ck_guild_applications_removal_waitlist_role_valid" in apps_sql
+    assert "ck_guild_applications_removal_wl_role_cleanup_valid" in apps_sql
+    assert "status = 'waitlisted' AND (submitted_at IS NOT NULL OR is_manual_waitlist)" in apps_sql
+    assert "status = 'waitlisted' AND thread_id IS NOT NULL" in apps_sql
+
+    apps_indexes = {
+        str(idx.name): str(idx.dialect_options["postgresql"]["where"])
+        for idx in Base.metadata.tables["guild_applications"].indexes
+    }
+    assert apps_indexes["ix_guild_apps_keepalive"] == "status = 'open'"
+    assert (
+        apps_indexes["ix_guild_apps_thread_delete_after"] == "status IN ('waitlisted', 'accepted', 'rejected') "
+        "AND thread_id IS NOT NULL AND thread_delete_after IS NOT NULL AND thread_deleted_at IS NULL"
+    )
+    assert apps_indexes["ix_guild_apps_removal_wl_role_pending"] == "removal_waitlist_role_cleanup_pending"

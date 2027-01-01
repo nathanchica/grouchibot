@@ -19,12 +19,18 @@ def make_config(
     *,
     server_id: int = 100,
     landing_channel_id: int | None = 500,
+    waitlist_status_channel_id: int | None = None,
+    waitlist_status_message_id: int | None = None,
+    waitlist_role_id: int | None = None,
     guilds: list[ServerApplicationGuild] | None = None,
 ) -> ServerApplicationConfig:
     now = datetime(2026, 12, 31, 10, 0, 0, tzinfo=UTC)
     return ServerApplicationConfig(
         server_id=server_id,
         landing_channel_id=landing_channel_id,
+        waitlist_status_channel_id=waitlist_status_channel_id,
+        waitlist_status_message_id=waitlist_status_message_id,
+        waitlist_role_id=waitlist_role_id,
         created_at=now,
         updated_at=now,
         guilds=guilds if guilds is not None else [],

@@ -196,6 +196,47 @@ async def test_edit_prompt_and_submitted_answers_guards(monkeypatch: pytest.Monk
     assert updated.edit_prompt_message_id is None
     assert updated.answers_edited_at == NOW
     assert updated.card_revision == 1
+    assert updated.card_resend_pending is True
+
+    # Manual waitlisted row with submitted_at=None must not allow answer edits or opening new edit prompts.
+    manual_wl_no_submit = make_app(
+        app_id=13,
+        status=GuildApplicationStatus.WAITLISTED,
+        submitted_at=None,
+        is_manual_waitlist=True,
+        waitlist_added_by_user_id=300,
+        thread_id=701,
+        edit_prompt_message_id=500,
+    )
+    monkeypatch.setattr(executors, "select_guild_application", AsyncMock(return_value=manual_wl_no_submit))
+    assert (
+        await set_application_edit_prompt(
+            server_id=100,
+            application_id=13,
+            edit_prompt_message_id=501,
+            curr_time=NOW,
+        )
+        is None
+    )
+    assert (
+        await update_submitted_answers(
+            server_id=100,
+            application_id=13,
+            expected_edit_prompt_message_id=500,
+            questions_answers_snapshot=[{"position": 1, "prompt": "Why?", "answer": "New"}],
+            curr_time=NOW,
+        )
+        is None
+    )
+    # Clearing a stale edit prompt pointer remains allowed on unsubmitted manual waitlisted rows.
+    cleared_prompt = await set_application_edit_prompt(
+        server_id=100,
+        application_id=13,
+        edit_prompt_message_id=None,
+        expected_edit_prompt_message_id=500,
+        curr_time=NOW,
+    )
+    assert cleared_prompt is not None and cleared_prompt.edit_prompt_message_id is None
 
     # require_open_thread=True returns None when thread_id is None.
     open_no_thread = make_app(

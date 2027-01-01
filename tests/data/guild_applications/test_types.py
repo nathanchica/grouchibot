@@ -212,6 +212,42 @@ def test_maintenance_application_target_validation_and_utc_normalization():
     assert accepted_target.guild_config_id is None
     assert accepted_target.thread_delete_after == _utc_dt()
 
+    waitlisted_with_thread_target = _make_maintenance_target(
+        status=GuildApplicationStatus.WAITLISTED,
+        waitlist_position=1,
+        waitlist_offered_at=_utc_dt(),
+        thread_id=700,
+        thread_delete_after=_offset_dt(),
+    )
+    assert waitlisted_with_thread_target.thread_delete_after == _utc_dt()
+
+    removed_role_target = _make_maintenance_target(
+        guild_config_id=None,
+        status=GuildApplicationStatus.GUILD_REMOVED,
+        removal_waitlist_role_id=888,
+    )
+    assert removed_role_target.removal_waitlist_role_id == 888
+
+    with pytest.raises(ValueError, match="requires thread_id when status is 'waitlisted'"):
+        _make_maintenance_target(
+            status=GuildApplicationStatus.WAITLISTED,
+            waitlist_position=1,
+            waitlist_offered_at=_utc_dt(),
+            thread_id=None,
+            thread_delete_after=_utc_dt(),
+        )
+    with pytest.raises(ValueError, match="removal_waitlist_role_id must be None"):
+        _make_maintenance_target(
+            status=GuildApplicationStatus.ACCEPTED,
+            removal_waitlist_role_id=888,
+        )
+    with pytest.raises(ValueError, match="removal_waitlist_role_id"):
+        _make_maintenance_target(
+            guild_config_id=None,
+            status=GuildApplicationStatus.GUILD_REMOVED,
+            removal_waitlist_role_id=0,
+        )
+
     with pytest.raises(ValueError, match="guild_config_id is required"):
         _make_maintenance_target(status=GuildApplicationStatus.OPEN, guild_config_id=None)
     with pytest.raises(ValueError, match="waitlist_position is required"):

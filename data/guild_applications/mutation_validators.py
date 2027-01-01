@@ -40,6 +40,7 @@ from data.guild_applications.constants import (
     GUILD_APPLICATION_TEMPLATE_MAX_LENGTH,
     GUILD_APPLICATION_TRANSCRIPT_FILENAME_MAX_LENGTH,
     GUILD_APPLICATION_TRANSCRIPT_FILENAME_PATTERN,
+    GUILD_APPLICATION_WAITLIST_NOTE_MAX_LENGTH,
     GUILD_APPLICATIONS_MAX_QUESTIONS,
     SUBMITTED_ACTIVE_GUILD_APPLICATION_STATUSES,
     GuildApplicationDraftStep,
@@ -290,6 +291,19 @@ def _require_nonempty_submitted_active_statuses(
     return deduped
 
 
+def _require_nonempty_recoverable_statuses(
+    items: tuple[GuildApplicationStatus, ...],
+) -> tuple[GuildApplicationStatus, ...]:
+    recoverable = (GuildApplicationStatus.OPEN, GuildApplicationStatus.WAITLIST_PENDING)
+    deduped = tuple(dict.fromkeys(items))
+    if not deduped:
+        raise ValueError("allowed_statuses must contain at least one status")
+    invalid = [status.value for status in deduped if status not in recoverable]
+    if invalid:
+        raise ValueError(f"allowed_statuses must only contain open or waitlist_pending, got: {', '.join(invalid)}")
+    return deduped
+
+
 def _require_thread_outcome_exclusive(
     *,
     thread_delete_after: object,
@@ -343,6 +357,13 @@ UnsetOrNullableDiscordNameSnapshot = Annotated[
         )
     ),
 ]
+OptionalPreferredNameSnapshot = Annotated[
+    str | None,
+    _optional_single_line_validator(
+        field_name="preferred_name_snapshot",
+        max_length=GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH,
+    ),
+]
 UnsetOrNullablePreferredNameSnapshot = Annotated[
     str | UnsetType | None,
     unset_aware_before_validator(
@@ -378,6 +399,13 @@ OptionalAdminNote = Annotated[
     _optional_multiline_validator(
         field_name="admin_note",
         max_length=GUILD_APPLICATION_ADMIN_NOTE_MAX_LENGTH,
+    ),
+]
+OptionalWaitlistNote = Annotated[
+    str | None,
+    _optional_multiline_validator(
+        field_name="waitlist_note",
+        max_length=GUILD_APPLICATION_WAITLIST_NOTE_MAX_LENGTH,
     ),
 ]
 RequiredAdminNote = Annotated[
@@ -446,6 +474,10 @@ UnsetOrNullableQuestionsAnswersSnapshot = Annotated[
     list[dict[str, object]] | UnsetType | None,
     unset_aware_before_validator(_normalize_optional_questions_answers_snapshot),
 ]
+OptionalCharacterSnapshot = Annotated[
+    dict[str, Any] | None,
+    BeforeValidator(_normalize_optional_character_snapshot),
+]
 UnsetOrNullableCharacterSnapshot = Annotated[
     dict[str, Any] | UnsetType | None,
     unset_aware_before_validator(_normalize_optional_character_snapshot),
@@ -461,6 +493,11 @@ NonEmptySubmittedActiveStatuses = Annotated[
     BeforeValidator(_coerce_statuses_tuple),
     AfterValidator(_require_nonempty_submitted_active_statuses),
 ]
+NonEmptyRecoverableStatuses = Annotated[
+    tuple[GuildApplicationStatusField, ...],
+    BeforeValidator(_coerce_statuses_tuple),
+    AfterValidator(_require_nonempty_recoverable_statuses),
+]
 OptionalApplicationStatus = Annotated[
     GuildApplicationStatus | None,
     BeforeValidator(_nullable_str_enum_fn(GuildApplicationStatus)),
@@ -473,6 +510,19 @@ class UpdateServerApplicationConfigInput(DataInputModel):
     server_id: SnowflakeId
     curr_time: UtcDatetime
     landing_channel_id: UnsetOrNullableSnowflakeId = UNSET
+    waitlist_status_channel_id: UnsetOrNullableSnowflakeId = UNSET
+    waitlist_status_message_id: UnsetOrNullableSnowflakeId = UNSET
+    waitlist_role_id: UnsetOrNullableSnowflakeId = UNSET
+
+    @model_validator(mode="after")
+    def _check_waitlist_status_message_requires_channel(self) -> "UpdateServerApplicationConfigInput":
+        if (
+            self.waitlist_status_channel_id is None
+            and not isinstance(self.waitlist_status_message_id, UnsetType)
+            and self.waitlist_status_message_id is not None
+        ):
+            raise ValueError("waitlist_status_message_id cannot be set when waitlist_status_channel_id is None")
+        return self
 
 
 class RegisterApplicationGuildInput(DataInputModel):
@@ -683,6 +733,45 @@ class ConfirmApplicationWaitlistInput(DataInputModel):
     curr_time: UtcDatetime
     waitlist_prompt_message_id: UnsetOrNullableSnowflakeId = UNSET
     thread_status_message_id: UnsetOrNullableSnowflakeId = UNSET
+    thread_delete_after: UtcDatetime | None = None
+    assigned_waitlist_role_id: SnowflakeId | None = None
+
+
+class CreateManualWaitlistApplicationInput(DataInputModel):
+    """Validated inputs for manually creating a threadless `waitlisted` application record."""
+
+    guild_config_id: PositiveBigInt
+    server_id: SnowflakeId
+    normalized_guild_name: ClassicRankGuildNormalizedName
+    guild_name_snapshot: GuildNameSnapshot
+    applicant_user_id: SnowflakeId
+    waitlist_added_by_user_id: SnowflakeId
+    curr_time: UtcDatetime
+    world: ClassicRankWorld = CLASSICRANK_DEFAULT_WORLD
+    waitlist_note: OptionalWaitlistNote = None
+    assigned_waitlist_role_id: SnowflakeId | None = None
+    timezone_snapshot: OptionalTimezoneSnapshot = None
+    character_snapshot: OptionalCharacterSnapshot = None
+    preferred_name_snapshot: OptionalPreferredNameSnapshot = None
+    applicant_username_snapshot: OptionalDiscordNameSnapshot = None
+    applicant_display_name_snapshot: OptionalDiscordNameSnapshot = None
+
+
+class TransitionApplicationToManualWaitlistInput(DataInputModel):
+    """Validated inputs for moving an existing `draft` or `open` application directly into `waitlisted`."""
+
+    server_id: SnowflakeId
+    application_id: PositiveBigInt
+    waitlist_added_by_user_id: SnowflakeId
+    curr_time: UtcDatetime
+    waitlist_note: OptionalWaitlistNote = None
+    assigned_waitlist_role_id: SnowflakeId | None = None
+    thread_delete_after: UtcDatetime | None = None
+    timezone_snapshot: UnsetOrNullableTimezoneSnapshot = UNSET
+    character_snapshot: UnsetOrNullableCharacterSnapshot = UNSET
+    preferred_name_snapshot: UnsetOrNullablePreferredNameSnapshot = UNSET
+    applicant_username_snapshot: UnsetOrNullableDiscordNameSnapshot = UNSET
+    applicant_display_name_snapshot: UnsetOrNullableDiscordNameSnapshot = UNSET
 
 
 class ReorderGuildWaitlistInput(DataInputModel):
@@ -794,14 +883,14 @@ class CancelGuildApplicationInput(DataInputModel):
 
 
 class RecoverApplicationThreadInput(DataInputModel):
-    """Validated inputs for attaching a replacement thread to an active submitted application."""
+    """Validated inputs for attaching a replacement thread to an `open` or `waitlist_pending` application."""
 
     server_id: SnowflakeId
     application_id: PositiveBigInt
     expected_old_thread_id: SnowflakeId | None
     new_thread_id: SnowflakeId
     curr_time: UtcDatetime
-    allowed_statuses: NonEmptySubmittedActiveStatuses = (
+    allowed_statuses: NonEmptyRecoverableStatuses = (
         GuildApplicationStatus.OPEN,
         GuildApplicationStatus.WAITLIST_PENDING,
     )
@@ -847,6 +936,16 @@ class AttachDecisionThreadInput(DataInputModel):
     curr_time: UtcDatetime
 
 
+class AttachWaitlistChatThreadInput(DataInputModel):
+    """Validated inputs for attaching an on-demand `Chat` thread to a threadless `waitlisted` row."""
+
+    server_id: SnowflakeId
+    application_id: PositiveBigInt
+    thread_id: SnowflakeId
+    thread_delete_after: UtcDatetime
+    curr_time: UtcDatetime
+
+
 class UpdateApplicationCardDeliveryInput(DataInputModel):
     """Validated inputs for persisting delivered card pointers guarded by `card_revision`."""
 
@@ -857,6 +956,7 @@ class UpdateApplicationCardDeliveryInput(DataInputModel):
     card_message_id: SnowflakeId | None
     curr_time: UtcDatetime
     clear_removal_card_cleanup_pending: bool = False
+    clear_card_resend_pending: bool = False
 
     @model_validator(mode="after")
     def _check_card_pointer_pair(self) -> "UpdateApplicationCardDeliveryInput":
@@ -888,6 +988,17 @@ class RecordApplicationActivityInput(DataInputModel):
     server_id: SnowflakeId
     application_id: PositiveBigInt
     activity_at: UtcDatetime
+    curr_time: UtcDatetime
+
+
+class ExtendWaitlistThreadDeleteAfterInput(DataInputModel):
+    """Validated inputs for extending a `waitlisted` thread's auto-delete deadline after newer activity."""
+
+    server_id: SnowflakeId
+    application_id: PositiveBigInt
+    expected_thread_id: SnowflakeId
+    last_activity_at: UtcDatetime
+    thread_delete_after: UtcDatetime
     curr_time: UtcDatetime
 
 
@@ -932,6 +1043,14 @@ class ClearRemovalCardCleanupInput(DataInputModel):
 
 class ClearRemovalThreadCleanupInput(DataInputModel):
     """Validated inputs for clearing `removal_thread_cleanup_pending` on a `guild_removed` row."""
+
+    server_id: SnowflakeId
+    application_id: PositiveBigInt
+    curr_time: UtcDatetime
+
+
+class ClearRemovalWaitlistRoleCleanupInput(DataInputModel):
+    """Validated inputs for clearing `removal_waitlist_role_cleanup_pending` on a `guild_removed` row."""
 
     server_id: SnowflakeId
     application_id: PositiveBigInt

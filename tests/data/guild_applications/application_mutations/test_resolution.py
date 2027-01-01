@@ -45,6 +45,7 @@ async def test_accept_reject_cancel_compact_waitlist_and_sync_indexes(monkeypatc
         status=GuildApplicationStatus.WAITLISTED,
         thread_id=700,
         waitlist_position=2,
+        card_resend_pending=True,
     )
     shift = WaitlistPositionShift(
         application_id=11,
@@ -65,6 +66,7 @@ async def test_accept_reject_cancel_compact_waitlist_and_sync_indexes(monkeypatc
     )
     assert accepted is not None
     assert accepted.application.status == GuildApplicationStatus.ACCEPTED
+    assert accepted.application.card_resend_pending is False
     assert accepted.application.resolution_reason == GuildApplicationResolutionReason.BYPASSED
     assert accepted.compacted_waitlist_shifts == (shift,)
     # 7-day open decision thread stays indexed.
@@ -80,6 +82,7 @@ async def test_accept_reject_cancel_compact_waitlist_and_sync_indexes(monkeypatc
         status=GuildApplicationStatus.WAITLISTED,
         thread_id=700,
         waitlist_position=2,
+        card_resend_pending=True,
     )
     monkeypatch.setattr(executors, "select_guild_application", AsyncMock(return_value=wl_app2))
     rejected = await reject_guild_application(
@@ -91,6 +94,7 @@ async def test_accept_reject_cancel_compact_waitlist_and_sync_indexes(monkeypatc
         thread_deleted_at=NOW,
     )
     assert rejected is not None and rejected.application.status == GuildApplicationStatus.REJECTED
+    assert rejected.application.card_resend_pending is False
     assert get_tracked_thread_index().peek_thread(thread_id=700) is None
     assert (
         get_active_applicant_index().peek_applicant_application_ids(
@@ -101,7 +105,13 @@ async def test_accept_reject_cancel_compact_waitlist_and_sync_indexes(monkeypatc
     )
 
     # Cancel also evicts both indexes and clears thread_delete_after.
-    wl_app3 = make_app(app_id=10, status=GuildApplicationStatus.WAITLISTED, thread_id=700, waitlist_position=1)
+    wl_app3 = make_app(
+        app_id=10,
+        status=GuildApplicationStatus.WAITLISTED,
+        thread_id=700,
+        waitlist_position=1,
+        card_resend_pending=True,
+    )
     monkeypatch.setattr(executors, "select_guild_application", AsyncMock(return_value=wl_app3))
     cancelled = await cancel_guild_application(
         server_id=100,
@@ -110,6 +120,7 @@ async def test_accept_reject_cancel_compact_waitlist_and_sync_indexes(monkeypatc
         curr_time=NOW,
     )
     assert cancelled is not None and cancelled.application.status == GuildApplicationStatus.USER_CANCELLED
+    assert cancelled.application.card_resend_pending is False
 
     bypassed_row = make_app(app_id=50, status=GuildApplicationStatus.ACCEPTED, thread_deleted_at=NOW)
     monkeypatch.setattr(executors, "select_active_guild_application", AsyncMock(return_value=None))

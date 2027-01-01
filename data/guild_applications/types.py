@@ -38,6 +38,10 @@ _USER_RESOLVED_STATUSES: tuple[GuildApplicationStatus, ...] = (
     GuildApplicationStatus.REJECTED,
     GuildApplicationStatus.USER_CANCELLED,
 )
+_MANUAL_WAITLIST_PREVIOUS_STATUSES: tuple[GuildApplicationStatus, ...] = (
+    GuildApplicationStatus.DRAFT,
+    GuildApplicationStatus.OPEN,
+)
 
 
 def _require_instance[T](*, value: object, expected_type: type[T], name: str) -> T:
@@ -341,6 +345,7 @@ class MaintenanceApplicationTarget:
     last_keepalive_at: datetime | None = None
     last_activity_at: datetime
     thread_delete_after: datetime | None = None
+    removal_waitlist_role_id: int | None = None
     created_at: datetime
 
     def __post_init__(self) -> None:
@@ -394,13 +399,24 @@ class MaintenanceApplicationTarget:
         if normalized_reminder_at is not None and normalized_offered_at is None:
             raise ValueError("waitlist_reminder_sent_at requires waitlist_offered_at to be set")
 
-        # Match thread_delete_after_status from migration 0018 (accepted/rejected only).
+        # Match thread_delete_after_status from migration 0020 (accepted/rejected, or waitlisted with a thread).
         normalized_delete_after = _require_optional_utc_datetime(
             value=self.thread_delete_after,
             name="thread_delete_after",
         )
-        if normalized_delete_after is not None and self.status not in RESOLVED_DECISION_GUILD_APPLICATION_STATUSES:
+        if normalized_delete_after is not None and not (
+            self.status in RESOLVED_DECISION_GUILD_APPLICATION_STATUSES
+            or (self.status == GuildApplicationStatus.WAITLISTED and self.thread_id is not None)
+        ):
+            if self.status == GuildApplicationStatus.WAITLISTED:
+                raise ValueError("thread_delete_after requires thread_id when status is 'waitlisted'")
             raise ValueError(f"thread_delete_after must be None when status is {self.status.value!r}")
+
+        # Match removal_waitlist_role_valid (positive and guild_removed only).
+        if self.removal_waitlist_role_id is not None:
+            require_positive_int(value=self.removal_waitlist_role_id, name="removal_waitlist_role_id")
+            if self.status != GuildApplicationStatus.GUILD_REMOVED:
+                raise ValueError(f"removal_waitlist_role_id must be None when status is {self.status.value!r}")
 
         object.__setattr__(self, "waitlist_offered_at", normalized_offered_at)
         object.__setattr__(self, "waitlist_reminder_sent_at", normalized_reminder_at)
@@ -545,6 +561,39 @@ class OfferWaitlistResult:
                 f"OfferWaitlistResult application waitlist_position ({self.application.waitlist_position}) "
                 f"must equal waitlist_total ({self.waitlist_total})"
             )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ManualWaitlistResult:
+    """Result of manually adding or transitioning an application directly into `waitlisted` status."""
+
+    application: GuildApplication
+    waitlist_total: int
+    previous_status: GuildApplicationStatus | None = None
+
+    def __post_init__(self) -> None:
+        _require_instance(value=self.application, expected_type=GuildApplication, name="application")
+        if self.application.status != GuildApplicationStatus.WAITLISTED:
+            raise ValueError(
+                f"ManualWaitlistResult application must have status 'waitlisted', "
+                f"got {_format_status_value(self.application.status)}"
+            )
+        if self.application.is_manual_waitlist is not True:
+            raise ValueError("ManualWaitlistResult application must have is_manual_waitlist=True")
+        _require_waitlist_position_range(value=self.waitlist_total, name="waitlist_total")
+        if self.application.waitlist_position != self.waitlist_total:
+            raise ValueError(
+                f"ManualWaitlistResult application waitlist_position ({self.application.waitlist_position}) "
+                f"must equal waitlist_total ({self.waitlist_total})"
+            )
+        if self.previous_status is not None:
+            if not is_enum_member(self.previous_status, GuildApplicationStatus):
+                raise ValueError("previous_status must be a GuildApplicationStatus member or None")
+            if self.previous_status not in _MANUAL_WAITLIST_PREVIOUS_STATUSES:
+                raise ValueError(
+                    f"ManualWaitlistResult previous_status must be None, draft, or open, "
+                    f"got {self.previous_status.value!r}"
+                )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

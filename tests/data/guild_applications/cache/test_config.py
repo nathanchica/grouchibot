@@ -97,6 +97,9 @@ async def test_config_cache_cloning_defaults_lookups_and_validation():
     assert found_default is True and default_cfg is not None
     assert default_cfg.server_id == 999
     assert default_cfg.landing_channel_id is None
+    assert default_cfg.waitlist_status_channel_id is None
+    assert default_cfg.waitlist_status_message_id is None
+    assert default_cfg.waitlist_role_id is None
     assert default_cfg.guilds == []
 
     # Consistency validation rejects mismatched server_id, duplicate guild keys, duplicate guild IDs, and servers.
@@ -606,3 +609,49 @@ async def test_config_cache_key_lookups_reject_invalid_keys_without_db_load(
         )
 
     loader.assert_not_awaited()
+
+
+async def test_config_cache_clones_and_validates_waitlist_v2_fields():
+    cache = GuildApplicationsConfigCache()
+    config = make_config(
+        server_id=100,
+        landing_channel_id=500,
+        waitlist_status_channel_id=510,
+        waitlist_status_message_id=610,
+        waitlist_role_id=710,
+    )
+    assert await cache.load_all(loader=AsyncMock(return_value=[config])) == 1
+
+    # Mutating caller copy must not affect cached waitlist v2 fields.
+    config.waitlist_status_channel_id = 999
+    config.waitlist_status_message_id = 999
+    config.waitlist_role_id = 999
+
+    found, fetched = cache.lookup_config(server_id=100)
+    assert found is True and fetched is not None
+    assert fetched.waitlist_status_channel_id == 510
+    assert fetched.waitlist_status_message_id == 610
+    assert fetched.waitlist_role_id == 710
+
+    for invalid_id in (0, -1, True):
+        with pytest.raises(ValueError, match="landing_channel_id"):
+            cache.put_config(config=make_config(server_id=100, landing_channel_id=invalid_id))
+        with pytest.raises(ValueError, match="waitlist_status_channel_id"):
+            cache.put_config(config=make_config(server_id=100, waitlist_status_channel_id=invalid_id))
+        with pytest.raises(ValueError, match="waitlist_status_message_id"):
+            cache.put_config(
+                config=make_config(
+                    server_id=100,
+                    waitlist_status_channel_id=510,
+                    waitlist_status_message_id=invalid_id,
+                )
+            )
+        with pytest.raises(ValueError, match="waitlist_role_id"):
+            cache.put_config(config=make_config(server_id=100, waitlist_role_id=invalid_id))
+
+    with pytest.raises(ValueError, match="must differ"):
+        cache.put_config(config=make_config(server_id=100, landing_channel_id=500, waitlist_status_channel_id=500))
+    with pytest.raises(ValueError, match="requires waitlist_status_channel_id"):
+        cache.put_config(
+            config=make_config(server_id=100, waitlist_status_channel_id=None, waitlist_status_message_id=610)
+        )

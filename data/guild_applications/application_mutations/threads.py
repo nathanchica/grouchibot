@@ -26,6 +26,7 @@ from data.guild_applications.errors import GuildApplicationThreadAlreadyAssigned
 from data.guild_applications.models import GuildApplication
 from data.guild_applications.mutation_validators import (
     AttachDecisionThreadInput,
+    AttachWaitlistChatThreadInput,
     ClearActiveApplicationThreadInput,
     MarkApplicationThreadDeletedInput,
     RecoverApplicationThreadInput,
@@ -49,7 +50,7 @@ async def handle_recover_application_thread(
     thread_status_message_id: int | UnsetType | None = UNSET,
     waitlist_prompt_message_id: int | UnsetType | None = UNSET,
 ) -> GuildApplication | None:
-    """Attaches a replacement private thread to an active submitted app and updates `TrackedThreadIndex`."""
+    """Attaches a replacement private thread to an `open` or `waitlist_pending` app and updates `TrackedThreadIndex`."""
     params = RecoverApplicationThreadInput.model_validate(
         {
             "server_id": server_id,
@@ -163,6 +164,8 @@ async def handle_clear_active_application_thread(
 
         previous_thread_id = app.thread_id
         app.thread_id = None
+        # Clear thread_delete_after too so detaching a waitlisted thread satisfies thread_delete_after_status.
+        app.thread_delete_after = None
         app.prereqs_launcher_message_id = None
         app.questions_message_id = None
         app.edit_prompt_message_id = None
@@ -351,4 +354,66 @@ async def handle_attach_decision_thread(
         index_lock_server_id=params.server_id,
         idempotent=False,
         operation_name="guild_applications.attach_decision_thread",
+    )
+
+
+async def handle_attach_waitlist_chat_thread(
+    *,
+    server_id: int,
+    application_id: int,
+    thread_id: int,
+    thread_delete_after: datetime,
+    curr_time: datetime,
+) -> GuildApplication | None:
+    """Attaches an on-demand `Chat` thread to a threadless `waitlisted` row and registers it in lookup indexes."""
+    params = AttachWaitlistChatThreadInput(
+        server_id=server_id,
+        application_id=application_id,
+        thread_id=thread_id,
+        thread_delete_after=thread_delete_after,
+        curr_time=curr_time,
+    )
+
+    async def _write(session: AsyncSession) -> GuildApplication | None:
+        app = await lock_guild_and_application(
+            session=session,
+            server_id=params.server_id,
+            application_id=params.application_id,
+        )
+        if app is None or app.status != GuildApplicationStatus.WAITLISTED or app.thread_id is not None:
+            return None
+
+        app.thread_id = params.thread_id
+        app.thread_delete_after = params.thread_delete_after
+        app.last_activity_at = params.curr_time
+        app.card_revision += 1
+        app.updated_at = params.curr_time
+        try:
+            await session.flush()
+        except IntegrityError as err:
+            if is_unique_violation(exc=err, constraint_name="uq_guild_apps_thread_id"):
+                raise GuildApplicationThreadAlreadyAssignedError(thread_id=params.thread_id) from err
+            raise
+        return app
+
+    def _on_commit(updated: GuildApplication | None, lifecycle_state: DbLifecycleState) -> None:
+        if updated is not None:
+            sync_indexes_for_application(
+                application=updated,
+                previous_thread_id=None,
+                lifecycle_state=lifecycle_state,
+            )
+
+    return await run_application_transaction(
+        operation=_write,
+        on_commit=_on_commit,
+        on_ambiguous_error=lambda lifecycle_state: invalidate_application_indexes(
+            server_id=params.server_id,
+            application_id=params.application_id,
+            lifecycle_state=lifecycle_state,
+            thread_ids=(params.thread_id,),
+        ),
+        index_lock_server_id=params.server_id,
+        idempotent=False,
+        operation_name="guild_applications.attach_waitlist_chat_thread",
     )
