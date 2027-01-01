@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,7 +26,12 @@ from data.guild_applications.cache.tracked_threads import (
     clear_tracked_thread_index,
     get_tracked_thread_index,
 )
+from utils.lock import KeyedAsyncLock
 from utils.validation import require_non_negative_int
+
+# Per-server in-process lock shared by all lookup-index mutations so DB commits and
+# post-commit cache updates execute in the same order without resurrecting evicted rows.
+_INDEX_MUTATION_LOCKS: Final[KeyedAsyncLock[int]] = KeyedAsyncLock()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -139,6 +145,11 @@ async def load_guild_applications_indexes(
         tracked_threads=tracked_count,
         indexed_applications=indexed_count,
     )
+
+
+def get_guild_applications_index_lock() -> KeyedAsyncLock[int]:
+    """Returns the process-wide per-server lock serializing lookup-index DB commits and updates."""
+    return _INDEX_MUTATION_LOCKS
 
 
 def clear_guild_applications_caches(*, lifecycle_state: DbLifecycleState | None = None) -> None:
