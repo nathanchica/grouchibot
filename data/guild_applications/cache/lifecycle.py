@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.client import DbLifecycleState
 from data.common.retry import run_read
+from data.guild_applications import executors
 from data.guild_applications.cache.active_applicants import (
     clear_active_applicant_index,
     get_active_applicant_index,
@@ -19,7 +20,6 @@ from data.guild_applications.cache.index_common import (
     TrackedApplicationIndexRow,
     TrackedApplicationThread,
     rows_to_tracked_threads,
-    select_indexed_applications,
 )
 from data.guild_applications.cache.tracked_threads import (
     clear_tracked_thread_index,
@@ -76,7 +76,7 @@ async def load_guild_applications_indexes(
         else:
 
             async def _read(session: AsyncSession) -> tuple[TrackedApplicationIndexRow, ...]:
-                return await select_indexed_applications(session=session)
+                return await executors.select_indexed_applications(session=session)
 
             raw_rows = await run_read(_read, operation_name="guild_applications.load_indexes")
         # Validate once before returning to either index so invalid snapshots never half-load one cache.

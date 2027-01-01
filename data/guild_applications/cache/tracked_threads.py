@@ -11,12 +11,11 @@ from data import client
 from data.client import DbLifecycleState
 from data.common.cache import AuthoritativeCache
 from data.common.retry import run_read
+from data.guild_applications import executors
 from data.guild_applications.cache.index_common import (
     TrackedApplicationIndexRow,
     TrackedApplicationThread,
     rows_to_tracked_threads,
-    select_indexed_applications,
-    select_tracked_thread,
 )
 from utils.validation import require_positive_int
 
@@ -121,14 +120,14 @@ class TrackedThreadIndex:
 
     async def _load_all_from_db(self) -> tuple[TrackedApplicationThread, ...]:
         async def _read(session: AsyncSession) -> tuple[TrackedApplicationIndexRow, ...]:
-            return await select_indexed_applications(session=session, require_thread_id=True)
+            return await executors.select_indexed_applications(session=session, require_thread_id=True)
 
         rows = await run_read(_read, operation_name="guild_applications.load_all_tracked_threads")
         return rows_to_tracked_threads(rows=rows)
 
     async def _load_thread_from_db(self, *, thread_id: int) -> TrackedApplicationThread | None:
         async def _read(session: AsyncSession) -> TrackedApplicationThread | None:
-            return await select_tracked_thread(session=session, thread_id=thread_id)
+            return await executors.select_tracked_thread(session=session, thread_id=thread_id)
 
         return await run_read(_read, operation_name="guild_applications.load_tracked_thread")
 

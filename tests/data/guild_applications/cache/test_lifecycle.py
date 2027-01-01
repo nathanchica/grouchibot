@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from data import client
+from data.guild_applications import executors
 from data.guild_applications.cache.active_applicants import (
     ActiveApplicantIndex,
     clear_active_applicant_index,
@@ -24,8 +25,6 @@ from data.guild_applications.cache.config import (
 from data.guild_applications.cache.index_common import (
     TrackedApplicationIndexRow,
     TrackedApplicationThread,
-    select_indexed_applications,
-    select_tracked_thread,
 )
 from data.guild_applications.cache.lifecycle import (
     GuildApplicationsIndexLoadCounts,
@@ -77,16 +76,17 @@ async def test_index_sql_predicates_compile_for_postgresql():
     execute_result.one_or_none.return_value = None
     session.execute = AsyncMock(return_value=execute_result)
 
-    await select_indexed_applications(session=session, server_id=100, require_thread_id=True)
+    await executors.select_indexed_applications(session=session, server_id=100, require_thread_id=True)
     idx_sql, idx_params = compile_pg(session.execute.await_args_list[0].args[0])
     assert "guild_applications.status IN" in idx_sql
     assert "guild_applications.thread_id IS NOT NULL" in idx_sql
     assert "guild_applications.thread_delete_after IS NOT NULL" in idx_sql
     assert "guild_applications.thread_deleted_at IS NULL" in idx_sql
     assert "guild_applications.server_id =" in idx_sql
+    assert "ORDER BY guild_applications.id ASC" in idx_sql
     assert 100 in idx_params.values()
 
-    await select_tracked_thread(session=session, thread_id=701)
+    await executors.select_tracked_thread(session=session, thread_id=701)
     thread_sql, thread_params = compile_pg(session.execute.await_args_list[1].args[0])
     assert "guild_applications.thread_id =" in thread_sql
     assert "guild_applications.thread_delete_after IS NOT NULL" in thread_sql

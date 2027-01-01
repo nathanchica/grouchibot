@@ -14,6 +14,7 @@ from data.guild_applications.constants import (
     GUILD_APPLICATION_TEMPLATE_MAX_LENGTH,
     GUILD_APPLICATION_TRANSCRIPT_FILENAME_MAX_LENGTH,
     GUILD_APPLICATIONS_MAX_WAITLIST_SIZE,
+    RESOLVED_DECISION_GUILD_APPLICATION_STATUSES,
     SUBMITTED_ACTIVE_GUILD_APPLICATION_STATUSES,
     TERMINAL_GUILD_APPLICATION_STATUSES,
     WAITLIST_GUILD_APPLICATION_STATUSES,
@@ -48,6 +49,7 @@ def test_guild_applications_status_group_partition_invariants():
     assert not (active & terminal)
     assert submitted_active == active - {GuildApplicationStatus.DRAFT}
     assert waitlist < submitted_active
+    assert set(RESOLVED_DECISION_GUILD_APPLICATION_STATUSES) < terminal
 
 
 def test_guild_applications_deferrable_and_fk_delete_policies():

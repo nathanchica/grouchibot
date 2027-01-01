@@ -10,12 +10,11 @@ import pytest
 
 from data import client
 from data.common.errors import mark_commit_ambiguous
+from data.guild_applications import executors
 from data.guild_applications.cache import config as ga_config_cache_module
 from data.guild_applications.cache.config import (
     GuildApplicationsConfigCache,
     ScopedConfigMutation,
-    _select_all_application_configs,
-    _select_application_config,
     clone_server_application_guild,
 )
 from data.guild_applications.constants import GuildApplicationRoleAction
@@ -197,6 +196,39 @@ async def test_config_cache_metrics_singleflight_lifecycle_and_tainting(monkeypa
     assert cache.delete_config(server_id=200, lifecycle_state=(True, 1)) is False
 
 
+async def test_config_cache_single_guild_get_or_load_avoids_attaching_parent():
+    cache = GuildApplicationsConfigCache()
+    guild = make_guild(guild_config_id=11, server_id=100, world="windia", normalized_guild_name="hive")
+    cfg = make_config(server_id=100, guilds=[guild])
+    loader = AsyncMock(return_value=cfg)
+
+    loaded_by_id = await cache.get_or_load_guild_config(server_id=100, guild_config_id=11, loader=loader)
+    assert loaded_by_id is not None and loaded_by_id.id == 11
+    assert "application_config" not in loaded_by_id.__dict__
+    assert loader.await_count == 1
+
+    loaded_by_key = await cache.get_or_load_guild_config_by_key(
+        server_id=100,
+        world="windia",
+        normalized_guild_name="hive",
+        loader=loader,
+    )
+    assert loaded_by_key is not None and loaded_by_key.id == 11
+    assert "application_config" not in loaded_by_key.__dict__
+    assert loader.await_count == 1
+
+    assert await cache.get_or_load_guild_config(server_id=100, guild_config_id=999, loader=loader) is None
+    assert (
+        await cache.get_or_load_guild_config_by_key(
+            server_id=100,
+            world="windia",
+            normalized_guild_name="missing",
+            loader=loader,
+        )
+        is None
+    )
+
+
 async def test_config_cache_transactional_helpers(monkeypatch: pytest.MonkeyPatch):
     fake_session = MagicMock()
 
@@ -263,11 +295,11 @@ async def test_config_sql_predicates_compile_for_postgresql():
     session.scalars = AsyncMock(return_value=scalars_result)
     session.scalar = AsyncMock(return_value=None)
 
-    await _select_all_application_configs(session=session)
+    await executors.select_all_application_configs(session=session)
     all_cfg_sql, _ = compile_pg(session.scalars.await_args_list[0].args[0])
     assert "FROM server_application_configs" in all_cfg_sql
 
-    await _select_application_config(session=session, server_id=100)
+    await executors.select_application_config(session=session, server_id=100)
     one_cfg_sql, one_cfg_params = compile_pg(session.scalar.await_args_list[0].args[0])
     assert "server_application_configs.server_id =" in one_cfg_sql
     assert 100 in one_cfg_params.values()
@@ -538,3 +570,39 @@ async def test_config_cache_rejects_invalid_guild_config_id(
             operation=AsyncMock(return_value=invalid_config),
         )
     assert cache.lookup_config(server_id=100) == (False, None)
+
+
+@pytest.mark.parametrize(
+    ("world", "normalized_guild_name", "match"),
+    [
+        ("Windia", "hive", "world"),
+        (" windia", "hive", "world"),
+        ("windia", "Hive", "normalized_guild_name"),
+        ("windia", " hive ", "normalized_guild_name"),
+        ("windia", "   ", "normalized_guild_name"),
+    ],
+)
+async def test_config_cache_key_lookups_reject_invalid_keys_without_db_load(
+    world: str,
+    normalized_guild_name: str,
+    match: str,
+):
+    cache = GuildApplicationsConfigCache()
+    loader = AsyncMock(return_value=make_config(server_id=100))
+
+    with pytest.raises(ValueError, match=match):
+        cache.lookup_guild_config_by_key(
+            server_id=100,
+            world=world,
+            normalized_guild_name=normalized_guild_name,
+        )
+
+    with pytest.raises(ValueError, match=match):
+        await cache.get_or_load_guild_config_by_key(
+            server_id=100,
+            world=world,
+            normalized_guild_name=normalized_guild_name,
+            loader=loader,
+        )
+
+    loader.assert_not_awaited()

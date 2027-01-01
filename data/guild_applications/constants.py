@@ -75,6 +75,10 @@ WAITLIST_GUILD_APPLICATION_STATUSES: Final[tuple[GuildApplicationStatus, ...]] =
     GuildApplicationStatus.WAITLIST_PENDING,
     GuildApplicationStatus.WAITLISTED,
 )
+RESOLVED_DECISION_GUILD_APPLICATION_STATUSES: Final[tuple[GuildApplicationStatus, ...]] = (
+    GuildApplicationStatus.ACCEPTED,
+    GuildApplicationStatus.REJECTED,
+)
 TERMINAL_GUILD_APPLICATION_STATUSES: Final[tuple[GuildApplicationStatus, ...]] = (
     GuildApplicationStatus.ACCEPTED,
     GuildApplicationStatus.REJECTED,
