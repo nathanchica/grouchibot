@@ -16,6 +16,7 @@ async def update_daily_levelup_config(
     channel_id: int | UnsetType | None = UNSET,
     message: str | UnsetType | None = UNSET,
     allowed_role_ids: Iterable[int] | UnsetType = UNSET,
+    show_streaks: bool | UnsetType = UNSET,
 ) -> ServerDailyLevelupConfig:
     """Creates or partially updates a server's daily level-up configuration.
 
@@ -28,6 +29,8 @@ async def update_daily_levelup_config(
             or `UNSET` to leave unchanged.
         allowed_role_ids: Replacement allowed role IDs (deduplicated, up to 25),
             or `UNSET` to leave unchanged.
+        show_streaks: Whether to show consecutive daily level-up streaks on announcement cards,
+            or `UNSET` to leave unchanged.
 
     Returns:
         The persisted `ServerDailyLevelupConfig` with updated `roles`.
@@ -38,6 +41,7 @@ async def update_daily_levelup_config(
         channel_id=channel_id,
         message=message,
         allowed_role_ids=allowed_role_ids,
+        show_streaks=show_streaks,
     )
 
 

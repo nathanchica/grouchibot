@@ -18,10 +18,12 @@ from services.server_config.daily_levelup import (
     preview_daily_levelup_config,
     reset_daily_levelup_config,
     resolve_daily_levelup_missing_channel_permissions,
+    resolve_daily_levelup_show_streaks,
     resolve_daily_levelup_status,
     update_daily_levelup_allowed_roles,
     update_daily_levelup_channel,
     update_daily_levelup_message,
+    update_daily_levelup_show_streaks,
     validate_daily_levelup_channel,
     validate_daily_levelup_message,
 )
@@ -78,6 +80,9 @@ def test_resolve_daily_levelup_status_covers_all_states() -> None:
         resolve_daily_levelup_status(config=make_daily_levelup_config(channel_id=777, allowed_role_ids=[999]))
         is DailyLevelupConfigStatus.ACTIVE
     )
+    assert resolve_daily_levelup_show_streaks(config=None) is True
+    assert resolve_daily_levelup_show_streaks(config=make_daily_levelup_config(show_streaks=True)) is True
+    assert resolve_daily_levelup_show_streaks(config=make_daily_levelup_config(show_streaks=False)) is False
 
 
 def test_validate_daily_levelup_channel_accepts_text_news_and_threads_and_rejects_invalid() -> None:
@@ -268,6 +273,19 @@ async def test_update_daily_levelup_roles_message_reset_get_and_preview() -> Non
     with patch.object(service, "update_daily_levelup_config", new=AsyncMock(return_value=cfg)) as mock_msg:
         await update_daily_levelup_message(ctx=ctx, message="  Gz!  ")
     mock_msg.assert_awaited_once_with(server_id=111, curr_time=now, message="Gz!")
+
+    disabled_streaks_cfg = make_daily_levelup_config(server_id=111, show_streaks=False)
+    with patch.object(
+        service,
+        "update_daily_levelup_config",
+        new=AsyncMock(return_value=disabled_streaks_cfg),
+    ) as mock_streaks:
+        updated_streaks = await update_daily_levelup_show_streaks(ctx=ctx, show_streaks=False)
+    assert updated_streaks == disabled_streaks_cfg
+    mock_streaks.assert_awaited_once_with(server_id=111, curr_time=now, show_streaks=False)
+
+    with pytest.raises(ValueError, match="show_streaks must be a boolean"):
+        await update_daily_levelup_show_streaks(ctx=ctx, show_streaks=1)  # type: ignore[arg-type]
 
     with patch.object(service, "get_daily_levelup_config", new=AsyncMock(return_value=cfg)) as mock_get:
         assert await get_server_daily_levelup_config(ctx=ctx) == cfg

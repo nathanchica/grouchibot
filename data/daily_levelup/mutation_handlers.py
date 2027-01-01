@@ -21,6 +21,7 @@ async def handle_update_daily_levelup_config(
     channel_id: int | UnsetType | None = UNSET,
     message: str | UnsetType | None = UNSET,
     allowed_role_ids: Iterable[int] | UnsetType = UNSET,
+    show_streaks: bool | UnsetType = UNSET,
 ) -> ServerDailyLevelupConfig:
     """Validates daily level-up config inputs and atomically upserts config and allowed roles."""
     # Validate through model_validate so BeforeValidators reject strings for allowed_role_ids cleanly.
@@ -31,6 +32,7 @@ async def handle_update_daily_levelup_config(
             "channel_id": channel_id,
             "message": message,
             "allowed_role_ids": allowed_role_ids,
+            "show_streaks": show_streaks,
         }
     )
     sync_roles = not isinstance(params.allowed_role_ids, UnsetType)
@@ -43,6 +45,7 @@ async def handle_update_daily_levelup_config(
             curr_time=params.curr_time,
             channel_id=params.channel_id,
             message=params.message,
+            show_streaks=params.show_streaks,
         )
 
         # Step 2: Replace allowlisted roles if provided, then expire and reload so `saved.roles` is fresh.

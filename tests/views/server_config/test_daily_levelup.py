@@ -132,7 +132,16 @@ def test_daily_levelup_formatting_helpers_and_embeds() -> None:
     assert fields["Announcement Channel"] == "<#777>"
     assert "None" in fields["Allowed Roles"]
     assert DEFAULT_DAILY_LEVELUP_MESSAGE in fields["Message"]
+    assert "Enabled" in fields["Level-Up Streaks"]
     assert "Embed Links" in fields["Channel Permissions Warning"]
+
+    disabled_streaks_embed = build_daily_levelup_config_embed(
+        config=make_daily_levelup_config(server_id=111, channel_id=777, show_streaks=False),
+        guild=guild,
+        embed_color=EmbedColor.GOLD.hex_value,
+    )
+    disabled_fields = {field.name: field.value or "" for field in disabled_streaks_embed.fields}
+    assert "Disabled" in disabled_fields["Level-Up Streaks"]
 
     reset_embed = build_daily_levelup_reset_prompt_embed(
         config=active_cfg,
@@ -141,6 +150,7 @@ def test_daily_levelup_formatting_helpers_and_embeds() -> None:
     )
     assert reset_embed.description is not None
     assert "Core server settings" in reset_embed.description
+    assert "Level-Up Streaks" in reset_embed.description
     assert "\u2014" not in reset_embed.description
 
 
@@ -632,3 +642,69 @@ async def test_daily_levelup_controls_and_reset_error_cancel_and_timeout_paths()
     not_found = discord.NotFound(response=MagicMock(status=404, reason="Not Found"), message="gone")
     timeout_confirm_msg.message.edit = AsyncMock(side_effect=not_found)
     await timeout_confirm_msg.on_timeout()
+
+
+async def test_toggle_streaks_button_updates_config_label_errors_and_disable_all() -> None:
+    guild = _make_guild(guild_id=111)
+    view = DailyLevelupConfigEditView(view_ctx=_make_view_ctx(guild=guild), config=None)
+    assert view.toggle_streaks_button.label == "Disable Streaks"
+    assert "Enabled" in _rendered_texts(view=view)
+
+    # Toggle off from default enabled state.
+    disable_ix = _make_interaction(guild=guild, is_done=True)
+    disabled_cfg = make_daily_levelup_config(server_id=111, show_streaks=False)
+    with (
+        patch.object(controls_mod, "defer_and_authorize_admin_interaction", new=AsyncMock(return_value=True)),
+        patch.object(
+            controls_mod,
+            "update_daily_levelup_show_streaks",
+            new=AsyncMock(return_value=disabled_cfg),
+        ) as mock_update,
+    ):
+        await view.toggle_streaks_button.callback(disable_ix)
+
+    assert mock_update.await_args is not None
+    assert mock_update.await_args.kwargs["show_streaks"] is False
+    assert view.toggle_streaks_button.label == "Enable Streaks"
+    assert "Disabled level-up streaks on daily announcements." in _rendered_texts(view=view)
+    disable_ix.edit_original_response.assert_awaited_once()
+
+    # Toggle back on from disabled state.
+    enable_ix = _make_interaction(guild=guild, is_done=True)
+    enabled_cfg = make_daily_levelup_config(server_id=111, show_streaks=True)
+    with (
+        patch.object(controls_mod, "defer_and_authorize_admin_interaction", new=AsyncMock(return_value=True)),
+        patch.object(
+            controls_mod,
+            "update_daily_levelup_show_streaks",
+            new=AsyncMock(return_value=enabled_cfg),
+        ) as mock_enable,
+    ):
+        await view.toggle_streaks_button.callback(enable_ix)
+
+    assert mock_enable.await_args is not None
+    assert mock_enable.await_args.kwargs["show_streaks"] is True
+    assert view.toggle_streaks_button.label == "Disable Streaks"
+    assert "Enabled level-up streaks on daily announcements." in _rendered_texts(view=view)
+
+    # Failure surfaces fallback notice without altering button state.
+    notice_mock = AsyncMock()
+    with (
+        patch.object(controls_mod, "defer_and_authorize_admin_interaction", new=AsyncMock(return_value=True)),
+        patch.object(controls_mod, "send_ephemeral_notice", new=notice_mock),
+        patch.object(
+            controls_mod,
+            "update_daily_levelup_show_streaks",
+            new=AsyncMock(side_effect=RuntimeError("boom")),
+        ),
+    ):
+        await view.toggle_streaks_button.callback(_make_interaction(guild=guild, is_done=True))
+    assert _awaited_message(notice_mock) == DAILY_LEVELUP_SAVE_ERROR
+
+    # Reset restores default enabled state, and disable_all disables the toggle button.
+    view.sync_from_config(config=disabled_cfg, guild=guild)
+    assert view.toggle_streaks_button.label == "Enable Streaks"
+    view.sync_from_config(config=None, guild=guild)
+    assert view.toggle_streaks_button.label == "Disable Streaks"
+    view.disable_all()
+    assert view.toggle_streaks_button.disabled is True

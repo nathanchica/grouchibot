@@ -12,6 +12,7 @@ from data.classicrank.query_handlers import (
     handle_get_classicrank_character,
     handle_get_classicrank_characters,
     handle_get_classicrank_daily_history_for_day,
+    handle_get_classicrank_daily_history_in_range,
     handle_get_classicrank_guild,
     handle_get_classicrank_guild_daily_snapshots_for_day,
     handle_get_classicrank_guild_roster_snapshots_by_ids,
@@ -109,6 +110,32 @@ async def get_latest_prior_classicrank_history(
     return await handle_get_latest_prior_classicrank_history(
         normalized_names=normalized_names,
         before_day=before_day,
+        world=world,
+    )
+
+
+async def get_classicrank_daily_history_in_range(
+    *,
+    normalized_names: Sequence[str],
+    start_day: date,
+    end_day: date,
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+) -> dict[str, list[ClassicRankDailyHistoryRecord]]:
+    """Returns daily character history snapshots within `[start_day, end_day]` keyed by `normalized_name`.
+
+    Args:
+        normalized_names: Sequence of character names or normalized lookup keys.
+        start_day: Inclusive lower-bound UTC calendar date.
+        end_day: Inclusive upper-bound UTC calendar date.
+        world: ClassicRank world identifier (defaults to `windia`).
+
+    Returns:
+        Mapping of `normalized_name` to `ClassicRankDailyHistoryRecord` rows ordered by `utc_day` descending.
+    """
+    return await handle_get_classicrank_daily_history_in_range(
+        normalized_names=normalized_names,
+        start_day=start_day,
+        end_day=end_day,
         world=world,
     )
 

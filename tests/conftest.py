@@ -18,6 +18,7 @@ from utils.experimentation import FeatureFlag
 from utils.metrics import set_metrics_collector
 from views.boom import clear_boom_overlay_cache
 from views.card_image import clear_card_font_caches
+from views.classicrank.levelup_image import clear_levelup_image_caches
 from views.rotation_v2.common import clear_rotation_v2_view_runtime
 
 
@@ -119,5 +120,7 @@ def _reset_guild_applications_caches() -> Iterator[None]:
 def _reset_card_font_caches() -> Iterator[None]:
     """Ensures cached card fonts, fallback stacks, and parsed cmap tables never leak across tests."""
     clear_card_font_caches()
+    clear_levelup_image_caches()
     yield
     clear_card_font_caches()
+    clear_levelup_image_caches()

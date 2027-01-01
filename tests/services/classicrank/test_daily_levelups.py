@@ -19,6 +19,7 @@ from services.classicrank import daily_levelups
 from services.classicrank.client import ClassicRankClient
 from services.classicrank.constants import CLASSICRANK_SITE_URL
 from services.classicrank.daily_levelups import (
+    DAILY_LEVELUP_STREAK_CAP,
     DailyHistoryCaptureResult,
     DailyLevelupPostResult,
     DailyLevelupPostStatus,
@@ -28,6 +29,8 @@ from services.classicrank.daily_levelups import (
     capture_daily_character_history,
     collect_registered_character_entries,
     collect_registered_character_keys,
+    collect_streak_candidate_keys,
+    compute_character_levelup_streak,
     compute_guild_daily_levelups,
     post_guild_daily_levelups,
 )
@@ -417,6 +420,7 @@ def _make_daily_levelup_config(
     channel_id: int | None = 222,
     message: str | None = None,
     allowed_role_ids: tuple[int, ...] = (333,),
+    show_streaks: bool = True,
     now: datetime = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC),
 ) -> ServerDailyLevelupConfig:
     roles = [
@@ -432,6 +436,7 @@ def _make_daily_levelup_config(
         server_id=server_id,
         channel_id=channel_id,
         message=message,
+        show_streaks=show_streaks,
         roles=roles,
         created_at=now,
         updated_at=now,
@@ -621,8 +626,20 @@ async def test_compute_guild_daily_levelups_filters_diffs_sorts_and_handles_miss
     }
     today_mock = AsyncMock(return_value=today_records)
     prior_mock = AsyncMock(return_value=prior_records)
+    streak_range_mock = AsyncMock(
+        return_value={
+            "alphachar": [
+                _make_history_record(name="AlphaChar", utc_day=date(2026, 12, 13), level=57),
+                _make_history_record(name="AlphaChar", utc_day=date(2026, 12, 12), level=56),
+            ],
+            "bravochar": [
+                _make_history_record(name="BravoChar", utc_day=date(2026, 12, 13), level=59),
+            ],
+        }
+    )
     monkeypatch.setattr(daily_levelups, "get_classicrank_daily_history_for_day", today_mock)
     monkeypatch.setattr(daily_levelups, "get_latest_prior_classicrank_history", prior_mock)
+    monkeypatch.setattr(daily_levelups, "get_classicrank_daily_history_in_range", streak_range_mock)
 
     diff = await compute_guild_daily_levelups(guild=guild, config=config, curr_time=curr_time, world="  WINDIA ")
 
@@ -651,14 +668,22 @@ async def test_compute_guild_daily_levelups_filters_diffs_sorts_and_handles_miss
         before_day=today,
         world="windia",
     )
+    # Streak range lookup only queries characters that leveled up AND have a consecutive yesterday snapshot
+    # (so JumpChar, whose prior snapshot was 3 days ago, is excluded).
+    streak_range_mock.assert_awaited_once_with(
+        normalized_names=["bravochar", "alphachar", "toplevelchar"],
+        start_day=today - timedelta(days=DAILY_LEVELUP_STREAK_CAP),
+        end_day=date(2026, 12, 13),
+        world="windia",
+    )
 
     # Expected order: new_level DESC (60 before 53), then display_name casefolded (Bob before Zed),
-    # then char_name casefolded (AlphaChar before BravoChar).
-    assert [(row.display_name, row.char_name, row.old_level, row.new_level) for row in diff.rows] == [
-        ("Bob", "AlphaChar", 58, 60),
-        ("Bob", "BravoChar", 59, 60),
-        ("Zed", "TopLevelChar", 59, 60),
-        ("alice", "JumpChar", 50, 53),
+    # then char_name casefolded (AlphaChar before BravoChar), regardless of streak length.
+    assert [(row.display_name, row.char_name, row.old_level, row.new_level, row.streak_days) for row in diff.rows] == [
+        ("Bob", "AlphaChar", 58, 60, 3),
+        ("Bob", "BravoChar", 59, 60, 1),
+        ("Zed", "TopLevelChar", 59, 60, 1),
+        ("alice", "JumpChar", 50, 53, 1),
     ]
     assert diff.rows[0].avatar_urls == ("https://cdn.example.com/bob.png",)
     assert diff.rows[3].avatar_urls == ("https://cdn.example.com/alice.png",)
@@ -718,6 +743,7 @@ async def test_compute_guild_daily_levelups_skips_prior_query_when_no_today_rows
             registered_rows=rows,
             today_history=today_map,
             prior_history=prior_map,
+            streak_history={},
         )
         assert diff.total_count == count
         assert [len(page) for page in diff.pages] == expected_page_sizes
@@ -813,6 +839,7 @@ async def test_post_guild_daily_levelups_single_and_multipage_embeds_and_attachm
         registered_rows=rows_15,
         today_history=today_15,
         prior_history=prior_15,
+        streak_history={},
     )
     assert res_15.status is DailyLevelupPostStatus.POSTED
     assert res_15.is_completed is True
@@ -877,6 +904,7 @@ async def test_post_guild_daily_levelups_single_and_multipage_embeds_and_attachm
         registered_rows=rows_48,
         today_history=today_48,
         prior_history=prior_48,
+        streak_history={},
     )
     assert res_48.status is DailyLevelupPostStatus.POSTED
     assert res_48.levelup_count == 48
@@ -942,6 +970,7 @@ async def test_post_guild_daily_levelups_channel_fallback_permissions_and_failur
 
     monkeypatch.setattr(daily_levelups, "get_daily_levelup_post_server_ids", AsyncMock(return_value=set()))
     monkeypatch.setattr(daily_levelups, "get_embed_color", AsyncMock(return_value=0xFF8800))
+    monkeypatch.setattr(daily_levelups, "get_classicrank_daily_history_in_range", AsyncMock(return_value={}))
     create_post_mock = AsyncMock(
         return_value=DailyLevelupPostRecord(server_id=222, utc_day=today, levelup_count=1, posted_at=curr_time)
     )
@@ -1343,6 +1372,7 @@ async def test_post_guild_daily_levelups_skips_already_posted_and_serializes_con
 
     monkeypatch.setattr(daily_levelups, "create_daily_levelup_post", AsyncMock(side_effect=fake_create_post))
     monkeypatch.setattr(daily_levelups, "get_embed_color", AsyncMock(return_value=0x33AAFF))
+    monkeypatch.setattr(daily_levelups, "get_classicrank_daily_history_in_range", AsyncMock(return_value={}))
     monkeypatch.setattr(
         daily_levelups,
         "build_daily_levelup_image_file",
@@ -1588,6 +1618,7 @@ async def test_build_daily_levelup_preview_sample_and_live_diff_without_db_write
     monkeypatch.setattr(daily_levelups, "create_daily_levelup_post", create_post_mock)
     monkeypatch.setattr(daily_levelups, "get_daily_levelup_post_server_ids", post_server_ids_mock)
     monkeypatch.setattr(daily_levelups, "get_embed_color", AsyncMock(return_value=0x336699))
+    monkeypatch.setattr(daily_levelups, "get_classicrank_daily_history_in_range", AsyncMock(return_value={}))
 
     render_calls: list[tuple[tuple[object, ...], int | None, DailyLevelUpAccentEdge]] = []
 
@@ -1617,6 +1648,7 @@ async def test_build_daily_levelup_preview_sample_and_live_diff_without_db_write
     assert all(row.display_name == "GuildMaster" for row in sample_none.rows)
     assert all("https://cdn.example.com/admin.png" in row.avatar_urls for row in sample_none.rows)
     assert [row.char_name for row in sample_none.rows] == ["SampleHero", "SampleMage", "SampleThief"]
+    assert [row.streak_days for row in sample_none.rows] == [5, 2, 1]
     assert sample_none.embed.title == DAILY_LEVELUP_EMBED_TITLE
     assert sample_none.embed.description == DEFAULT_DAILY_LEVELUP_MESSAGE
     assert sample_none.embed.color is not None and sample_none.embed.color.value == 0x336699
@@ -1782,3 +1814,231 @@ async def test_build_daily_levelup_preview_renders_valid_png_end_to_end(
     assert preview is not None
     assert preview.is_sample is True
     assert preview.file.fp.read(8) == b"\x89PNG\r\n\x1a\n"
+
+
+def test_collect_streak_candidate_keys_and_compute_character_levelup_streak() -> None:
+    today = date(2026, 12, 15)
+    yesterday = date(2026, 12, 14)
+
+    today_map = {
+        "consec": _make_history_record(name="Consec", utc_day=today, level=60),
+        "flat": _make_history_record(name="Flat", utc_day=today, level=50),
+        "gapped": _make_history_record(name="Gapped", utc_day=today, level=55),
+        "wrongday": _make_history_record(name="WrongDay", utc_day=yesterday, level=55),
+        "noprior": _make_history_record(name="NoPrior", utc_day=today, level=55),
+    }
+    prior_map = {
+        "consec": _make_history_record(name="Consec", utc_day=yesterday, level=59),
+        "flat": _make_history_record(name="Flat", utc_day=yesterday, level=50),
+        "gapped": _make_history_record(name="Gapped", utc_day=date(2026, 12, 12), level=50),
+        "wrongday": _make_history_record(name="WrongDay", utc_day=date(2026, 12, 13), level=54),
+    }
+    assert collect_streak_candidate_keys(utc_day=today, today_history=today_map, prior_history=prior_map) == ["consec"]
+
+    # No gain or mismatched day returns 0.
+    assert (
+        compute_character_levelup_streak(
+            utc_day=today,
+            today_record=today_map["flat"],
+            prior_record=prior_map["flat"],
+        )
+        == 0
+    )
+    assert (
+        compute_character_levelup_streak(
+            utc_day=today,
+            today_record=today_map["wrongday"],
+            prior_record=prior_map["wrongday"],
+        )
+        == 0
+    )
+
+    # Missed yesterday resets strict calendar streak to 1 even if older snapshots exist.
+    assert (
+        compute_character_levelup_streak(
+            utc_day=today,
+            today_record=today_map["gapped"],
+            prior_record=prior_map["gapped"],
+            older_history=[_make_history_record(name="Gapped", utc_day=date(2026, 12, 11), level=49)],
+        )
+        == 1
+    )
+
+    # Consecutive daily gains count days (not levels) and stop at flat days, decreases, or gaps.
+    assert (
+        compute_character_levelup_streak(
+            utc_day=today,
+            today_record=_make_history_record(name="Hero", utc_day=today, level=70),
+            prior_record=_make_history_record(name="Hero", utc_day=yesterday, level=67),
+            older_history=[
+                _make_history_record(name="Hero", utc_day=date(2026, 12, 13), level=65),
+                _make_history_record(name="Hero", utc_day=date(2026, 12, 12), level=65),
+                _make_history_record(name="Hero", utc_day=date(2026, 12, 11), level=60),
+            ],
+        )
+        == 2
+    )
+    assert (
+        compute_character_levelup_streak(
+            utc_day=today,
+            today_record=_make_history_record(name="Hero", utc_day=today, level=70),
+            prior_record=_make_history_record(name="Hero", utc_day=yesterday, level=69),
+            older_history=[
+                _make_history_record(name="Hero", utc_day=date(2026, 12, 13), level=68),
+                # Missing 2026-12-12 stops the streak at 2 days.
+                _make_history_record(name="Hero", utc_day=date(2026, 12, 11), level=67),
+            ],
+        )
+        == 2
+    )
+    assert (
+        compute_character_levelup_streak(
+            utc_day=today,
+            today_record=_make_history_record(name="Hero", utc_day=today, level=70),
+            prior_record=_make_history_record(name="Hero", utc_day=yesterday, level=69),
+            older_history=[
+                _make_history_record(name="Hero", utc_day=date(2026, 12, 13), level=75),
+            ],
+        )
+        == 1
+    )
+
+    # Boundary checks: 99 consecutive days -> 99; 100+ consecutive days -> capped at 100 (renders 99+).
+    older_99 = [
+        _make_history_record(name="Grinder", utc_day=today - timedelta(days=offset), level=200 - offset)
+        for offset in range(2, 100)
+    ]
+    assert (
+        compute_character_levelup_streak(
+            utc_day=today,
+            today_record=_make_history_record(name="Grinder", utc_day=today, level=200),
+            prior_record=_make_history_record(name="Grinder", utc_day=yesterday, level=199),
+            older_history=older_99,
+        )
+        == 99
+    )
+    older_120 = [
+        _make_history_record(name="Grinder", utc_day=today - timedelta(days=offset), level=200 - offset)
+        for offset in range(2, 121)
+    ]
+    assert (
+        compute_character_levelup_streak(
+            utc_day=today,
+            today_record=_make_history_record(name="Grinder", utc_day=today, level=200),
+            prior_record=_make_history_record(name="Grinder", utc_day=yesterday, level=199),
+            older_history=older_120,
+        )
+        == DAILY_LEVELUP_STREAK_CAP
+    )
+
+
+async def test_compute_guild_daily_levelups_skips_streak_query_when_only_gapped_levelups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    today = date(2026, 12, 15)
+    curr_time = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
+    member = _make_member(user_id=1, display_name="Hero")
+    guild = _make_guild(server_id=111, members={1: member})
+    config = _make_daily_levelup_config(server_id=111, allowed_role_ids=(333,))
+    rows = [_make_user_character(char_id=1, user_id=1, name="GapHero", created_at=curr_time)]
+    today_map = {"gaphero": _make_history_record(name="GapHero", utc_day=today, level=55)}
+    prior_map = {"gaphero": _make_history_record(name="GapHero", utc_day=date(2026, 12, 12), level=50)}
+
+    range_mock = AsyncMock()
+    monkeypatch.setattr(daily_levelups, "get_classicrank_daily_history_in_range", range_mock)
+
+    diff = await compute_guild_daily_levelups(
+        guild=guild,
+        config=config,
+        curr_time=curr_time,
+        registered_rows=rows,
+        today_history=today_map,
+        prior_history=prior_map,
+    )
+    assert [(row.char_name, row.streak_days) for row in diff.rows] == [("GapHero", 1)]
+    range_mock.assert_not_awaited()
+
+
+async def test_show_streaks_disabled_skips_range_query_and_hides_sample_streaks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    today = date(2026, 12, 15)
+    yesterday = date(2026, 12, 14)
+    curr_time = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
+    member = _make_member(user_id=1, display_name="Hero")
+    guild = _make_guild(server_id=111, members={1: member})
+    disabled_cfg = _make_daily_levelup_config(server_id=111, allowed_role_ids=(333,), show_streaks=False)
+    rows = [_make_user_character(char_id=1, user_id=1, name="ConsecHero", created_at=curr_time)]
+    today_map = {"consechero": _make_history_record(name="ConsecHero", utc_day=today, level=60)}
+    prior_map = {"consechero": _make_history_record(name="ConsecHero", utc_day=yesterday, level=59)}
+    older_map = {"consechero": [_make_history_record(name="ConsecHero", utc_day=date(2026, 12, 13), level=58)]}
+
+    range_mock = AsyncMock()
+    monkeypatch.setattr(daily_levelups, "get_classicrank_daily_history_in_range", range_mock)
+    monkeypatch.setattr(daily_levelups, "get_embed_color", AsyncMock(return_value=0x336699))
+
+    # Live diff skips range lookup and zeroes streak_days even if pre-fetched streak_history is provided.
+    diff_no_query = await compute_guild_daily_levelups(
+        guild=guild,
+        config=disabled_cfg,
+        curr_time=curr_time,
+        registered_rows=rows,
+        today_history=today_map,
+        prior_history=prior_map,
+    )
+    assert [(row.char_name, row.streak_days) for row in diff_no_query.rows] == [("ConsecHero", 0)]
+    range_mock.assert_not_awaited()
+
+    diff_prefetched = await compute_guild_daily_levelups(
+        guild=guild,
+        config=disabled_cfg,
+        curr_time=curr_time,
+        registered_rows=rows,
+        today_history=today_map,
+        prior_history=prior_map,
+        streak_history=older_map,
+    )
+    assert [(row.char_name, row.streak_days) for row in diff_prefetched.rows] == [("ConsecHero", 0)]
+
+    # Sample preview rows also omit streaks when show_streaks is disabled.
+    sample_preview = await build_daily_levelup_preview(
+        guild=guild,
+        member=member,
+        config=disabled_cfg,
+        curr_time=curr_time,
+        registered_rows=[],
+    )
+    assert sample_preview is not None
+    assert sample_preview.is_sample is True
+    assert [row.streak_days for row in sample_preview.rows] == [0, 0, 0]
+
+
+async def test_prefetched_streak_history_skips_range_query_when_show_streaks_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    today = date(2026, 12, 15)
+    yesterday = date(2026, 12, 14)
+    curr_time = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
+    member = _make_member(user_id=1, display_name="Hero")
+    guild = _make_guild(server_id=111, members={1: member})
+    enabled_cfg = _make_daily_levelup_config(server_id=111, allowed_role_ids=(333,), show_streaks=True)
+    rows = [_make_user_character(char_id=1, user_id=1, name="ConsecHero", created_at=curr_time)]
+    today_map = {"consechero": _make_history_record(name="ConsecHero", utc_day=today, level=60)}
+    prior_map = {"consechero": _make_history_record(name="ConsecHero", utc_day=yesterday, level=59)}
+    older_map = {"consechero": [_make_history_record(name="ConsecHero", utc_day=date(2026, 12, 13), level=58)]}
+
+    range_mock = AsyncMock()
+    monkeypatch.setattr(daily_levelups, "get_classicrank_daily_history_in_range", range_mock)
+
+    # Pre-fetched streak_history satisfies the streak walk without hitting the DB range query.
+    diff = await compute_guild_daily_levelups(
+        guild=guild,
+        config=enabled_cfg,
+        curr_time=curr_time,
+        registered_rows=rows,
+        today_history=today_map,
+        prior_history=prior_map,
+        streak_history=older_map,
+    )
+    assert [(row.char_name, row.streak_days) for row in diff.rows] == [("ConsecHero", 2)]
+    range_mock.assert_not_awaited()

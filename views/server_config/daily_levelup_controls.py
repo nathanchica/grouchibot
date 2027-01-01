@@ -17,9 +17,11 @@ from services.server_config.common import ALLOWED_ANNOUNCEMENT_CHANNEL_TYPES
 from services.server_config.daily_levelup import (
     get_server_daily_levelup_config,
     preview_daily_levelup_config,
+    resolve_daily_levelup_show_streaks,
     update_daily_levelup_allowed_roles,
     update_daily_levelup_channel,
     update_daily_levelup_message,
+    update_daily_levelup_show_streaks,
 )
 from services.server_config.errors import ServerConfigError
 from utils.constants import SERVER_CONFIG_LOAD_ERROR
@@ -266,6 +268,56 @@ class EditDailyLevelupMessageButton(discord.ui.Button["DailyLevelupConfigEditVie
             current_message=view.config.message if view.config is not None else None,
         )
         await interaction.response.send_modal(modal)
+
+
+class ToggleDailyLevelupStreaksButton(discord.ui.Button["DailyLevelupConfigEditView"]):
+    """Section accessory button that toggles whether daily level-up cards display streaks."""
+
+    def __init__(self, *, show_streaks: bool) -> None:
+        super().__init__()
+        self.sync_enabled(show_streaks=show_streaks)
+
+    def sync_enabled(self, *, show_streaks: bool) -> None:
+        """Updates the button label and style to offer the opposite streak state."""
+        self.label = "Disable Streaks" if show_streaks else "Enable Streaks"
+        self.style = discord.ButtonStyle.secondary if show_streaks else discord.ButtonStyle.primary
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: DailyLevelupConfigEditView | None = self.view
+        if view is None:
+            return
+        if not await defer_and_authorize_admin_interaction(
+            interaction=interaction,
+            author_id=view.author_id,
+        ):
+            return
+
+        ctx = view.sync_guild_context(interaction=interaction)
+        next_show_streaks = not resolve_daily_levelup_show_streaks(config=view.config)
+        try:
+            updated_config = await update_daily_levelup_show_streaks(
+                ctx=ctx,
+                show_streaks=next_show_streaks,
+            )
+        except Exception as err:
+            logger.exception("Failed to save daily level-up streaks toggle for server %s", ctx.guild_id)
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=sanitize_db_error_message(err=err, fallback=DAILY_LEVELUP_SAVE_ERROR),
+            )
+            return
+
+        note = (
+            "Enabled level-up streaks on daily announcements."
+            if resolve_daily_levelup_show_streaks(config=updated_config)
+            else "Disabled level-up streaks on daily announcements."
+        )
+        view.sync_from_config(
+            config=updated_config,
+            guild=ctx.guild,
+            note=note,
+        )
+        await edit_view_from_interaction(interaction=interaction, view=view)
 
 
 class PreviewDailyLevelupButton(discord.ui.Button["DailyLevelupConfigEditView"]):

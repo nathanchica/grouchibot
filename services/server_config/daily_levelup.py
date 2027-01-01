@@ -9,6 +9,7 @@ from pydantic import TypeAdapter, ValidationError
 from data.daily_levelup.constants import (
     DAILY_LEVELUP_MAX_ALLOWED_ROLES,
     DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
+    DEFAULT_DAILY_LEVELUP_SHOW_STREAKS,
 )
 from data.daily_levelup.models import ServerDailyLevelupConfig
 from data.daily_levelup.mutations import delete_daily_levelup_config, update_daily_levelup_config
@@ -70,6 +71,13 @@ def resolve_daily_levelup_status(*, config: ServerDailyLevelupConfig | None) -> 
     if has_roles:
         return DailyLevelupConfigStatus.MISSING_CHANNEL
     return DailyLevelupConfigStatus.DISABLED
+
+
+def resolve_daily_levelup_show_streaks(*, config: ServerDailyLevelupConfig | None) -> bool:
+    """Returns whether consecutive daily level-up streaks should be displayed for `config`."""
+    if config is None:
+        return DEFAULT_DAILY_LEVELUP_SHOW_STREAKS
+    return config.show_streaks is not False
 
 
 def is_daily_levelup_channel_cached(*, guild: discord.Guild | None, channel_id: int | None) -> bool:
@@ -215,6 +223,21 @@ async def update_daily_levelup_message(
         server_id=ctx.guild_id,
         curr_time=resolve_now(curr_time=ctx.curr_time),
         message=cleaned_message,
+    )
+
+
+async def update_daily_levelup_show_streaks(
+    *,
+    ctx: GuildContext,
+    show_streaks: bool,
+) -> ServerDailyLevelupConfig:
+    """Validates and persists whether daily level-up cards display consecutive-day streaks."""
+    if type(show_streaks) is not bool:
+        raise ValueError("show_streaks must be a boolean")
+    return await update_daily_levelup_config(
+        server_id=ctx.guild_id,
+        curr_time=resolve_now(curr_time=ctx.curr_time),
+        show_streaks=show_streaks,
     )
 
 

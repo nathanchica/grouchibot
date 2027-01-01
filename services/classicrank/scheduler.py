@@ -38,6 +38,8 @@ from services.classicrank.daily_levelup_types import (
 from services.classicrank.daily_levelups import (
     capture_daily_character_history,
     collect_registered_character_entries,
+    collect_streak_candidate_keys,
+    fetch_daily_levelup_streak_history,
     post_guild_daily_levelups,
 )
 from services.classicrank.scheduler_common import (
@@ -127,6 +129,7 @@ async def _deliver_single_guild_post(
     registered_rows: Sequence[UserCharacter],
     today_history: Mapping[str, ClassicRankDailyHistoryRecord],
     prior_history: Mapping[str, ClassicRankDailyHistoryRecord],
+    streak_history: Mapping[str, Sequence[ClassicRankDailyHistoryRecord]],
 ) -> DailyLevelupPostResult:
     """Delivers one guild's daily level-up announcement while isolating unexpected exceptions."""
     try:
@@ -139,6 +142,7 @@ async def _deliver_single_guild_post(
             registered_rows=registered_rows,
             today_history=today_history,
             prior_history=prior_history,
+            streak_history=streak_history,
         )
     except Exception as err:
         logger.exception("Unhandled error delivering daily level-ups for server %s", target.config.server_id)
@@ -186,6 +190,27 @@ async def _deliver_pending_guild_posts(
         if present_today_keys
         else {}
     )
+    # Batch-read bounded streak history once only when at least one deliverable guild has streaks enabled
+    # and at least one character leveled up with a consecutive yesterday snapshot.
+    any_guild_shows_streaks = any(target.config.show_streaks is not False for target in partition.deliverable)
+    streak_candidate_keys = (
+        collect_streak_candidate_keys(
+            utc_day=utc_day,
+            today_history=today_history,
+            prior_history=prior_history,
+        )
+        if any_guild_shows_streaks
+        else []
+    )
+    streak_history = (
+        await fetch_daily_levelup_streak_history(
+            normalized_names=streak_candidate_keys,
+            utc_day=utc_day,
+            world=world,
+        )
+        if streak_candidate_keys
+        else {}
+    )
 
     results = [
         await _deliver_single_guild_post(
@@ -196,6 +221,7 @@ async def _deliver_pending_guild_posts(
             registered_rows=registered_rows,
             today_history=today_history,
             prior_history=prior_history,
+            streak_history=streak_history,
         )
         for target in partition.deliverable
     ]

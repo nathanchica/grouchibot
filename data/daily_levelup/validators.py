@@ -88,3 +88,4 @@ class UpdateDailyLevelupConfigInput(DataInputModel):
     channel_id: SnowflakeId | UnsetType | None = UNSET
     message: UnsetOrDailyLevelupMessage = UNSET
     allowed_role_ids: AllowedRoleIds | UnsetType = UNSET
+    show_streaks: bool | UnsetType = UNSET

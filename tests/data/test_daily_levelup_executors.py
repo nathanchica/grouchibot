@@ -82,12 +82,14 @@ async def test_upsert_daily_levelup_config_row_handles_unset_and_explicit_none_f
 
     statement = session.execute.await_args.args[0]
     sql, params = compile_pg(statement)
-    assert "INSERT INTO server_daily_levelup_configs (server_id, updated_at, created_at)" in sql
+    assert "INSERT INTO server_daily_levelup_configs (server_id, show_streaks, updated_at, created_at)" in sql
     assert "ON CONFLICT (server_id) DO UPDATE SET updated_at = excluded.updated_at" in sql
     assert "created_at = excluded.created_at" not in sql
     assert "channel_id" not in sql.split("RETURNING")[0]
     assert "message" not in sql.split("RETURNING")[0]
+    assert "show_streaks = excluded.show_streaks" not in sql
     assert params["server_id"] == 111
+    assert params["show_streaks"] is True
     assert params["created_at"] == curr_time
     assert params["updated_at"] == curr_time
     assert statement._execution_options.get("populate_existing") is True
@@ -105,16 +107,18 @@ async def test_upsert_daily_levelup_config_row_handles_unset_and_explicit_none_f
         curr_time=curr_time,
         channel_id=555,
         message=None,
+        show_streaks=False,
     )
     assert result_partial is updated
 
     partial_statement = session.execute.await_args.args[0]
     sql_partial, params_partial = compile_pg(partial_statement)
     assert "ON CONFLICT (server_id) DO UPDATE SET" in sql_partial
-    for col in ("updated_at", "channel_id", "message"):
+    for col in ("updated_at", "channel_id", "message", "show_streaks"):
         assert f"{col} = excluded.{col}" in sql_partial
     assert params_partial["channel_id"] == 555
     assert params_partial["message"] is None
+    assert params_partial["show_streaks"] is False
 
 
 async def test_sync_daily_levelup_roles_replaces_in_order_and_short_circuits_when_unset():

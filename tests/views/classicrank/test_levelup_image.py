@@ -16,7 +16,9 @@ from views.card_image import (
     COLOR_CARD_TEXT_PRIMARY,
     load_card_font_stack,
 )
+from views.classicrank import levelup_image
 from views.classicrank.levelup_image import (
+    COLOR_LEVELUP_STREAK_TEXT,
     DAILY_LEVELUP_ACCENT_HEIGHT,
     DAILY_LEVELUP_AVATAR_SIZE,
     DAILY_LEVELUP_BOTTOM_PADDING,
@@ -32,7 +34,9 @@ from views.classicrank.levelup_image import (
     DailyLevelUpRow,
     build_daily_levelup_filename,
     build_daily_levelup_image_file,
+    clear_levelup_image_caches,
     fit_levelup_name_parts,
+    format_levelup_streak_label,
     render_daily_levelup_png,
     resolve_levelup_accent_edge,
     resolve_levelup_column_count,
@@ -57,6 +61,7 @@ def _make_row(
     new_level: int = 53,
     avatar_urls: tuple[str, ...] = (),
     fallback_name: str | None = None,
+    streak_days: int = 0,
 ) -> DailyLevelUpRow:
     return DailyLevelUpRow(
         user_id=user_id,
@@ -66,6 +71,7 @@ def _make_row(
         new_level=new_level,
         avatar_urls=avatar_urls,
         fallback_name=fallback_name,
+        streak_days=streak_days,
     )
 
 
@@ -534,3 +540,120 @@ async def test_build_daily_levelup_image_file_fetches_deduped_avatars_and_handle
         ),
     ):
         assert await build_daily_levelup_image_file(rows=rows) is None
+
+
+def test_format_levelup_streak_label_and_row_validation() -> None:
+    assert format_levelup_streak_label(streak_days=0) is None
+    assert format_levelup_streak_label(streak_days=1) is None
+    assert format_levelup_streak_label(streak_days=2) == "2"
+    assert format_levelup_streak_label(streak_days=99) == "99"
+    assert format_levelup_streak_label(streak_days=100) == "99+"
+    assert format_levelup_streak_label(streak_days=250) == "99+"
+
+    with pytest.raises(ValueError, match="streak_days"):
+        format_levelup_streak_label(streak_days=-1)
+    with pytest.raises(ValueError, match="streak_days"):
+        format_levelup_streak_label(streak_days=True)
+    with pytest.raises(ValueError, match="streak_days"):
+        _make_row(streak_days=-2)
+    with pytest.raises(ValueError, match="streak_days"):
+        _make_row(streak_days=False)
+
+
+def test_render_daily_levelup_png_renders_streak_for_2_plus_days_and_handles_missing_icon(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    rows_top = DAILY_LEVELUP_ACCENT_HEIGHT + DAILY_LEVELUP_TOP_PADDING
+    rows = [
+        _make_row(
+            user_id=1, display_name="StreakHigh", char_name="Hero", old_level=199, new_level=200, streak_days=105
+        ),
+        _make_row(user_id=2, display_name="StreakMin", char_name="Mage", old_level=84, new_level=85, streak_days=2),
+        _make_row(user_id=3, display_name="DayOne", char_name="Thief", old_level=50, new_level=51, streak_days=1),
+    ]
+    png_bytes = render_daily_levelup_png(rows=rows)
+    with Image.open(io.BytesIO(png_bytes)) as img:
+        for row_idx, expect_streak in ((0, True), (1, True), (2, False)):
+            y_start = rows_top + row_idx * DAILY_LEVELUP_ROW_HEIGHT + 6
+            y_end = rows_top + (row_idx + 1) * DAILY_LEVELUP_ROW_HEIGHT - 6
+            has_amber_streak = any(
+                rgba_pixel(img, x=x, y=y) == COLOR_LEVELUP_STREAK_TEXT
+                for x in range(480, 620)
+                for y in range(y_start, y_end)
+            )
+            assert has_amber_streak is expect_streak
+
+    # Two-column layout also renders warm amber streaks cleanly alongside truncated long names.
+    two_col_rows = [
+        _make_row(
+            user_id=10 + idx,
+            display_name="VeryLongDiscordServerDisplayNameWithStreak" if idx == 0 else f"Player{idx}",
+            char_name=f"Char{idx}",
+            old_level=120 + idx,
+            new_level=121 + idx,
+            streak_days=99 if idx == 0 else (0 if idx == 1 else 5),
+        )
+        for idx in range(16)
+    ]
+    two_col_png = render_daily_levelup_png(rows=two_col_rows)
+    with Image.open(io.BytesIO(two_col_png)) as two_col_img:
+        row0_y0 = rows_top + 4
+        row0_y1 = rows_top + DAILY_LEVELUP_TWO_COL_ROW_HEIGHT - 4
+        assert any(
+            rgba_pixel(two_col_img, x=x, y=y) == COLOR_LEVELUP_STREAK_TEXT
+            for x in range(430, 540)
+            for y in range(row0_y0, row0_y1)
+        )
+        row1_y0 = rows_top + DAILY_LEVELUP_TWO_COL_ROW_HEIGHT + 4
+        row1_y1 = rows_top + 2 * DAILY_LEVELUP_TWO_COL_ROW_HEIGHT - 4
+        assert not any(
+            rgba_pixel(two_col_img, x=x, y=y) == COLOR_LEVELUP_STREAK_TEXT
+            for x in range(430, 540)
+            for y in range(row1_y0, row1_y1)
+        )
+
+    # Verify the bundled flame sprite exists and renders differently than the missing-icon fallback.
+    assert levelup_image.DAILY_LEVELUP_STREAK_ICON_PATH.is_file()
+    normal_single_png = render_daily_levelup_png(rows=[rows[0]])
+
+    # Missing flame PNG degrades gracefully without failing the whole card render.
+    clear_levelup_image_caches()
+    monkeypatch.setattr(levelup_image, "DAILY_LEVELUP_STREAK_ICON_PATH", tmp_path / "missing-fire.png")
+    degraded_png = render_daily_levelup_png(rows=[rows[0]])
+    assert normal_single_png != degraded_png
+
+    row0_y0 = rows_top + 6
+    row0_y1 = rows_top + DAILY_LEVELUP_ROW_HEIGHT - 6
+    with (
+        Image.open(io.BytesIO(normal_single_png)) as normal_img,
+        Image.open(io.BytesIO(degraded_png)) as degraded_img,
+    ):
+        streak_xs = [
+            x
+            for x in range(480, 620)
+            for y in range(row0_y0, row0_y1)
+            if rgba_pixel(normal_img, x=x, y=y) == COLOR_LEVELUP_STREAK_TEXT
+        ]
+        assert streak_xs
+        assert any(
+            rgba_pixel(degraded_img, x=x, y=y) == COLOR_LEVELUP_STREAK_TEXT
+            for x in range(500, 620)
+            for y in range(row0_y0, row0_y1)
+        )
+
+        # Icon region just left of the amber digits (beyond glyph anti-aliasing and gap) holds flame
+        # pixels only when the icon loads, leaving uniform row background on fallback.
+        icon_x0 = min(streak_xs) - 24
+        icon_x1 = min(streak_xs) - 3
+        bg_pixel = rgba_pixel(degraded_img, x=icon_x0, y=row0_y0)
+        assert any(
+            rgba_pixel(normal_img, x=x, y=y) not in (bg_pixel, COLOR_LEVELUP_STREAK_TEXT)
+            for x in range(icon_x0, icon_x1)
+            for y in range(row0_y0, row0_y1)
+        )
+        assert all(
+            rgba_pixel(degraded_img, x=x, y=y) == bg_pixel
+            for x in range(icon_x0, icon_x1)
+            for y in range(row0_y0, row0_y1)
+        )

@@ -1,8 +1,11 @@
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, Index, Text
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, ForeignKey, Identity, Index, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from data.common.models import Base, CreatedAtMixin, OptionalSnowflake, TimestampMixin
-from data.daily_levelup.constants import DAILY_LEVELUP_MESSAGE_MAX_LENGTH
+from data.daily_levelup.constants import (
+    DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
+    DEFAULT_DAILY_LEVELUP_SHOW_STREAKS,
+)
 
 
 class ServerDailyLevelupConfig(TimestampMixin, Base):
@@ -13,6 +16,12 @@ class ServerDailyLevelupConfig(TimestampMixin, Base):
     server_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     channel_id: Mapped[OptionalSnowflake] = mapped_column(default=None)
     message: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    show_streaks: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=DEFAULT_DAILY_LEVELUP_SHOW_STREAKS,
+        server_default=text("true"),
+    )
 
     roles: Mapped[list["ServerDailyLevelupRole"]] = relationship(
         back_populates="daily_levelup_config",

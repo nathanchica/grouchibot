@@ -14,6 +14,7 @@ from data.classicrank.executors import (
     select_classicrank_character,
     select_classicrank_characters,
     select_classicrank_daily_history_for_day,
+    select_classicrank_daily_history_in_range,
     select_daily_levelup_post_server_ids,
     select_latest_prior_classicrank_history,
     upsert_classicrank_character_row,
@@ -407,6 +408,77 @@ async def test_select_latest_prior_classicrank_history_compiles_distinct_on():
     assert params["world_1"] == "windia"
     assert params["normalized_name_1"] == ["asianeu"]
     assert params["utc_day_1"] == date(2026, 12, 15)
+    assert stmt._execution_options.get("populate_existing") is True
+
+
+async def test_select_classicrank_daily_history_in_range_compiles_pg_sql_and_groups():
+    t0 = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
+    session = _mock_session()
+
+    assert (
+        await select_classicrank_daily_history_in_range(
+            session=session,
+            world="windia",
+            normalized_names=[],
+            start_day=date(2026, 12, 1),
+            end_day=date(2026, 12, 13),
+        )
+        == {}
+    )
+    session.scalars.assert_not_awaited()
+
+    row_a_new = ClassicRankDailyHistoryRecord(
+        world="windia",
+        normalized_name="alpha",
+        utc_day=date(2026, 12, 13),
+        level=94,
+        fame=219,
+        overall_rank=2,
+        recorded_at=t0,
+    )
+    row_a_old = ClassicRankDailyHistoryRecord(
+        world="windia",
+        normalized_name="alpha",
+        utc_day=date(2026, 12, 12),
+        level=93,
+        fame=218,
+        overall_rank=3,
+        recorded_at=t0,
+    )
+    row_b = ClassicRankDailyHistoryRecord(
+        world="windia",
+        normalized_name="beta",
+        utc_day=date(2026, 12, 13),
+        level=50,
+        fame=10,
+        overall_rank=100,
+        recorded_at=t0,
+    )
+    scalars_res = MagicMock()
+    scalars_res.all.return_value = [row_a_new, row_a_old, row_b]
+    session.scalars.return_value = scalars_res
+
+    result = await select_classicrank_daily_history_in_range(
+        session=session,
+        world="windia",
+        normalized_names=["alpha", "beta", "alpha"],
+        start_day=date(2026, 12, 1),
+        end_day=date(2026, 12, 13),
+    )
+    assert result == {"alpha": [row_a_new, row_a_old], "beta": [row_b]}
+
+    stmt = session.scalars.await_args.args[0]
+    sql, params = compile_pg(stmt)
+    assert "classicrank_character_daily_history.utc_day >=" in sql
+    assert "classicrank_character_daily_history.utc_day <=" in sql
+    assert (
+        "ORDER BY classicrank_character_daily_history.normalized_name ASC, "
+        "classicrank_character_daily_history.utc_day DESC" in sql
+    )
+    assert params["world_1"] == "windia"
+    assert params["normalized_name_1"] == ["alpha", "beta"]
+    assert params["utc_day_1"] == date(2026, 12, 1)
+    assert params["utc_day_2"] == date(2026, 12, 13)
     assert stmt._execution_options.get("populate_existing") is True
 
 

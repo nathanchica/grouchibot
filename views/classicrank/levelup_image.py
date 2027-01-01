@@ -5,14 +5,17 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import lru_cache
+from pathlib import Path
 from typing import Final, Literal
 
 import discord
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 from data.server_config.constants import DEFAULT_EMBED_COLOR
 from utils.avatars import fetch_circular_avatars
 from utils.text import normalize_single_line
+from utils.validation import require_non_negative_int, require_positive_int
 from views.card_image import (
     CARD_AVATAR_RING_PADDING,
     COLOR_CARD_AVATAR_RING_DEFAULT,
@@ -59,6 +62,13 @@ DAILY_LEVELUP_BOTTOM_PADDING: Final[int] = 8
 DAILY_LEVELUP_IMAGE_FILENAME_PREFIX: Final[str] = "daily_levelups"
 DAILY_LEVELUP_EMBED_TITLE: Final[str] = "Happy Daily Reset!"
 DAILY_LEVELUP_DEFAULT_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
+DAILY_LEVELUP_MIN_STREAK_DISPLAY: Final[int] = 2
+DAILY_LEVELUP_MAX_STREAK_DISPLAY: Final[int] = 99
+# Bundled Twemoji U+1F525 fire icon (CC-BY 4.0) for crisp color emoji rendering in Pillow cards.
+DAILY_LEVELUP_STREAK_ICON_PATH: Final[Path] = (
+    Path(__file__).resolve().parents[2] / "assets" / "images" / "twemoji-fire.png"
+)
+COLOR_LEVELUP_STREAK_TEXT: Final[tuple[int, int, int, int]] = (249, 178, 72, 255)
 
 _AVATAR_LEFT_X: Final[int] = 24
 _NAME_LEFT_X: Final[int] = _AVATAR_LEFT_X + DAILY_LEVELUP_AVATAR_SIZE + 16
@@ -66,6 +76,7 @@ _NAME_MAX_WIDTH: Final[int] = 468
 _LEVEL_RIGHT_X: Final[int] = 696
 _LEVEL_MAX_WIDTH: Final[int] = 132
 _LEVEL_ARROW_GAP: Final[int] = 6
+_STREAK_ICON_TEXT_GAP: Final[int] = 2
 _TRUNCATION_ELLIPSIS: Final[str] = "..."
 _DISPLAY_NAME_FONT_SIZE: Final[int] = 20
 _CHAR_NAME_FONT_SIZE: Final[int] = 19
@@ -108,6 +119,10 @@ class DailyLevelUpRow:
     new_level: int
     avatar_urls: tuple[str, ...] = ()
     fallback_name: str | None = None
+    streak_days: int = 0
+
+    def __post_init__(self) -> None:
+        require_non_negative_int(value=self.streak_days, name="streak_days")
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +142,9 @@ class _LevelUpLayoutSpec:
     level_max_width: int
     display_font_size: int
     char_font_size: int
+    streak_font_size: int
+    streak_icon_height: int
+    streak_level_gap: int
     level_font_size_steps: tuple[tuple[int, int], ...]
 
 
@@ -144,6 +162,9 @@ _SINGLE_COL_LAYOUT: Final[_LevelUpLayoutSpec] = _LevelUpLayoutSpec(
     level_max_width=_LEVEL_MAX_WIDTH,
     display_font_size=_DISPLAY_NAME_FONT_SIZE,
     char_font_size=_CHAR_NAME_FONT_SIZE,
+    streak_font_size=17,
+    streak_icon_height=18,
+    streak_level_gap=14,
     level_font_size_steps=_LEVEL_FONT_SIZE_STEPS,
 )
 
@@ -161,6 +182,9 @@ _TWO_COL_LAYOUT: Final[_LevelUpLayoutSpec] = _LevelUpLayoutSpec(
     level_max_width=116,
     display_font_size=18,
     char_font_size=17,
+    streak_font_size=15,
+    streak_icon_height=16,
+    streak_level_gap=12,
     level_font_size_steps=_TWO_COL_LEVEL_FONT_SIZE_STEPS,
 )
 
@@ -168,6 +192,44 @@ _TWO_COL_LAYOUT: Final[_LevelUpLayoutSpec] = _LevelUpLayoutSpec(
 def _get_layout_spec(*, columns: Literal[1, 2]) -> _LevelUpLayoutSpec:
     """Returns the geometry spec matching a resolved 1-column or 2-column layout."""
     return _SINGLE_COL_LAYOUT if columns == 1 else _TWO_COL_LAYOUT
+
+
+@lru_cache(maxsize=8)
+def _load_levelup_streak_icon(*, icon_path: Path, target_height: int) -> Image.Image | None:
+    """Loads, trims transparent padding from, and scales the Twemoji flame icon to `target_height`."""
+    require_positive_int(value=target_height, name="target_height")
+    try:
+        with Image.open(icon_path) as opened:
+            rgba = opened.convert("RGBA")
+    except OSError:
+        logger.warning("Failed to load daily level-up streak icon at %s", icon_path, exc_info=True)
+        return None
+
+    # Trim transparent margins so the flame aligns flush with streak digits without invisible side gaps.
+    visible_bounds = rgba.getchannel("A").getbbox()
+    if visible_bounds is None:
+        logger.warning("Daily level-up streak icon has no visible pixels: %s", icon_path)
+        return None
+
+    trimmed_icon = rgba.crop(visible_bounds)
+    aspect_width = max(1, round(trimmed_icon.width * (target_height / trimmed_icon.height)))
+    return ImageOps.contain(trimmed_icon, (aspect_width, target_height), method=Image.Resampling.LANCZOS)
+
+
+def _compute_streak_icon_baseline_offset(
+    *,
+    draw: ImageDraw.ImageDraw,
+    streak_font: FontType,
+    icon_height: int,
+) -> int:
+    """Returns the vertical offset from text baseline to top of the flame icon for optical alignment."""
+    try:
+        # Center the flame vertically on the streak digits, nudged 1px up so the flame tip feels natural.
+        bbox = draw.textbbox((0, 0), "09", font=streak_font, anchor="ls")
+        digit_mid_y = (bbox[1] + bbox[3]) / 2
+        return round(digit_mid_y - icon_height / 2) - 1
+    except (AttributeError, ValueError):
+        return -icon_height + 2
 
 
 def _fit_level_fonts(
@@ -207,6 +269,9 @@ def _draw_levelup_row(
     col_index: int,
     display_font: CardFontStack,
     char_font: CardFontStack,
+    streak_font: FontType,
+    streak_icon: Image.Image | None,
+    streak_icon_baseline_offset: int,
     baseline_offset: int,
 ) -> None:
     """Draws one character level-up entry inside the given `(col_index, row_index)` slot."""
@@ -231,7 +296,7 @@ def _draw_levelup_row(
         dest=(avatar_left_x, avatar_y),
     )
 
-    # Right side of slot: measure first so even oversized synthetic level numbers never collide with names.
+    # Right side of slot: measure level text and optional streak badge first so names never collide.
     old_prefix = f"{row.old_level} ->"
     new_text = str(row.new_level)
     old_font, new_font = _fit_level_fonts(
@@ -242,9 +307,18 @@ def _draw_levelup_row(
     )
     new_width = new_font.getlength(new_text)
     level_total_width = old_font.getlength(old_prefix) + _LEVEL_ARROW_GAP + new_width
+
+    streak_label = format_levelup_streak_label(streak_days=row.streak_days)
+    streak_text_width = streak_font.getlength(streak_label) if streak_label is not None else 0.0
+    streak_total_width = 0.0
+    if streak_label is not None:
+        icon_footprint = (streak_icon.width + _STREAK_ICON_TEXT_GAP) if streak_icon is not None else 0
+        streak_total_width = layout.streak_level_gap + icon_footprint + streak_text_width
+
+    right_block_width = level_total_width + streak_total_width
     effective_name_max_width = min(
         layout.name_max_width,
-        max(0.0, level_right_x - level_total_width - layout.name_level_gap - name_left_x),
+        max(0.0, level_right_x - right_block_width - layout.name_level_gap - name_left_x),
     )
 
     # Middle of slot: `<display_name> (<char_name>)` sharing one baseline with per-character font fallback.
@@ -276,6 +350,21 @@ def _draw_levelup_row(
             anchor="ls",
         )
 
+    # Draw optional `<flame><num_days>` streak in warm amber to the left of `<old_level> -> <new_level>`.
+    if streak_label is not None:
+        streak_right_x = level_right_x - level_total_width - layout.streak_level_gap
+        draw.text(
+            (streak_right_x, baseline_y),
+            streak_label,
+            font=streak_font,
+            fill=COLOR_LEVELUP_STREAK_TEXT,
+            anchor="rs",
+        )
+        if streak_icon is not None:
+            icon_x = round(streak_right_x - streak_text_width - _STREAK_ICON_TEXT_GAP - streak_icon.width)
+            icon_y = baseline_y + streak_icon_baseline_offset
+            canvas.alpha_composite(streak_icon, dest=(icon_x, icon_y))
+
     # Draw right-aligned `<old_level> -> <new_level>` with bold emphasis on `new_level`.
     draw.text(
         (level_right_x, baseline_y),
@@ -291,6 +380,21 @@ def _draw_levelup_row(
         fill=COLOR_CARD_TEXT_MUTED,
         anchor="rs",
     )
+
+
+def clear_levelup_image_caches() -> None:
+    """Clears cached daily level-up streak icon sprites."""
+    _load_levelup_streak_icon.cache_clear()
+
+
+def format_levelup_streak_label(*, streak_days: int) -> str | None:
+    """Formats a character's consecutive level-up day count, returning `None` under 2 days and `99+` over 99."""
+    validated_streak_days = require_non_negative_int(value=streak_days, name="streak_days")
+    if validated_streak_days < DAILY_LEVELUP_MIN_STREAK_DISPLAY:
+        return None
+    if validated_streak_days > DAILY_LEVELUP_MAX_STREAK_DISPLAY:
+        return f"{DAILY_LEVELUP_MAX_STREAK_DISPLAY}+"
+    return str(validated_streak_days)
 
 
 def resolve_levelup_accent_edge(*, page: int, total_pages: int) -> DailyLevelUpAccentEdge:
@@ -446,6 +550,26 @@ def render_daily_levelup_png(
     # Draw entries column-major (fill left column top-to-bottom, then right column top-to-bottom).
     display_font = load_card_font_stack(size=layout.display_font_size, bold=True)
     char_font = load_card_font_stack(size=layout.char_font_size, bold=False)
+    streak_font = load_card_font(size=layout.streak_font_size, bold=True)
+    # Only load the flame sprite when at least one row on this page has a visible 2+ day streak.
+    has_visible_streak = any(row.streak_days >= DAILY_LEVELUP_MIN_STREAK_DISPLAY for row in rows)
+    streak_icon = (
+        _load_levelup_streak_icon(
+            icon_path=DAILY_LEVELUP_STREAK_ICON_PATH,
+            target_height=layout.streak_icon_height,
+        )
+        if has_visible_streak
+        else None
+    )
+    streak_icon_baseline_offset = (
+        _compute_streak_icon_baseline_offset(
+            draw=draw,
+            streak_font=streak_font,
+            icon_height=streak_icon.height,
+        )
+        if streak_icon is not None
+        else 0
+    )
     baseline_offset = compute_centered_baseline_y(draw=draw, font=display_font.primary_font, center_y=0)
 
     avatar_lookup = avatars or {}
@@ -463,6 +587,9 @@ def render_daily_levelup_png(
             col_index=col_index,
             display_font=display_font,
             char_font=char_font,
+            streak_font=streak_font,
+            streak_icon=streak_icon,
+            streak_icon_baseline_offset=streak_icon_baseline_offset,
             baseline_offset=baseline_offset,
         )
 
