@@ -11,9 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data.client import DbLifecycleState
 from data.common.cache import AuthoritativeCache
 from data.common.retry import run_read
+from data.guild_applications import executors
 from data.guild_applications.cache.index_common import (
     TrackedApplicationIndexRow,
-    select_indexed_applications,
 )
 from utils.validation import require_positive_int
 
@@ -61,13 +61,13 @@ class ActiveApplicantIndex:
 
     async def _load_all_from_db(self) -> tuple[TrackedApplicationIndexRow, ...]:
         async def _read(session: AsyncSession) -> tuple[TrackedApplicationIndexRow, ...]:
-            return await select_indexed_applications(session=session)
+            return await executors.select_indexed_applications(session=session)
 
         return await run_read(_read, operation_name="guild_applications.load_all_active_applicants")
 
     async def _load_server_from_db(self, *, server_id: int) -> tuple[TrackedApplicationIndexRow, ...]:
         async def _read(session: AsyncSession) -> tuple[TrackedApplicationIndexRow, ...]:
-            return await select_indexed_applications(session=session, server_id=server_id)
+            return await executors.select_indexed_applications(session=session, server_id=server_id)
 
         return await run_read(_read, operation_name="guild_applications.load_server_active_applicants")
 

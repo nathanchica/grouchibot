@@ -5,9 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Final, Literal
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from data.client import DbLifecycleState
 from data.common.cache import AuthoritativeCache, ScopedKeyMutation
@@ -17,45 +15,17 @@ from data.common.cache_mutations import (
     save_through_cache,
 )
 from data.common.retry import run_read
+from data.guild_applications import executors
 from data.guild_applications.models import (
     ServerApplicationConfig,
     ServerApplicationGuild,
     ServerApplicationGuildQuestion,
     ServerApplicationGuildRole,
 )
+from data.guild_applications.types import GuildApplicationKey
 from data.metrics.constants import MetricName, MetricUserType
 from utils.metrics import increment_metric
 from utils.validation import require_positive_int
-
-
-async def _select_all_application_configs(*, session: AsyncSession) -> list[ServerApplicationConfig]:
-    statement = (
-        select(ServerApplicationConfig)
-        .options(
-            selectinload(ServerApplicationConfig.guilds).selectinload(ServerApplicationGuild.roles),
-            selectinload(ServerApplicationConfig.guilds).selectinload(ServerApplicationGuild.questions),
-        )
-        .execution_options(populate_existing=True)
-    )
-    result = await session.scalars(statement)
-    return list(result.all())
-
-
-async def _select_application_config(
-    *,
-    session: AsyncSession,
-    server_id: int,
-) -> ServerApplicationConfig | None:
-    statement = (
-        select(ServerApplicationConfig)
-        .where(ServerApplicationConfig.server_id == server_id)
-        .options(
-            selectinload(ServerApplicationConfig.guilds).selectinload(ServerApplicationGuild.roles),
-            selectinload(ServerApplicationConfig.guilds).selectinload(ServerApplicationGuild.questions),
-        )
-        .execution_options(populate_existing=True)
-    )
-    return await session.scalar(statement)
 
 
 def _require_consistent_config(*, config: ServerApplicationConfig) -> ServerApplicationConfig:
@@ -225,15 +195,52 @@ class GuildApplicationsConfigCache:
 
     async def _load_all_from_db(self) -> list[ServerApplicationConfig]:
         async def _read(session: AsyncSession) -> list[ServerApplicationConfig]:
-            return await _select_all_application_configs(session=session)
+            return await executors.select_all_application_configs(session=session)
 
         return await run_read(_read, operation_name="guild_applications.load_all_configs")
 
     async def _load_server_from_db(self, *, server_id: int) -> ServerApplicationConfig | None:
         async def _read(session: AsyncSession) -> ServerApplicationConfig | None:
-            return await _select_application_config(session=session, server_id=server_id)
+            return await executors.select_application_config(session=session, server_id=server_id)
 
         return await run_read(_read, operation_name="guild_applications.load_server_config")
+
+    async def _get_or_load_raw_config(
+        self,
+        *,
+        server_id: int,
+        loader: Callable[[], Awaitable[ServerApplicationConfig | None]] | None = None,
+    ) -> ServerApplicationConfig:
+        validated_server_id = require_positive_int(value=server_id, name="server_id")
+        effective_loader = (
+            loader if loader is not None else (lambda: self._load_server_from_db(server_id=validated_server_id))
+        )
+
+        async def _load() -> ServerApplicationConfig | None:
+            loaded = await effective_loader()
+            if loaded is None:
+                return None
+            _require_consistent_config(config=loaded)
+            if loaded.server_id != validated_server_id:
+                raise ValueError(
+                    f"Loaded config belongs to server '{loaded.server_id}', expected '{validated_server_id}'"
+                )
+            return clone_server_application_config(config=loaded)
+
+        return await self._cache.get_or_load(
+            validated_server_id,
+            loader=_load,
+            on_hit=lambda: increment_metric(
+                server_id=validated_server_id,
+                metric_key=MetricName.CACHE_GUILD_APPLICATIONS_CONFIG_HIT,
+                user_type=MetricUserType.SYSTEM,
+            ),
+            on_miss=lambda: increment_metric(
+                server_id=validated_server_id,
+                metric_key=MetricName.CACHE_GUILD_APPLICATIONS_CONFIG_MISS,
+                user_type=MetricUserType.SYSTEM,
+            ),
+        )
 
     def is_loaded(self) -> bool:
         """Returns True when the startup snapshot is loaded for the active DB lifecycle state."""
@@ -283,11 +290,12 @@ class GuildApplicationsConfigCache:
     ) -> tuple[Literal[True], ServerApplicationGuild | None] | tuple[Literal[False], None]:
         """Synchronously looks up a guild config by `(world, normalized_guild_name)` inside a cached server."""
         validated_server_id = require_positive_int(value=server_id, name="server_id")
+        key = GuildApplicationKey(world=world, normalized_guild_name=normalized_guild_name)
         peek = self._cache.peek(validated_server_id)
         if peek[0] is False:
             return False, None
         for guild in peek[1].guilds:
-            if guild.world == world and guild.normalized_guild_name == normalized_guild_name:
+            if guild.world == key.world and guild.normalized_guild_name == key.normalized_guild_name:
                 return True, clone_server_application_guild(guild=guild)
         return True, None
 
@@ -360,37 +368,40 @@ class GuildApplicationsConfigCache:
         loader: Callable[[], Awaitable[ServerApplicationConfig | None]] | None = None,
     ) -> ServerApplicationConfig:
         """Returns a cloned cached `ServerApplicationConfig`, loading from DB on miss or dirty state."""
-        validated_server_id = require_positive_int(value=server_id, name="server_id")
-        effective_loader = (
-            loader if loader is not None else (lambda: self._load_server_from_db(server_id=validated_server_id))
-        )
-
-        async def _load() -> ServerApplicationConfig | None:
-            loaded = await effective_loader()
-            if loaded is None:
-                return None
-            _require_consistent_config(config=loaded)
-            if loaded.server_id != validated_server_id:
-                raise ValueError(
-                    f"Loaded config belongs to server '{loaded.server_id}', expected '{validated_server_id}'"
-                )
-            return clone_server_application_config(config=loaded)
-
-        resolved = await self._cache.get_or_load(
-            validated_server_id,
-            loader=_load,
-            on_hit=lambda: increment_metric(
-                server_id=validated_server_id,
-                metric_key=MetricName.CACHE_GUILD_APPLICATIONS_CONFIG_HIT,
-                user_type=MetricUserType.SYSTEM,
-            ),
-            on_miss=lambda: increment_metric(
-                server_id=validated_server_id,
-                metric_key=MetricName.CACHE_GUILD_APPLICATIONS_CONFIG_MISS,
-                user_type=MetricUserType.SYSTEM,
-            ),
-        )
+        resolved = await self._get_or_load_raw_config(server_id=server_id, loader=loader)
         return clone_server_application_config(config=resolved)
+
+    async def get_or_load_guild_config(
+        self,
+        *,
+        server_id: int,
+        guild_config_id: int,
+        loader: Callable[[], Awaitable[ServerApplicationConfig | None]] | None = None,
+    ) -> ServerApplicationGuild | None:
+        """Returns a single-guild clone by ID (without attaching `application_config`), loading on miss."""
+        validated_guild_id = require_positive_int(value=guild_config_id, name="guild_config_id")
+        resolved = await self._get_or_load_raw_config(server_id=server_id, loader=loader)
+        # Clone only the matched guild to match DB executor shape and avoid copying sibling guilds.
+        for guild in resolved.guilds:
+            if guild.id == validated_guild_id:
+                return clone_server_application_guild(guild=guild)
+        return None
+
+    async def get_or_load_guild_config_by_key(
+        self,
+        *,
+        server_id: int,
+        world: str,
+        normalized_guild_name: str,
+        loader: Callable[[], Awaitable[ServerApplicationConfig | None]] | None = None,
+    ) -> ServerApplicationGuild | None:
+        """Returns a single-guild clone by key (without attaching `application_config`), loading on miss."""
+        key = GuildApplicationKey(world=world, normalized_guild_name=normalized_guild_name)
+        resolved = await self._get_or_load_raw_config(server_id=server_id, loader=loader)
+        for guild in resolved.guilds:
+            if guild.world == key.world and guild.normalized_guild_name == key.normalized_guild_name:
+                return clone_server_application_guild(guild=guild)
+        return None
 
     async def run_transaction[R](
         self,
