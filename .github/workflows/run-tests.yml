@@ -13,18 +13,19 @@ jobs:
     name: Validate Run Tests Trigger
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.comment.user.type != 'Bot' && contains(github.event.comment.body, '!run-tests')) }}
     concurrency:
-      group: run-tests-gate-pr-${{ github.event.issue.number || github.run_id }}
+      group: run-tests-pr-${{ github.event.issue.number || github.run_id }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
-      contents: read
+      contents: write
       issues: write
       pull-requests: write
       statuses: write
     outputs:
       should_run: ${{ steps.eval_dispatch.outputs.should_run || steps.eval_comment.outputs.should_run }}
+      merge_on_green: ${{ steps.eval_dispatch.outputs.merge_on_green || steps.eval_comment.outputs.merge_on_green }}
       pr_number: ${{ steps.eval_dispatch.outputs.pr_number || steps.eval_comment.outputs.pr_number }}
       target_ref: ${{ steps.eval_dispatch.outputs.target_ref || steps.eval_comment.outputs.target_ref }}
       target_sha: ${{ steps.eval_dispatch.outputs.target_sha || steps.eval_comment.outputs.target_sha }}
@@ -36,6 +37,7 @@ jobs:
         run: |
           {
             echo "should_run=true"
+            echo "merge_on_green=false"
             echo "pr_number="
             echo "target_ref="
             echo "target_sha="
@@ -71,10 +73,13 @@ jobs:
     name: Comment Test Result on PR
     needs: [gate, ci]
     if: ${{ always() && needs.gate.outputs.should_run == 'true' && github.event_name == 'issue_comment' && (needs.ci.result == 'success' || needs.ci.result == 'failure' || needs.ci.result == 'cancelled' || needs.ci.result == 'skipped') }}
+    concurrency:
+      group: run-tests-pr-${{ github.event.issue.number || github.run_id }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: read
+      contents: write
       issues: write
       pull-requests: write
       statuses: write
@@ -91,4 +96,5 @@ jobs:
           PR_NUMBER: ${{ needs.gate.outputs.pr_number || '' }}
           CI_RESULT: ${{ needs.ci.result }}
           TARGET_SHA: ${{ needs.gate.outputs.target_sha || '' }}
+          MERGE_ON_GREEN: ${{ needs.gate.outputs.merge_on_green || 'false' }}
         run: python3 scripts/pr_command_gate.py notify-tests

@@ -36,18 +36,23 @@ DEPLOY_COMMAND_PATTERN: Final[re.Pattern[str]] = re.compile(
 DEPLOY_PREFIX_PATTERN: Final[re.Pattern[str]] = re.compile(r"^!deploy(?:\s|$)", re.IGNORECASE)
 PUBLISH_DOCS_COMMAND_PATTERN: Final[re.Pattern[str]] = re.compile(r"^!publish-docs$", re.IGNORECASE)
 PUBLISH_DOCS_PREFIX_PATTERN: Final[re.Pattern[str]] = re.compile(r"^!publish-docs(?:\s|$)", re.IGNORECASE)
-RUN_TESTS_COMMAND_PATTERN: Final[re.Pattern[str]] = re.compile(r"^!run-tests$", re.IGNORECASE)
+RUN_TESTS_COMMAND_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"^!run-tests(?:\s+(?P<merge_on_green>--merge-on-green))?$",
+    re.IGNORECASE,
+)
 RUN_TESTS_PREFIX_PATTERN: Final[re.Pattern[str]] = re.compile(r"^!run-tests(?:\s|$)", re.IGNORECASE)
 
 DEPLOY_USAGE_MESSAGE: Final[str] = "Usage: `!deploy` or `!deploy --sync` (syncs global slash commands)."
 PUBLISH_DOCS_USAGE_MESSAGE: Final[str] = "Usage: `!publish-docs` (no arguments)."
-RUN_TESTS_USAGE_MESSAGE: Final[str] = "Usage: `!run-tests` (no arguments)."
-NO_ARG_COMMAND_SPECS: Final[dict[str, tuple[re.Pattern[str], re.Pattern[str], str]]] = {
-    "publish-docs": (PUBLISH_DOCS_COMMAND_PATTERN, PUBLISH_DOCS_PREFIX_PATTERN, PUBLISH_DOCS_USAGE_MESSAGE),
-    "run-tests": (RUN_TESTS_COMMAND_PATTERN, RUN_TESTS_PREFIX_PATTERN, RUN_TESTS_USAGE_MESSAGE),
-}
+RUN_TESTS_USAGE_MESSAGE: Final[str] = (
+    "Usage: `!run-tests` or `!run-tests --merge-on-green` (merges the PR automatically if checks pass)."
+)
 COMMIT_SHA_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
 CI_STATUS_CONTEXT: Final[str] = "ci/run-tests"
+DOCS_ONLY_STATUS_DESCRIPTION: Final[str] = "Docs-only change; CI skipped."
+MAX_DOCS_ONLY_FILES: Final[int] = 300
+PR_FILES_PAGE_SIZE: Final[int] = 100
+MERGE_STATUS_PROPAGATION_BACKOFF_SECONDS: Final[float] = 2.0
 COMMIT_STATUS_STATES: Final[frozenset[str]] = frozenset({"error", "failure", "pending", "success"})
 ACTIVE_WORKFLOW_RUN_STATUSES: Final[frozenset[str]] = frozenset(
     {"queued", "in_progress", "waiting", "requested", "pending"}
@@ -56,6 +61,14 @@ MAX_STATUS_DESCRIPTION_LEN: Final[int] = 140
 
 CommandStatus = Literal["valid", "invalid_args", "ignore"]
 CommitStatusState = Literal["error", "failure", "pending", "success"]
+MergeState = Literal[
+    "merged",
+    "skipped_not_open",
+    "skipped_draft",
+    "skipped_superseded",
+    "skipped_no_sha",
+    "failed",
+]
 
 
 class GitHubApiError(RuntimeError):
@@ -87,6 +100,7 @@ class ParsedCommand:
     status: CommandStatus
     command: str = ""
     sync_commands: str = "none"
+    merge_on_green: bool = False
     message: str = ""
 
 
@@ -96,10 +110,19 @@ class GateResult:
 
     should_run: bool
     sync_commands: str = "none"
+    merge_on_green: bool = False
     pr_number: int | None = None
     target_ref: str = ""
     target_sha: str = ""
     reason: str = ""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MergeOutcome:
+    """Outcome of attempting to auto-merge a pull request after checks pass."""
+
+    state: MergeState
+    detail: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,6 +246,88 @@ def _build_missing_ci_reason(
     )
 
 
+def _extract_github_error_message(exc: GitHubApiError) -> str:
+    """Pull a short human-readable message out of a `GitHubApiError`."""
+    raw = str(exc)
+    # github_api_json appends ": <json body>" when the API returns a response payload.
+    marker = ": {"
+    json_start = raw.find(marker)
+    if json_start != -1:
+        try:
+            parsed = json.loads(raw[json_start + 2 :])
+            if isinstance(parsed, dict) and isinstance(parsed.get("message"), str) and parsed["message"].strip():
+                return parsed["message"].strip()
+        except json.JSONDecodeError:
+            pass
+    return raw
+
+
+def _format_merge_outcome_line(merge_outcome: MergeOutcome) -> str:
+    """Format a single markdown bullet summarizing an auto-merge attempt."""
+    if merge_outcome.state == "merged":
+        if merge_outcome.detail:
+            return f"- **Auto-Merge:** Merged as `{merge_outcome.detail[:7]}`."
+        return "- **Auto-Merge:** Merged."
+    if merge_outcome.state == "skipped_draft":
+        return "- **Auto-Merge:** Skipped because the PR is a draft."
+    if merge_outcome.state == "skipped_not_open":
+        return "- **Auto-Merge:** Skipped because the PR is no longer open."
+    if merge_outcome.state == "skipped_superseded":
+        return "- **Auto-Merge:** Skipped because another workflow run owns the current status for this commit."
+    if merge_outcome.state == "skipped_no_sha":
+        return "- **Auto-Merge:** Skipped because no PR head commit SHA was provided."
+    detail = merge_outcome.detail.strip() or "Merge could not be completed."
+    return f"- **Auto-Merge:** Failed ({detail})."
+
+
+def is_docs_only_path(path: str) -> bool:
+    """Return True if a repo-relative file path is a markdown doc under `docs/` or at repo root."""
+    # Preserve exact API-provided path bytes without trimming so surrounding whitespace cannot alter classification.
+    if not path or path != path.strip() or path.startswith("/") or ".." in path.split("/"):
+        return False
+    if not path.lower().endswith(".md"):
+        return False
+    # Only allow docs/ markdown files and top-level markdown files (never command_docs/ Python code).
+    return path.startswith("docs/") or "/" not in path
+
+
+def _extract_pr_file_paths(file_entry: Any) -> tuple[str, ...] | None:
+    """Extract affected paths from a PR file payload, including `previous_filename` for renames."""
+    if not isinstance(file_entry, dict):
+        return None
+    raw_filename = file_entry.get("filename")
+    if not isinstance(raw_filename, str) or not raw_filename or not raw_filename.strip():
+        return None
+    # Treat omitted or null previous_filename as a non-rename, but fail closed on malformed or blank values.
+    if "previous_filename" in file_entry and file_entry["previous_filename"] is not None:
+        raw_previous = file_entry["previous_filename"]
+        if not isinstance(raw_previous, str) or not raw_previous or not raw_previous.strip():
+            return None
+        return (raw_filename, raw_previous)
+    return (raw_filename,)
+
+
+def _is_status_owned_by_other_run(
+    *,
+    ctx: GitHubContext,
+    sha: str,
+    request_fn: Callable[..., Any],
+) -> tuple[bool, str]:
+    """Return `(True, owner_url)` when `ci/run-tests` on `sha` points to a different workflow run."""
+    current_run_url = _build_run_url(ctx=ctx)
+    if current_run_url is None:
+        return (False, "")
+    existing_status = fetch_commit_status(
+        ctx=ctx,
+        sha=sha,
+        context=CI_STATUS_CONTEXT,
+        request_fn=request_fn,
+    )
+    if existing_status is not None and existing_status.target_url and existing_status.target_url != current_run_url:
+        return (True, existing_status.target_url)
+    return (False, "")
+
+
 def _write_github_outputs(outputs: dict[str, str]) -> None:
     output_path = os.environ.get("GITHUB_OUTPUT", "").strip()
     if not output_path:
@@ -253,12 +358,23 @@ def parse_pr_command(body: str, expected_command: str) -> ParsedCommand:
             return ParsedCommand(status="invalid_args", command="deploy", message=DEPLOY_USAGE_MESSAGE)
         return ParsedCommand(status="ignore", command="deploy")
 
-    command_pattern, prefix_pattern, usage_message = NO_ARG_COMMAND_SPECS[expected_command]
-    if command_pattern.fullmatch(normalized):
-        return ParsedCommand(status="valid", command=expected_command)
-    if prefix_pattern.match(normalized):
-        return ParsedCommand(status="invalid_args", command=expected_command, message=usage_message)
-    return ParsedCommand(status="ignore", command=expected_command)
+    if expected_command == "run-tests":
+        match = RUN_TESTS_COMMAND_PATTERN.fullmatch(normalized)
+        if match:
+            return ParsedCommand(
+                status="valid",
+                command="run-tests",
+                merge_on_green=bool(match.group("merge_on_green")),
+            )
+        if RUN_TESTS_PREFIX_PATTERN.match(normalized):
+            return ParsedCommand(status="invalid_args", command="run-tests", message=RUN_TESTS_USAGE_MESSAGE)
+        return ParsedCommand(status="ignore", command="run-tests")
+
+    if PUBLISH_DOCS_COMMAND_PATTERN.fullmatch(normalized):
+        return ParsedCommand(status="valid", command="publish-docs")
+    if PUBLISH_DOCS_PREFIX_PATTERN.match(normalized):
+        return ParsedCommand(status="invalid_args", command="publish-docs", message=PUBLISH_DOCS_USAGE_MESSAGE)
+    return ParsedCommand(status="ignore", command="publish-docs")
 
 
 def github_api_json(
@@ -346,6 +462,125 @@ def fetch_pull_request(
     if not isinstance(data, dict):
         raise GitHubApiError(message=f"Unexpected payload from {url}: expected JSON object.")
     return data
+
+
+def is_docs_only_pr(
+    *,
+    ctx: GitHubContext,
+    pr_number: int,
+    pr_data: dict[str, Any],
+    request_fn: Callable[..., Any] = github_api_json,
+) -> bool:
+    """Return True if every changed file in `pr_number` is a markdown doc path."""
+    changed_files = pr_data.get("changed_files")
+    # Fail closed if the expected file count is missing, invalid, empty, or above our pagination cap.
+    if (
+        not isinstance(changed_files, int)
+        or isinstance(changed_files, bool)
+        or changed_files <= 0
+        or changed_files > MAX_DOCS_ONLY_FILES
+    ):
+        return False
+
+    # Allow one extra confirmation page so an exact cap-sized PR can terminate with an empty page.
+    max_pages = (MAX_DOCS_ONLY_FILES // PR_FILES_PAGE_SIZE) + 1
+    seen_files = 0
+    for page in range(1, max_pages + 1):
+        url = f"{ctx.api_url}/repos/{ctx.repo}/pulls/{pr_number}/files?per_page={PR_FILES_PAGE_SIZE}&page={page}"
+        data = request_fn(url=url, token=ctx.token, method="GET")
+        if not isinstance(data, list):
+            raise GitHubApiError(message=f"Unexpected payload from {url}: expected JSON array.")
+        if not data:
+            return seen_files == changed_files
+        # Fail closed immediately if the API returns more files than the PR snapshot reported.
+        if seen_files + len(data) > changed_files:
+            return False
+
+        for entry in data:
+            paths = _extract_pr_file_paths(entry)
+            if paths is None:
+                return False
+            seen_files += 1
+            if not all(is_docs_only_path(path) for path in paths):
+                return False
+
+        if len(data) < PR_FILES_PAGE_SIZE:
+            return seen_files == changed_files
+
+    # Reaching the page limit with a full final page means there may be unchecked files remaining.
+    return False
+
+
+def attempt_merge_pull_request(
+    *,
+    ctx: GitHubContext,
+    pr_number: int,
+    sha: str,
+    request_fn: Callable[..., Any] = github_api_json,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> MergeOutcome:
+    """Attempt to merge `pr_number` at the exact tested commit `sha` using a merge commit."""
+    normalized_sha = _normalize_commit_sha(sha, purpose="auto-merge")
+
+    # Fetch fresh PR state so draft, closed, or moved PRs fail cleanly without calling PUT /merge.
+    try:
+        resolved_pr = fetch_pull_request(ctx=ctx, pr_number=pr_number, request_fn=request_fn)
+    except GitHubApiError as exc:
+        return MergeOutcome(state="failed", detail=_extract_github_error_message(exc))
+
+    pr_state = str(resolved_pr.get("state") or "").strip().lower()
+    is_merged = bool(resolved_pr.get("merged")) and bool(resolved_pr.get("merged_at"))
+    if pr_state != "open" or is_merged:
+        return MergeOutcome(state="skipped_not_open")
+    if bool(resolved_pr.get("draft")):
+        return MergeOutcome(state="skipped_draft")
+
+    head_data = resolved_pr.get("head")
+    head_sha = head_data.get("sha") if isinstance(head_data, dict) else None
+    if isinstance(head_sha, str) and head_sha.strip() and head_sha.strip().lower() != normalized_sha:
+        return MergeOutcome(
+            state="failed",
+            detail=f"PR head moved from `{normalized_sha[:7]}` to `{head_sha.strip()[:7]}`",
+        )
+
+    url = f"{ctx.api_url}/repos/{ctx.repo}/pulls/{pr_number}/merge"
+    payload = {"sha": normalized_sha, "merge_method": "merge"}
+
+    # Retry briefly if GitHub has not yet propagated the required ci/run-tests status we just posted.
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        # Re-check ownership right before each PUT /merge so a newly started run cannot be bypassed.
+        try:
+            superseded, owner_url = _is_status_owned_by_other_run(
+                ctx=ctx,
+                sha=normalized_sha,
+                request_fn=request_fn,
+            )
+        except GitHubApiError as exc:
+            return MergeOutcome(state="failed", detail=_extract_github_error_message(exc))
+        if superseded:
+            print(f"Skipping auto-merge for PR #{pr_number} ({normalized_sha[:7]}): status owned by {owner_url}.")
+            return MergeOutcome(state="skipped_superseded")
+
+        try:
+            data = request_fn(url=url, token=ctx.token, method="PUT", payload=payload)
+        except GitHubApiError as exc:
+            error_message = _extract_github_error_message(exc)
+            is_status_propagation_lag = exc.status_code == 405 and "required status check" in error_message.lower()
+            if is_status_propagation_lag and attempt < MAX_ATTEMPTS:
+                sleep_fn(MERGE_STATUS_PROPAGATION_BACKOFF_SECONDS)
+                continue
+            return MergeOutcome(state="failed", detail=error_message)
+
+        if isinstance(data, dict) and data.get("merged") is True:
+            merge_sha = str(data.get("sha") or "").strip()
+            return MergeOutcome(state="merged", detail=merge_sha)
+        message = data.get("message") if isinstance(data, dict) else None
+        return MergeOutcome(
+            state="failed",
+            detail=str(message).strip() if message else "GitHub declined to merge.",
+        )
+
+    return MergeOutcome(state="failed", detail="Exhausted merge attempts.")
 
 
 def add_comment_reaction(
@@ -582,6 +817,40 @@ def evaluate_gate(
             )
             return GateResult(should_run=False, pr_number=pr_number, reason="already_in_flight")
 
+        # Fast path: docs-only PRs skip CI and mark ci/run-tests green immediately.
+        if is_docs_only_pr(ctx=ctx, pr_number=pr_number, pr_data=pr_data, request_fn=request_fn):
+            # Mark ci/run-tests success first so a failed status update leaves no misleading +1 reaction or merge.
+            set_commit_status(
+                ctx=ctx,
+                sha=normalized_sha,
+                state="success",
+                description=DOCS_ONLY_STATUS_DESCRIPTION,
+                request_fn=request_fn,
+            )
+            add_comment_reaction(ctx=ctx, comment_id=comment_id, content="+1", request_fn=request_fn)
+            merge_outcome: MergeOutcome | None = None
+            if parsed.merge_on_green:
+                merge_outcome = attempt_merge_pull_request(
+                    ctx=ctx,
+                    pr_number=pr_number,
+                    sha=normalized_sha,
+                    request_fn=request_fn,
+                )
+            comment_body_out = build_docs_only_tests_body(
+                ctx=ctx,
+                target_sha=normalized_sha,
+                merge_outcome=merge_outcome,
+            )
+            post_issue_comment(ctx=ctx, pr_number=pr_number, body=comment_body_out, request_fn=request_fn)
+            return GateResult(
+                should_run=False,
+                merge_on_green=parsed.merge_on_green,
+                pr_number=pr_number,
+                target_ref=target_ref,
+                target_sha=normalized_sha,
+                reason="docs_only",
+            )
+
         # Step 6: Mark the PR head commit pending first so a failed status update leaves no misleading +1 reaction.
         set_commit_status(
             ctx=ctx,
@@ -593,6 +862,7 @@ def evaluate_gate(
         add_comment_reaction(ctx=ctx, comment_id=comment_id, content="+1", request_fn=request_fn)
         return GateResult(
             should_run=True,
+            merge_on_green=parsed.merge_on_green,
             pr_number=pr_number,
             target_ref=target_ref,
             target_sha=normalized_sha,
@@ -752,11 +1022,37 @@ def notify_docs_result(
     post_issue_comment(ctx=ctx, pr_number=pr_number, body=body, request_fn=request_fn)
 
 
+def build_docs_only_tests_body(
+    *,
+    ctx: GitHubContext,
+    target_sha: str,
+    merge_outcome: MergeOutcome | None = None,
+) -> str:
+    """Return the comment body when `!run-tests` skips CI for a docs-only PR."""
+    commit_link = _build_commit_link(ctx=ctx, sha=target_sha)
+    run_link = _build_run_link(ctx=ctx)
+    lines = [
+        "### ✅ CI Checks Skipped (Docs Only)",
+        "",
+        f"This PR only changes markdown documentation files, so `{CI_STATUS_CONTEXT}` was marked `success` "
+        "without running Ruff, Pyright, or `pytest`.",
+        "",
+    ]
+    if commit_link:
+        lines.append(f"- **Commit:** {commit_link}")
+    if merge_outcome is not None:
+        lines.append(_format_merge_outcome_line(merge_outcome))
+    if run_link:
+        lines.append(f"- **Workflow Run:** {run_link}")
+    return "\n".join(lines)
+
+
 def build_tests_notification_body(
     *,
     ctx: GitHubContext,
     ci_result: str,
     target_sha: str = "",
+    merge_outcome: MergeOutcome | None = None,
 ) -> str:
     """Return the comment body for a PR CI test run result."""
     normalized_result = ci_result.strip().lower()
@@ -772,6 +1068,8 @@ def build_tests_notification_body(
         ]
         if commit_link:
             lines.append(f"- **Commit:** {commit_link}")
+        if merge_outcome is not None:
+            lines.append(_format_merge_outcome_line(merge_outcome))
         if run_link:
             lines.append(f"- **Workflow Run:** {run_link}")
         return "\n".join(lines)
@@ -814,35 +1112,29 @@ def notify_tests_result(
     pr_number: int,
     ci_result: str,
     target_sha: str = "",
+    merge_on_green: bool = False,
     request_fn: Callable[..., Any] = github_api_json,
 ) -> None:
-    """Publish the `ci/run-tests` status on `target_sha` (when owned by this run) and comment on `pr_number`."""
+    """Publish the `ci/run-tests` status on `target_sha` (when owned by this run), optionally merge, and comment."""
     resolved_target_sha = _normalize_commit_sha(target_sha, purpose="CI status update") if target_sha.strip() else ""
     status_superseded = False
     if resolved_target_sha:
         current_run_url = _build_run_url(ctx=ctx)
-        if current_run_url is not None:
-            existing_status = fetch_commit_status(
-                ctx=ctx,
-                sha=resolved_target_sha,
-                context=CI_STATUS_CONTEXT,
-                request_fn=request_fn,
+        status_superseded, owner_url = _is_status_owned_by_other_run(
+            ctx=ctx,
+            sha=resolved_target_sha,
+            request_fn=request_fn,
+        )
+        # Do not overwrite ci/run-tests if a different workflow run has taken ownership of this commit.
+        if status_superseded:
+            print(
+                f"Skipping '{CI_STATUS_CONTEXT}' status update for {resolved_target_sha[:7]}: "
+                f"owned by {owner_url} instead of {current_run_url}."
             )
-            # Do not overwrite ci/run-tests if a different workflow run has taken ownership of this commit.
-            if (
-                existing_status is not None
-                and existing_status.target_url
-                and existing_status.target_url != current_run_url
-            ):
-                status_superseded = True
-                print(
-                    f"Skipping '{CI_STATUS_CONTEXT}' status update for {resolved_target_sha[:7]}: "
-                    f"owned by {existing_status.target_url} instead of {current_run_url}."
-                )
 
         if not status_superseded:
             status_state, status_description = _map_ci_result_to_status(ci_result)
-            # Update the commit status before commenting so the merge gate updates even if commenting fails.
+            # Update the commit status before commenting or merging so the merge gate updates cleanly.
             set_commit_status(
                 ctx=ctx,
                 sha=resolved_target_sha,
@@ -851,10 +1143,25 @@ def notify_tests_result(
                 request_fn=request_fn,
             )
 
+    merge_outcome: MergeOutcome | None = None
+    if merge_on_green and ci_result.strip().lower() == "success":
+        if status_superseded:
+            merge_outcome = MergeOutcome(state="skipped_superseded")
+        elif not resolved_target_sha:
+            merge_outcome = MergeOutcome(state="skipped_no_sha")
+        else:
+            merge_outcome = attempt_merge_pull_request(
+                ctx=ctx,
+                pr_number=pr_number,
+                sha=resolved_target_sha,
+                request_fn=request_fn,
+            )
+
     body = build_tests_notification_body(
         ctx=ctx,
         ci_result=ci_result,
         target_sha=resolved_target_sha,
+        merge_outcome=merge_outcome,
     )
     if status_superseded:
         body = (
@@ -923,6 +1230,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 {
                     "should_run": "true" if result.should_run else "false",
                     "sync_commands": result.sync_commands,
+                    "merge_on_green": "true" if result.merge_on_green else "false",
                     "pr_number": str(result.pr_number) if result.pr_number is not None else "",
                     "target_ref": result.target_ref,
                     "target_sha": result.target_sha,
@@ -954,11 +1262,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.mode == "notify-tests":
+            merge_on_green = os.environ.get("MERGE_ON_GREEN", "").strip().lower() == "true"
             notify_tests_result(
                 ctx=ctx,
                 pr_number=pr_number,
                 ci_result=os.environ.get("CI_RESULT", "").strip(),
                 target_sha=os.environ.get("TARGET_SHA", "").strip(),
+                merge_on_green=merge_on_green,
                 request_fn=github_api_json,
             )
             print(f"Posted CI test status comment on PR #{pr_number}.")
