@@ -3,7 +3,7 @@ import logging
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Final, Literal
 
 import discord
@@ -16,6 +16,7 @@ from data.classicrank.models import ClassicRankDailyHistoryRecord, DailyLevelupP
 from data.classicrank.mutations import create_classicrank_daily_histories, create_daily_levelup_post
 from data.classicrank.queries import (
     get_classicrank_daily_history_for_day,
+    get_classicrank_daily_history_in_range,
     get_daily_levelup_post_server_ids,
     get_latest_prior_classicrank_history,
 )
@@ -25,7 +26,10 @@ from data.classicrank.validators import (
     normalize_classicrank_world,
 )
 from data.common.validators import ensure_utc_datetime
-from data.daily_levelup.constants import DEFAULT_DAILY_LEVELUP_MESSAGE
+from data.daily_levelup.constants import (
+    DEFAULT_DAILY_LEVELUP_MESSAGE,
+    DEFAULT_DAILY_LEVELUP_SHOW_STREAKS,
+)
 from data.daily_levelup.models import ServerDailyLevelupConfig
 from data.user_characters.models import UserCharacter
 from data.user_characters.queries import get_all_user_characters
@@ -70,6 +74,7 @@ from utils.validation import is_strict_int, require_plain_date, require_positive
 from views.classicrank.formatting import format_classicrank_source_footer
 from views.classicrank.levelup_image import (
     DAILY_LEVELUP_EMBED_TITLE,
+    DAILY_LEVELUP_MAX_STREAK_DISPLAY,
     DAILY_LEVELUP_PAGE_SIZE,
     DAILY_LEVELUP_SINGLE_COL_MAX_ROWS,
     DailyLevelUpRow,
@@ -92,6 +97,8 @@ DAILY_LEVELUP_REQUIRED_PERMISSIONS: Final[tuple[str, ...]] = (
     "embed_links",
     "attach_files",
 )
+# Track streaks up to 100 consecutive UTC days so the card can distinguish 99 from 99+.
+DAILY_LEVELUP_STREAK_CAP: Final[int] = DAILY_LEVELUP_MAX_STREAK_DISPLAY + 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,13 +108,14 @@ class _SampleLevelupCharacter:
     name: str
     old_level: int
     new_level: int
+    streak_days: int = 0
 
 
 # Sample rows shown to admins when today has no level-ups or no history exists yet.
 _PREVIEW_SAMPLE_CHARACTERS: Final[tuple[_SampleLevelupCharacter, ...]] = (
-    _SampleLevelupCharacter(name="SampleHero", old_level=199, new_level=200),
-    _SampleLevelupCharacter(name="SampleMage", old_level=147, new_level=150),
-    _SampleLevelupCharacter(name="SampleThief", old_level=84, new_level=85),
+    _SampleLevelupCharacter(name="SampleHero", old_level=199, new_level=200, streak_days=5),
+    _SampleLevelupCharacter(name="SampleMage", old_level=147, new_level=150, streak_days=2),
+    _SampleLevelupCharacter(name="SampleThief", old_level=84, new_level=85, streak_days=1),
 )
 
 
@@ -409,6 +417,90 @@ def _paginate_levelup_rows(
     return tuple(tuple(rows[offset : offset + page_size]) for offset in range(0, len(rows), page_size))
 
 
+def collect_streak_candidate_keys(
+    *,
+    utc_day: date,
+    today_history: Mapping[str, ClassicRankDailyHistoryRecord],
+    prior_history: Mapping[str, ClassicRankDailyHistoryRecord],
+) -> list[str]:
+    """Returns character keys that leveled up on `utc_day` with a consecutive yesterday snapshot."""
+    target_day = require_plain_date(value=utc_day, name="utc_day")
+    if target_day.toordinal() <= 1:
+        return []
+    yesterday = target_day - timedelta(days=1)
+    candidates: list[str] = []
+    for char_key, today_record in today_history.items():
+        prior_record = prior_history.get(char_key)
+        if prior_record is None:
+            continue
+        if today_record.utc_day != target_day or prior_record.utc_day != yesterday:
+            continue
+        if today_record.level > prior_record.level:
+            candidates.append(char_key)
+    return candidates
+
+
+async def fetch_daily_levelup_streak_history(
+    *,
+    normalized_names: Sequence[str],
+    utc_day: date,
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+) -> dict[str, list[ClassicRankDailyHistoryRecord]]:
+    """Loads bounded prior daily snapshots `[utc_day - cap, utc_day - 2]` needed to infer streaks."""
+    target_day = require_plain_date(value=utc_day, name="utc_day")
+    normalized_world = normalize_classicrank_world(world=world)
+    if not normalized_names or target_day.toordinal() <= 2:
+        return {}
+
+    start_day = date.fromordinal(max(1, target_day.toordinal() - DAILY_LEVELUP_STREAK_CAP))
+    end_day = target_day - timedelta(days=2)
+    return await get_classicrank_daily_history_in_range(
+        normalized_names=normalized_names,
+        start_day=start_day,
+        end_day=end_day,
+        world=normalized_world,
+    )
+
+
+def compute_character_levelup_streak(
+    *,
+    utc_day: date,
+    today_record: ClassicRankDailyHistoryRecord,
+    prior_record: ClassicRankDailyHistoryRecord,
+    older_history: Sequence[ClassicRankDailyHistoryRecord] = (),
+) -> int:
+    """Computes consecutive UTC calendar days of level gains ending on `utc_day`, capped at 100."""
+    target_day = require_plain_date(value=utc_day, name="utc_day")
+    if today_record.utc_day != target_day or prior_record.utc_day >= target_day:
+        return 0
+    if today_record.level <= prior_record.level:
+        return 0
+
+    # Under strict calendar-day streaks, a missed yesterday snapshot resets the streak to 1.
+    if target_day.toordinal() <= 1:
+        return 1
+    yesterday = target_day - timedelta(days=1)
+    if prior_record.utc_day != yesterday:
+        return 1
+
+    levels_by_day = {record.utc_day: record.level for record in older_history}
+    streak = 1
+    current_day = yesterday
+    current_level = prior_record.level
+
+    # Walk strictly backward one calendar day at a time while each consecutive day gained at least 1 level.
+    while streak < DAILY_LEVELUP_STREAK_CAP and current_day.toordinal() > 1:
+        previous_day = current_day - timedelta(days=1)
+        previous_level = levels_by_day.get(previous_day)
+        if previous_level is None or current_level <= previous_level:
+            break
+        streak += 1
+        current_day = previous_day
+        current_level = previous_level
+
+    return streak
+
+
 async def compute_guild_daily_levelups(
     *,
     guild: discord.Guild,
@@ -419,6 +511,7 @@ async def compute_guild_daily_levelups(
     registered_rows: Sequence[UserCharacter] | None = None,
     today_history: Mapping[str, ClassicRankDailyHistoryRecord] | None = None,
     prior_history: Mapping[str, ClassicRankDailyHistoryRecord] | None = None,
+    streak_history: Mapping[str, Sequence[ClassicRankDailyHistoryRecord]] | None = None,
 ) -> GuildDailyLevelups:
     """Computes sorted, paginated level-up entries for a guild between prior and `utc_day` snapshots."""
     ctx = _resolve_daily_levelup_context(
@@ -468,8 +561,10 @@ async def compute_guild_daily_levelups(
         )
     )
 
-    # Include only characters with a strictly earlier baseline snapshot whose level increased today.
-    levelup_rows: list[DailyLevelUpRow] = []
+    # Phase 1: Include only characters with a strictly earlier baseline snapshot whose level increased today.
+    matched_entries: list[
+        tuple[_EligibleGuildCharacter, ClassicRankDailyHistoryRecord, ClassicRankDailyHistoryRecord]
+    ] = []
     oldest_recorded_at: datetime | None = None
     for entry in eligible_characters:
         today_record = resolved_today.get(entry.char_key)
@@ -481,17 +576,52 @@ async def compute_guild_daily_levelups(
         recorded_at_utc = ensure_utc_datetime(today_record.recorded_at)
         if oldest_recorded_at is None or recorded_at_utc < oldest_recorded_at:
             oldest_recorded_at = recorded_at_utc
-        levelup_rows.append(
-            DailyLevelUpRow(
-                user_id=entry.user_id,
-                display_name=entry.display_name,
-                char_name=entry.char_name,
-                old_level=prior_record.level,
-                new_level=today_record.level,
-                avatar_urls=entry.avatar_urls,
-                fallback_name=entry.fallback_name,
-            )
+        matched_entries.append((entry, today_record, prior_record))
+
+    if not matched_entries:
+        return GuildDailyLevelups(server_id=guild.id, utc_day=ctx.utc_day, rows=(), pages=())
+
+    # Phase 2: When streaks are enabled for this server, load bounded prior history only for leveled-up
+    # characters that also have a yesterday snapshot.
+    show_streaks = config.show_streaks is not False
+    resolved_streak_history: Mapping[str, Sequence[ClassicRankDailyHistoryRecord]] = {}
+    if show_streaks and streak_history is not None:
+        resolved_streak_history = streak_history
+    elif show_streaks:
+        streak_candidate_keys = collect_streak_candidate_keys(
+            utc_day=ctx.utc_day,
+            today_history={entry.char_key: today_record for entry, today_record, _ in matched_entries},
+            prior_history={entry.char_key: prior_record for entry, _, prior_record in matched_entries},
         )
+        if streak_candidate_keys:
+            resolved_streak_history = await fetch_daily_levelup_streak_history(
+                normalized_names=streak_candidate_keys,
+                utc_day=ctx.utc_day,
+                world=ctx.world,
+            )
+
+    levelup_rows = [
+        DailyLevelUpRow(
+            user_id=entry.user_id,
+            display_name=entry.display_name,
+            char_name=entry.char_name,
+            old_level=prior_record.level,
+            new_level=today_record.level,
+            avatar_urls=entry.avatar_urls,
+            fallback_name=entry.fallback_name,
+            streak_days=(
+                compute_character_levelup_streak(
+                    utc_day=ctx.utc_day,
+                    today_record=today_record,
+                    prior_record=prior_record,
+                    older_history=resolved_streak_history.get(entry.char_key, ()),
+                )
+                if show_streaks
+                else 0
+            ),
+        )
+        for entry, today_record, prior_record in matched_entries
+    ]
 
     levelup_rows.sort(
         key=lambda row: (-row.new_level, row.display_name.casefold(), row.char_name.casefold()),
@@ -696,6 +826,7 @@ async def _post_guild_daily_levelups_locked(
     registered_rows: Sequence[UserCharacter] | None,
     today_history: Mapping[str, ClassicRankDailyHistoryRecord] | None,
     prior_history: Mapping[str, ClassicRankDailyHistoryRecord] | None,
+    streak_history: Mapping[str, Sequence[ClassicRankDailyHistoryRecord]] | None,
     progress: _DeliveryProgress,
 ) -> DailyLevelupPostResult:
     """Executes the locked per-guild daily level-up check, render, Discord send, and DB completion write."""
@@ -741,6 +872,7 @@ async def _post_guild_daily_levelups_locked(
         registered_rows=registered_rows,
         today_history=today_history,
         prior_history=prior_history,
+        streak_history=streak_history,
     )
     progress.levelup_count = diff.total_count
     progress.page_count = diff.page_count
@@ -835,6 +967,7 @@ async def post_guild_daily_levelups(
     registered_rows: Sequence[UserCharacter] | None = None,
     today_history: Mapping[str, ClassicRankDailyHistoryRecord] | None = None,
     prior_history: Mapping[str, ClassicRankDailyHistoryRecord] | None = None,
+    streak_history: Mapping[str, Sequence[ClassicRankDailyHistoryRecord]] | None = None,
     locks: KeyedAsyncLock[tuple[int, date]] = DEFAULT_DAILY_LEVELUP_POST_LOCKS,
 ) -> DailyLevelupPostResult:
     """Computes, renders, delivers, and records daily level-up announcements for one Discord guild."""
@@ -867,6 +1000,7 @@ async def post_guild_daily_levelups(
                 registered_rows=registered_rows,
                 today_history=today_history,
                 prior_history=prior_history,
+                streak_history=streak_history,
                 progress=progress,
             )
     except Exception as err:
@@ -892,7 +1026,12 @@ def _resolve_positive_member_id(*, member: object) -> int:
     return require_positive_int(value=member_id, name="member.id")
 
 
-def _build_sample_levelup_rows(*, member: object, member_id: int) -> tuple[DailyLevelUpRow, ...]:
+def _build_sample_levelup_rows(
+    *,
+    member: object,
+    member_id: int,
+    show_streaks: bool = DEFAULT_DAILY_LEVELUP_SHOW_STREAKS,
+) -> tuple[DailyLevelUpRow, ...]:
     """Generates labeled sample level-up rows using the invoking admin's display name and avatar."""
     profile = resolve_member_profile(member=member, user_id=member_id)
     return tuple(
@@ -904,6 +1043,7 @@ def _build_sample_levelup_rows(*, member: object, member_id: int) -> tuple[Daily
             new_level=sample.new_level,
             avatar_urls=profile.avatar_urls,
             fallback_name=profile.username,
+            streak_days=sample.streak_days if show_streaks else 0,
         )
         for sample in _PREVIEW_SAMPLE_CHARACTERS
     )
@@ -920,6 +1060,7 @@ async def build_daily_levelup_preview(
     registered_rows: Sequence[UserCharacter] | None = None,
     today_history: Mapping[str, ClassicRankDailyHistoryRecord] | None = None,
     prior_history: Mapping[str, ClassicRankDailyHistoryRecord] | None = None,
+    streak_history: Mapping[str, Sequence[ClassicRankDailyHistoryRecord]] | None = None,
 ) -> DailyLevelupPreview | None:
     """Renders an ephemeral preview using today's live level-up diff or sample rows without recording a post."""
     ctx = _resolve_daily_levelup_context(
@@ -945,6 +1086,7 @@ async def build_daily_levelup_preview(
             registered_rows=registered_rows,
             today_history=today_history,
             prior_history=prior_history,
+            streak_history=streak_history,
         )
         diff_rows = diff.rows
         diff_pages = diff.pages
@@ -956,7 +1098,12 @@ async def build_daily_levelup_preview(
         preview_pages = diff_pages
     else:
         is_sample = True
-        preview_rows = _build_sample_levelup_rows(member=member, member_id=member_id)
+        show_streaks = DEFAULT_DAILY_LEVELUP_SHOW_STREAKS if config is None else (config.show_streaks is not False)
+        preview_rows = _build_sample_levelup_rows(
+            member=member,
+            member_id=member_id,
+            show_streaks=show_streaks,
+        )
         preview_pages = _paginate_levelup_rows(rows=preview_rows)
 
     embed_color = await get_embed_color(guild_id=guild.id)

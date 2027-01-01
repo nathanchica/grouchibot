@@ -34,6 +34,7 @@ Each daily post uses your server's **Embed Color** (set in `@grouchibot config e
 - **Image Card:** A graphic listing each player who leveled up, sorted from **highest new level** down to lowest (ties broken alphabetically by Discord display name, then character name). Each row shows:
   - Your Discord server avatar
   - `Discord Name (Character Name)` (very long Discord display names shorten with `...` so the character name stays readable)
+  - An optional **level-up streak** (`🔥2` up to `🔥99+`) for characters that leveled up for **2 or more consecutive UTC days**
   - `Old Level -> New Level`
 
 If **1 to 15 characters** level up in one day, **grouchibot** sends a single 1-column card. For **16 to 30 characters**, it switches to a single compact **2-column card**. For **more than 30 characters**, it fills each **2-column card** up to 30 entries before continuing onto the next card and stacks them together in a single Discord message (up to 10 cards / 300 entries per message) with the greeting and source footer shown once on the first card. The colored accent bar frames the top edge of the first (or only) card and the bottom edge of the last card.
@@ -49,6 +50,7 @@ For a server to receive daily posts, both an **Announcement Channel** and at lea
 | **Announcement Channel** | Where the daily `Happy Daily Reset!` card is posted (supports text channels, announcement channels, and threads). | **grouchibot** must be able to view the channel, send messages (or **Send Messages in Threads** for threads), embed links, and attach files. |
 | **Allowed Roles** | Which server members are included in the server's post. | Up to **25** roles. A member must be in the server and hold at least one of these roles (they are still included even if they hold a Bot Blocked Role). If no allowed roles are selected, the server will not post. |
 | **Custom Message** | Optional greeting text shown above the level-up card. | Up to **500** characters (defaults to `Gz to our guildies who've leveled up`). Standard and server emojis work normally. |
+| **Level-Up Streaks** | Whether to display consecutive-day streaks (`🔥2` to `🔥99+`) next to each character's level change. | **Enabled** by default; can be toggled on or off in `@grouchibot config dailylevelup edit`. |
 
 ---
 

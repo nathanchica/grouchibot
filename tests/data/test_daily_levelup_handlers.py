@@ -109,6 +109,7 @@ async def test_update_daily_levelup_config_validates_and_syncs_roles(
         channel_id=555,
         message="  Gz <:star:123>!\r\nKeep grinding  ",
         allowed_role_ids=[10, 20, 10],
+        show_streaks=False,
     )
     assert saved is saved_with_roles
     assert await_kwargs(upsert_mock) == {
@@ -117,6 +118,7 @@ async def test_update_daily_levelup_config_validates_and_syncs_roles(
         "curr_time": t0,
         "channel_id": 555,
         "message": "Gz <:star:123>!\nKeep grinding",
+        "show_streaks": False,
     }
     assert await_kwargs(sync_mock) == {
         "session": _fake_db_sessions,
@@ -154,6 +156,7 @@ async def test_update_daily_levelup_config_validates_and_syncs_roles(
     await update_daily_levelup_config(server_id=111, curr_time=t0, allowed_role_ids=[])
     assert await_kwargs(upsert_mock)["channel_id"] is UNSET
     assert await_kwargs(upsert_mock)["message"] is UNSET
+    assert await_kwargs(upsert_mock)["show_streaks"] is UNSET
     assert await_kwargs(sync_mock)["allowed_role_ids"] == []
 
 
@@ -214,6 +217,20 @@ async def test_update_daily_levelup_config_normalizes_curr_time_and_rejects_inva
             server_id=111,
             curr_time=t0,
             allowed_role_ids="123",  # type: ignore[arg-type]
+        )
+
+    with pytest.raises(ValidationError):
+        await update_daily_levelup_config(
+            server_id=111,
+            curr_time=t0,
+            show_streaks=1,  # type: ignore[arg-type]
+        )
+
+    with pytest.raises(ValidationError):
+        await update_daily_levelup_config(
+            server_id=111,
+            curr_time=t0,
+            show_streaks=None,  # type: ignore[arg-type]
         )
 
 

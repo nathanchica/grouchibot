@@ -116,9 +116,10 @@ Running `@grouchibot config dailylevelup edit` (or `ui`) opens an interactive ca
 2. **Allowed Roles dropdown:** Select up to **25** roles whose members are eligible for the daily post (including `@everyone` if you want all members included).
    - Both a channel **and** at least one allowed role are required for daily posts to be **Active**. If one is missing, the card displays an **Incomplete** status note.
 3. **Edit Message button:** Opens a modal to set a custom greeting (up to 500 characters, supporting standard and server emojis) or clear it back to `"Gz to our guildies who've leveled up"`.
-4. **Preview button:** Renders an ephemeral preview of today's live level-up card (or labeled sample rows if nobody leveled up yet today) using your server's embed color and custom message without posting to the channel or recording a daily post.
-5. **Reset button:** Prompts for ephemeral confirmation and clears only Daily Level-Up settings (disabling daily posts without affecting core server settings).
-6. **Done button:** Closes the editor and disables its controls.
+4. **Enable/Disable Streaks button:** Toggles whether consecutive UTC-day level-up streaks (`🔥2` to `🔥99+`) are displayed on daily level-up cards (enabled by default).
+5. **Preview button:** Renders an ephemeral preview of today's live level-up card (or labeled sample rows if nobody leveled up yet today) using your server's embed color, custom message, and streak setting without posting to the channel or recording a daily post.
+6. **Reset button:** Prompts for ephemeral confirmation and clears only Daily Level-Up settings (disabling daily posts without affecting core server settings).
+7. **Done button:** Closes the editor and disables its controls.
 
 ---
 

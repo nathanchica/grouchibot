@@ -8,6 +8,7 @@ from data.daily_levelup.models import ServerDailyLevelupConfig
 from services.classicrank.daily_levelup_types import DailyLevelupPreview
 from services.server_config.daily_levelup import (
     DailyLevelupConfigStatus,
+    resolve_daily_levelup_show_streaks,
     resolve_daily_levelup_status,
 )
 from views.server_config.formatting import format_channel_permission_names, format_role_ids_display
@@ -103,6 +104,13 @@ def format_daily_levelup_message_display(*, message: str | None) -> str:
     return message
 
 
+def format_daily_levelup_streaks_display(*, show_streaks: bool) -> str:
+    """Formats the daily level-up streak display toggle for config embeds and editor panels."""
+    if show_streaks:
+        return "Enabled *(shows 🔥2+ for consecutive UTC days)*"
+    return "Disabled *(streaks hidden)*"
+
+
 def format_daily_levelup_preview_header(*, preview: DailyLevelupPreview) -> str:
     """Formats the ephemeral preview header clarifying sample vs live data and no-post behavior."""
     if preview.is_sample:
@@ -129,6 +137,7 @@ def build_daily_levelup_config_embed(
     channel_id = config.channel_id if config is not None else None
     role_ids = config.allowed_role_ids if config is not None else ()
     message = config.message if config is not None else None
+    show_streaks = resolve_daily_levelup_show_streaks(config=config)
 
     embed.add_field(
         name="Status",
@@ -148,6 +157,11 @@ def build_daily_levelup_config_embed(
     embed.add_field(
         name="Message",
         value=format_daily_levelup_message_display(message=message),
+        inline=False,
+    )
+    embed.add_field(
+        name="Level-Up Streaks",
+        value=format_daily_levelup_streaks_display(show_streaks=show_streaks),
         inline=False,
     )
     if missing_permissions:
@@ -172,6 +186,7 @@ def build_daily_levelup_reset_prompt_embed(
     channel_id = config.channel_id if config is not None else None
     role_ids = config.allowed_role_ids if config is not None else ()
     message = config.message if config is not None else None
+    show_streaks = resolve_daily_levelup_show_streaks(config=config)
     return discord.Embed(
         title="Reset Daily Level-Up Settings?",
         description=(
@@ -183,7 +198,9 @@ def build_daily_levelup_reset_prompt_embed(
             f"- **Allowed Roles:** {format_daily_levelup_roles_display(role_ids=role_ids, guild=guild)} "
             "→ `None`\n"
             f"- **Message:** {format_daily_levelup_message_display(message=message)} "
-            f"→ `{DEFAULT_DAILY_LEVELUP_MESSAGE}` *(default)*"
+            f"→ `{DEFAULT_DAILY_LEVELUP_MESSAGE}` *(default)*\n"
+            f"- **Level-Up Streaks:** {format_daily_levelup_streaks_display(show_streaks=show_streaks)} "
+            "→ `Enabled` *(default)*"
         ),
         color=embed_color,
     )

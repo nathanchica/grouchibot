@@ -6,6 +6,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from data.daily_levelup.constants import DEFAULT_DAILY_LEVELUP_SHOW_STREAKS
 from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevelupRole
 from utils.types import UNSET, UnsetType
 
@@ -64,6 +65,7 @@ async def upsert_daily_levelup_config_row(
     curr_time: datetime,
     channel_id: int | UnsetType | None = UNSET,
     message: str | UnsetType | None = UNSET,
+    show_streaks: bool | UnsetType = UNSET,
 ) -> ServerDailyLevelupConfig:
     """Inserts or partially updates a `server_daily_levelup_configs` row for `server_id`.
 
@@ -73,6 +75,7 @@ async def upsert_daily_levelup_config_row(
         curr_time: Current UTC timestamp written to `created_at` (on insert) and `updated_at`.
         channel_id: Target Discord channel ID, `None` to clear, or `UNSET` to leave unchanged on update.
         message: Trimmed custom announcement description, `None` to clear, or `UNSET` to leave unchanged.
+        show_streaks: Whether to display level-up streaks on cards, or `UNSET` to leave unchanged.
 
     Returns:
         The persisted `ServerDailyLevelupConfig` row (with `roles` loaded).
@@ -83,10 +86,14 @@ async def upsert_daily_levelup_config_row(
         optional_updates["channel_id"] = channel_id
     if not isinstance(message, UnsetType):
         optional_updates["message"] = message
+    if not isinstance(show_streaks, UnsetType):
+        optional_updates["show_streaks"] = show_streaks
 
     # Step 2: Build PostgreSQL INSERT ... ON CONFLICT DO UPDATE and return the updated row with roles loaded.
+    # Supply the default show_streaks value for new rows while only updating it on conflict when explicitly passed.
     insert_values: dict[str, object] = {
         "server_id": server_id,
+        "show_streaks": DEFAULT_DAILY_LEVELUP_SHOW_STREAKS,
         "created_at": curr_time,
         "updated_at": curr_time,
         **optional_updates,

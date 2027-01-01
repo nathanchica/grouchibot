@@ -512,6 +512,21 @@ class GetLatestPriorClassicRankHistoryInput(DataInputModel):
     before_day: PlainDate
 
 
+class GetClassicRankDailyHistoryInRangeInput(DataInputModel):
+    """Validated input parameters for fetching daily character snapshots across an inclusive UTC date range."""
+
+    world: ClassicRankWorld = CLASSICRANK_DEFAULT_WORLD
+    normalized_names: UniqueClassicRankNormalizedNames
+    start_day: PlainDate
+    end_day: PlainDate
+
+    @model_validator(mode="after")
+    def _validate_date_range(self) -> Self:
+        if self.start_day > self.end_day:
+            raise ValueError("start_day must be on or before end_day")
+        return self
+
+
 class GetDailyLevelupPostServerIdsInput(DataInputModel):
     """Validated input parameters for fetching servers that recorded a daily level-up post."""
 

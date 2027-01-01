@@ -30,6 +30,7 @@ from data.classicrank.queries import (
     get_classicrank_character,
     get_classicrank_characters,
     get_classicrank_daily_history_for_day,
+    get_classicrank_daily_history_in_range,
     get_daily_levelup_post_server_ids,
     get_latest_prior_classicrank_history,
 )
@@ -569,16 +570,27 @@ async def test_daily_history_queries_validate_and_normalize_inputs(monkeypatch: 
 
     for_day_mock = AsyncMock(return_value={"asianeu": day_row})
     prior_mock = AsyncMock(return_value={"asianeu": prior_row})
+    range_mock = AsyncMock(return_value={"asianeu": [prior_row]})
     posted_mock = AsyncMock(return_value={111, 222})
     monkeypatch.setattr(executors, "select_classicrank_daily_history_for_day", for_day_mock)
     monkeypatch.setattr(executors, "select_latest_prior_classicrank_history", prior_mock)
+    monkeypatch.setattr(executors, "select_classicrank_daily_history_in_range", range_mock)
     monkeypatch.setattr(executors, "select_daily_levelup_post_server_ids", posted_mock)
 
     # Empty name lists short-circuit without touching executors.
     assert await get_classicrank_daily_history_for_day(normalized_names=[], utc_day=today) == {}
     assert await get_latest_prior_classicrank_history(normalized_names=[], before_day=today) == {}
+    assert (
+        await get_classicrank_daily_history_in_range(
+            normalized_names=[],
+            start_day=date(2026, 12, 1),
+            end_day=date(2026, 12, 13),
+        )
+        == {}
+    )
     for_day_mock.assert_not_awaited()
     prior_mock.assert_not_awaited()
+    range_mock.assert_not_awaited()
 
     res_day = await get_classicrank_daily_history_for_day(
         normalized_names=["  Asianeu ", "ASIANEU", "beta"],
@@ -599,6 +611,18 @@ async def test_daily_history_queries_validate_and_normalize_inputs(monkeypatch: 
     assert await_kwargs(prior_mock)["normalized_names"] == ["asianeu"]
     assert await_kwargs(prior_mock)["before_day"] == today
 
+    res_range = await get_classicrank_daily_history_in_range(
+        normalized_names=["  Asianeu ", "ASIANEU"],
+        start_day=date(2026, 12, 1),
+        end_day=date(2026, 12, 13),
+        world="  WINDIA ",
+    )
+    assert res_range == {"asianeu": [prior_row]}
+    assert await_kwargs(range_mock)["world"] == "windia"
+    assert await_kwargs(range_mock)["normalized_names"] == ["asianeu"]
+    assert await_kwargs(range_mock)["start_day"] == date(2026, 12, 1)
+    assert await_kwargs(range_mock)["end_day"] == date(2026, 12, 13)
+
     res_posted = await get_daily_levelup_post_server_ids(utc_day=today)
     assert res_posted == {111, 222}
     assert await_kwargs(posted_mock)["utc_day"] == today
@@ -610,6 +634,24 @@ async def test_daily_history_queries_validate_and_normalize_inputs(monkeypatch: 
         await get_classicrank_daily_history_for_day(normalized_names=["asianeu"], utc_day=invalid_day)
     with pytest.raises(ValidationError):
         await get_latest_prior_classicrank_history(normalized_names=["asianeu"], before_day=invalid_day)
+    with pytest.raises(ValidationError):
+        await get_classicrank_daily_history_in_range(
+            normalized_names=["asianeu"],
+            start_day=invalid_day,
+            end_day=today,
+        )
+    with pytest.raises(ValidationError):
+        await get_classicrank_daily_history_in_range(
+            normalized_names=["asianeu"],
+            start_day=today,
+            end_day=date(2026, 12, 14),
+        )
+    with pytest.raises(ValidationError):
+        await get_classicrank_daily_history_in_range(
+            normalized_names=invalid_names,
+            start_day=date(2026, 12, 1),
+            end_day=today,
+        )
     with pytest.raises(ValidationError):
         await get_daily_levelup_post_server_ids(utc_day=invalid_day)
     with pytest.raises(ValidationError):

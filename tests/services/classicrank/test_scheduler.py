@@ -28,13 +28,18 @@ from services.classicrank.scheduler import (
 
 
 def _make_config(
-    *, server_id: int, channel_id: int = 222, role_ids: tuple[int, ...] = (333,)
+    *,
+    server_id: int,
+    channel_id: int = 222,
+    role_ids: tuple[int, ...] = (333,),
+    show_streaks: bool = True,
 ) -> ServerDailyLevelupConfig:
     now = datetime(2026, 12, 15, 0, 0, 0, tzinfo=UTC)
     return ServerDailyLevelupConfig(
         server_id=server_id,
         channel_id=channel_id,
         message=None,
+        show_streaks=show_streaks,
         roles=[
             ServerDailyLevelupRole(server_id=server_id, role_id=role_id, sort_order=idx, created_at=now)
             for idx, role_id in enumerate(role_ids)
@@ -198,6 +203,7 @@ async def test_run_daily_levelup_pass_startup_at_0025_captures_batches_prior_and
 
     today_snap = _make_history(name="Hero", utc_day=today, level=55)
     prior_snap = _make_history(name="Hero", utc_day=yesterday, level=54)
+    older_snap = _make_history(name="Hero", utc_day=date(2026, 12, 13), level=53)
     history_reads = 0
 
     async def _get_today_history(*, normalized_names, utc_day, world):
@@ -209,6 +215,7 @@ async def test_run_daily_levelup_pass_startup_at_0025_captures_batches_prior_and
         return {} if history_reads == 1 else {"hero": today_snap}
 
     prior_mock = AsyncMock(return_value={"hero": prior_snap})
+    streak_mock = AsyncMock(return_value={"hero": [older_snap]})
     capture_mock = AsyncMock(
         return_value=DailyHistoryCaptureResult(
             utc_day=today,
@@ -222,6 +229,7 @@ async def test_run_daily_levelup_pass_startup_at_0025_captures_batches_prior_and
     async def _post_side_effect(*, guild, **kwargs):
         assert kwargs["today_history"] == {"hero": today_snap}
         assert kwargs["prior_history"] == {"hero": prior_snap}
+        assert kwargs["streak_history"] == {"hero": [older_snap]}
         if guild.id == 111:
             return DailyLevelupPostResult(
                 server_id=111,
@@ -251,6 +259,7 @@ async def test_run_daily_levelup_pass_startup_at_0025_captures_batches_prior_and
     monkeypatch.setattr(scheduler, "get_all_user_characters", AsyncMock(return_value=chars))
     monkeypatch.setattr(scheduler, "get_classicrank_daily_history_for_day", _get_today_history)
     monkeypatch.setattr(scheduler, "get_latest_prior_classicrank_history", prior_mock)
+    monkeypatch.setattr(scheduler, "fetch_daily_levelup_streak_history", streak_mock)
     monkeypatch.setattr(scheduler, "capture_daily_character_history", capture_mock)
     monkeypatch.setattr(scheduler, "post_guild_daily_levelups", post_mock)
 
@@ -273,8 +282,9 @@ async def test_run_daily_levelup_pass_startup_at_0025_captures_batches_prior_and
         client=None,
         character_names=["Hero"],
     )
-    # Prior history is queried once cleanly and shared across both available guilds.
+    # Prior history and streak history are queried once cleanly and shared across both available guilds.
     prior_mock.assert_awaited_once_with(normalized_names=["hero"], before_day=today, world="windia")
+    streak_mock.assert_awaited_once_with(normalized_names=["hero"], utc_day=today, world="windia")
     assert post_mock.await_count == 2
 
     # Unhandled exception raised from delivering to guild 111 is isolated and still delivers guild 222.
@@ -1160,6 +1170,7 @@ async def test_run_daily_levelup_pass_refreshes_today_history_when_capture_persi
         AsyncMock(side_effect=lambda **_k: next(history_responses)),
     )
     monkeypatch.setattr(scheduler, "get_latest_prior_classicrank_history", prior_mock)
+    monkeypatch.setattr(scheduler, "fetch_daily_levelup_streak_history", AsyncMock(return_value={}))
     monkeypatch.setattr(scheduler, "capture_daily_character_history", capture_mock)
     monkeypatch.setattr(scheduler, "post_guild_daily_levelups", post_mock)
 
@@ -1172,3 +1183,47 @@ async def test_run_daily_levelup_pass_refreshes_today_history_when_capture_persi
     assert captured_post_history == [{"hero": today_snap}]
     prior_mock.assert_awaited_once_with(normalized_names=["hero"], before_day=today, world="windia")
     post_mock.assert_awaited_once()
+
+
+async def test_run_daily_levelup_pass_skips_streak_query_when_all_guilds_disable_streaks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    today = date(2026, 12, 15)
+    yesterday = date(2026, 12, 14)
+    guild_1 = MagicMock(spec=discord.Guild, id=111)
+    guild_1.unavailable = False
+    bot = _make_bot(guilds={111: guild_1})
+    cfg_1 = _make_config(server_id=111, show_streaks=False)
+    chars = [_make_user_character(char_id=1, user_id=10, name="Hero")]
+    today_snap = _make_history(name="Hero", utc_day=today, level=55)
+    prior_snap = _make_history(name="Hero", utc_day=yesterday, level=54)
+
+    streak_mock = AsyncMock()
+    post_mock = AsyncMock(
+        return_value=DailyLevelupPostResult(
+            server_id=111,
+            utc_day=today,
+            status=DailyLevelupPostStatus.POSTED,
+            levelup_count=1,
+            page_count=1,
+            messages_sent=1,
+            recorded=True,
+        )
+    )
+    monkeypatch.setattr(scheduler, "is_client_initialized", lambda: True)
+    monkeypatch.setattr(scheduler, "get_active_daily_levelup_configs", AsyncMock(return_value=[cfg_1]))
+    monkeypatch.setattr(scheduler, "get_daily_levelup_post_server_ids", AsyncMock(return_value=set()))
+    monkeypatch.setattr(scheduler, "get_all_user_characters", AsyncMock(return_value=chars))
+    monkeypatch.setattr(
+        scheduler, "get_classicrank_daily_history_for_day", AsyncMock(return_value={"hero": today_snap})
+    )
+    monkeypatch.setattr(scheduler, "get_latest_prior_classicrank_history", AsyncMock(return_value={"hero": prior_snap}))
+    monkeypatch.setattr(scheduler, "fetch_daily_levelup_streak_history", streak_mock)
+    monkeypatch.setattr(scheduler, "post_guild_daily_levelups", post_mock)
+
+    res = await run_daily_levelup_pass(bot=bot, curr_time=datetime(2026, 12, 15, 0, 5, 0, tzinfo=UTC))
+
+    assert res.status is DailyLevelupPassStatus.COMPLETED
+    streak_mock.assert_not_awaited()
+    assert post_mock.await_args is not None
+    assert post_mock.await_args.kwargs["streak_history"] == {}

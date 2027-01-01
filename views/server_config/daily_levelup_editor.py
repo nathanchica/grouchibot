@@ -8,6 +8,7 @@ from data.daily_levelup.models import ServerDailyLevelupConfig
 from services.server_config.daily_levelup import (
     get_daily_levelup_missing_channel_permissions,
     is_daily_levelup_channel_cached,
+    resolve_daily_levelup_show_streaks,
 )
 from views.components import safe_edit_layout_view
 from views.context import ViewContext, ViewContextMixin
@@ -18,6 +19,7 @@ from views.server_config.daily_levelup_controls import (
     EditDailyLevelupMessageButton,
     PreviewDailyLevelupButton,
     ResetDailyLevelupButton,
+    ToggleDailyLevelupStreaksButton,
 )
 from views.server_config.daily_levelup_formatting import (
     format_daily_levelup_channel_display,
@@ -25,6 +27,7 @@ from views.server_config.daily_levelup_formatting import (
     format_daily_levelup_roles_display,
     format_daily_levelup_status_display,
     format_daily_levelup_status_warning,
+    format_daily_levelup_streaks_display,
 )
 from views.server_config.formatting import SERVER_CONFIG_EDIT_TIMEOUT_SECONDS
 
@@ -56,10 +59,12 @@ class DailyLevelupConfigEditView(ViewContextMixin, discord.ui.LayoutView):
 
         channel_id = config.channel_id if config is not None else None
         role_ids = config.allowed_role_ids if config is not None else ()
+        show_streaks = resolve_daily_levelup_show_streaks(config=config)
 
         self.channel_select = DailyLevelupChannelSelect(channel_id=channel_id)
         self.roles_select = DailyLevelupRolesSelect(role_ids=role_ids, guild=view_ctx.guild)
         self.edit_message_button = EditDailyLevelupMessageButton()
+        self.toggle_streaks_button = ToggleDailyLevelupStreaksButton(show_streaks=show_streaks)
         self.preview_button = PreviewDailyLevelupButton()
         self.reset_button = ResetDailyLevelupButton()
         self.done_button = DoneDailyLevelupEditingButton()
@@ -98,11 +103,13 @@ class DailyLevelupConfigEditView(ViewContextMixin, discord.ui.LayoutView):
         channel_id = self.config.channel_id if self.config is not None else None
         role_ids = self.config.allowed_role_ids if self.config is not None else ()
         message = self.config.message if self.config is not None else None
+        show_streaks = resolve_daily_levelup_show_streaks(config=self.config)
 
         status_display = format_daily_levelup_status_display(config=self.config)
         channel_display = format_daily_levelup_channel_display(channel_id=channel_id)
         roles_display = format_daily_levelup_roles_display(role_ids=role_ids, guild=guild)
         message_display = format_daily_levelup_message_display(message=message)
+        streaks_display = format_daily_levelup_streaks_display(show_streaks=show_streaks)
 
         self.container = discord.ui.Container(
             discord.ui.TextDisplay(header_text),
@@ -118,6 +125,11 @@ class DailyLevelupConfigEditView(ViewContextMixin, discord.ui.LayoutView):
             discord.ui.Section(
                 discord.ui.TextDisplay(f"**Message**\n{message_display}"),
                 accessory=self.edit_message_button,
+            ),
+            discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small),
+            discord.ui.Section(
+                discord.ui.TextDisplay(f"**Level-Up Streaks**\n{streaks_display}"),
+                accessory=self.toggle_streaks_button,
             ),
             discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
             discord.ui.ActionRow(self.preview_button, self.reset_button, self.done_button),
@@ -160,6 +172,7 @@ class DailyLevelupConfigEditView(ViewContextMixin, discord.ui.LayoutView):
 
         self.channel_select.sync_selected(channel_id=channel_id)
         self.roles_select.sync_selected(role_ids=role_ids, guild=guild)
+        self.toggle_streaks_button.sync_enabled(show_streaks=resolve_daily_levelup_show_streaks(config=config))
         if rebuild:
             self.render_editor_layout(guild=guild, note=note)
 
@@ -184,6 +197,7 @@ class DailyLevelupConfigEditView(ViewContextMixin, discord.ui.LayoutView):
             self.channel_select,
             self.roles_select,
             self.edit_message_button,
+            self.toggle_streaks_button,
             self.preview_button,
             self.reset_button,
             self.done_button,

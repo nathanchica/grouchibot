@@ -69,6 +69,7 @@ def make_daily_levelup_config(
     channel_id: int | None = None,
     allowed_role_ids: tuple[int, ...] | list[int] = (),
     message: str | None = None,
+    show_streaks: bool = True,
     created_at: datetime = _DEFAULT_CREATED_AT,
     updated_at: datetime = _DEFAULT_CREATED_AT,
 ) -> ServerDailyLevelupConfig:
@@ -86,6 +87,7 @@ def make_daily_levelup_config(
         server_id=server_id,
         channel_id=channel_id,
         message=message,
+        show_streaks=show_streaks,
         roles=roles,
         created_at=created_at,
         updated_at=updated_at,

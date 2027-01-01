@@ -242,7 +242,7 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0018_guild_applications"]
+    assert heads == ["0019_daily_levelup_streaks"]
 
 
 def test_alembic_revision_ids_fit_version_num_column():
@@ -366,6 +366,9 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "JSONB" in upgrade_sql
     assert "ON DELETE RESTRICT" in upgrade_sql
     assert "ON DELETE SET NULL" in upgrade_sql
+    assert "ALTER TABLE server_daily_levelup_configs ADD COLUMN show_streaks BOOLEAN DEFAULT true NOT NULL;" in (
+        upgrade_sql
+    )
 
     migration_tables, migration_indexes = _extract_migration_ddl(upgrade_sql)
     dialect = postgresql.dialect()
@@ -441,6 +444,12 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert downgrade_sql.index("DROP TABLE rotation_teams;") < downgrade_sql.index("DROP TABLE rotations;")
     assert downgrade_sql.index("DROP TABLE rotation_members;") < downgrade_sql.index("DROP TABLE rotations;")
     assert downgrade_sql.index("DROP TABLE rotation_leaders;") < downgrade_sql.index("DROP TABLE rotations;")
+
+    step_down_0019_buf = io.StringIO()
+    step_down_0019_cfg = _make_alembic_config(output_buffer=step_down_0019_buf)
+    command.downgrade(step_down_0019_cfg, "0019_daily_levelup_streaks:0018_guild_applications", sql=True)
+    step_down_0019_sql = step_down_0019_buf.getvalue()
+    assert "ALTER TABLE server_daily_levelup_configs DROP COLUMN show_streaks;" in step_down_0019_sql
 
     step_down_0018_buf = io.StringIO()
     step_down_0018_cfg = _make_alembic_config(output_buffer=step_down_0018_buf)

@@ -19,6 +19,7 @@ from data.classicrank.validators import (
     GetClassicRankCharacterInput,
     GetClassicRankCharactersInput,
     GetClassicRankDailyHistoryForDayInput,
+    GetClassicRankDailyHistoryInRangeInput,
     GetClassicRankGuildDailySnapshotsForDayInput,
     GetClassicRankGuildInput,
     GetClassicRankGuildRosterSnapshotsByIdsInput,
@@ -158,6 +159,37 @@ async def handle_get_latest_prior_classicrank_history(
             world=params.world,
             normalized_names=params.normalized_names,
             before_day=params.before_day,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_classicrank_daily_history_in_range(
+    *,
+    normalized_names: Sequence[str],
+    start_day: date,
+    end_day: date,
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+) -> dict[str, list[ClassicRankDailyHistoryRecord]]:
+    """Validates inputs and reads daily character snapshots within `[start_day, end_day]`."""
+    params = GetClassicRankDailyHistoryInRangeInput.model_validate(
+        {
+            "world": world,
+            "normalized_names": normalized_names,
+            "start_day": start_day,
+            "end_day": end_day,
+        }
+    )
+    if not params.normalized_names:
+        return {}
+
+    async def _read(session: AsyncSession) -> dict[str, list[ClassicRankDailyHistoryRecord]]:
+        return await executors.select_classicrank_daily_history_in_range(
+            session=session,
+            world=params.world,
+            normalized_names=params.normalized_names,
+            start_day=params.start_day,
+            end_day=params.end_day,
         )
 
     return await run_read(_read)

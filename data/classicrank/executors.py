@@ -479,6 +479,52 @@ async def select_latest_prior_classicrank_history(
     return {row.normalized_name: row for row in rows}
 
 
+async def select_classicrank_daily_history_in_range(
+    *,
+    session: AsyncSession,
+    world: str,
+    normalized_names: Sequence[str],
+    start_day: date,
+    end_day: date,
+) -> dict[str, list[ClassicRankDailyHistoryRecord]]:
+    """Selects daily history snapshots for `normalized_names` within `[start_day, end_day]`.
+
+    Args:
+        session: Active SQLAlchemy async session.
+        world: Lowercase ClassicRank world identifier.
+        normalized_names: Case-insensitive NFC-normalized character keys.
+        start_day: Inclusive lower-bound UTC calendar date.
+        end_day: Inclusive upper-bound UTC calendar date.
+
+    Returns:
+        Mapping of `normalized_name` to `ClassicRankDailyHistoryRecord` rows ordered by `utc_day` descending.
+    """
+    unique_names = list(dict.fromkeys(normalized_names))
+    if not unique_names:
+        return {}
+
+    # Uses ix_classicrank_daily_history_lookup (world, normalized_name, utc_day DESC) directly.
+    statement = (
+        select(ClassicRankDailyHistoryRecord)
+        .where(
+            ClassicRankDailyHistoryRecord.world == world,
+            ClassicRankDailyHistoryRecord.normalized_name.in_(unique_names),
+            ClassicRankDailyHistoryRecord.utc_day >= start_day,
+            ClassicRankDailyHistoryRecord.utc_day <= end_day,
+        )
+        .order_by(
+            ClassicRankDailyHistoryRecord.normalized_name.asc(),
+            ClassicRankDailyHistoryRecord.utc_day.desc(),
+        )
+        .execution_options(populate_existing=True)
+    )
+    rows = (await session.scalars(statement)).all()
+    history_by_name: dict[str, list[ClassicRankDailyHistoryRecord]] = {}
+    for row in rows:
+        history_by_name.setdefault(row.normalized_name, []).append(row)
+    return history_by_name
+
+
 async def select_daily_levelup_post_server_ids(
     *,
     session: AsyncSession,
