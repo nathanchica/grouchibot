@@ -49,7 +49,7 @@ jobs:
           COMMENT_AUTHOR_TYPE: ${{ github.event.comment.user.type }}
           PR_NUMBER: ${{ github.event.issue.number }}
           TARGET_BRANCH: main
-        run: python3 scripts/pr_command_gate.py gate --command publish-docs
+        run: python3 -m scripts.pr_command_gate gate --command publish-docs
 
   publish-docs:
     name: Build & Deploy Public Docs (Cloudflare Pages)
@@ -213,4 +213,4 @@ jobs:
           DOCS_RESULT: ${{ needs.publish-docs.result }}
           DOCS_CONFIGURED: ${{ needs.publish-docs.outputs.configured || 'false' }}
           DOCS_BASE_URL: ${{ needs.publish-docs.outputs.base_url || '' }}
-        run: python3 scripts/pr_command_gate.py notify-docs
+        run: python3 -m scripts.pr_command_gate notify-docs

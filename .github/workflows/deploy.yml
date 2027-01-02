@@ -64,7 +64,7 @@ jobs:
           COMMENT_AUTHOR_TYPE: ${{ github.event.comment.user.type }}
           PR_NUMBER: ${{ github.event.issue.number }}
           TARGET_BRANCH: main
-        run: python3 scripts/pr_command_gate.py gate --command deploy
+        run: python3 -m scripts.pr_command_gate gate --command deploy
 
   ci:
     needs: gate
@@ -319,7 +319,7 @@ jobs:
           PR_NUMBER: ${{ needs.gate.outputs.pr_number || '' }}
           CI_RESULT: ${{ needs.ci.result }}
           DEPLOY_RESULT: ${{ needs.deploy.result }}
-        run: python3 scripts/pr_command_gate.py notify-deploy-failure
+        run: python3 -m scripts.pr_command_gate notify-deploy-failure
 
   notify-failure:
     name: Notify Discord on Failure
