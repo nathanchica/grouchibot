@@ -15,19 +15,19 @@ from data.guild_applications.cache.index_common import (
     TrackedApplicationIndexRow,
     TrackedApplicationThread,
 )
-from data.guild_applications.constants import (
+from data.guild_applications.models import (
+    GuildApplication,
+    ServerApplicationConfig,
+    ServerApplicationGuild,
+)
+from domain.guild_applications.constants import (
     ACTIVE_GUILD_APPLICATION_STATUSES,
     RESOLVED_DECISION_GUILD_APPLICATION_STATUSES,
     THREAD_AUTO_DELETE_GUILD_APPLICATION_STATUSES,
     WAITLIST_GUILD_APPLICATION_STATUSES,
     GuildApplicationStatus,
 )
-from data.guild_applications.models import (
-    GuildApplication,
-    ServerApplicationConfig,
-    ServerApplicationGuild,
-)
-from data.guild_applications.types import (
+from domain.guild_applications.models import (
     GuildApplicationKey,
     GuildApplicationStatusCounts,
     MaintenanceApplicationTarget,

@@ -7,13 +7,13 @@ from unittest.mock import AsyncMock, MagicMock
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.guild_applications import mutation_executors
-from data.guild_applications.constants import (
+from data.guild_applications.models import GuildApplication
+from domain.guild_applications.constants import (
     GuildApplicationResolutionReason,
     GuildApplicationRoleAction,
     GuildApplicationStatus,
 )
-from data.guild_applications.models import GuildApplication
-from data.guild_applications.types import GuildApplicationKey
+from domain.guild_applications.models import GuildApplicationKey
 from tests.data.helpers import compile_pg
 
 NOW = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)

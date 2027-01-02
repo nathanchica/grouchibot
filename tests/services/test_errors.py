@@ -1,16 +1,16 @@
 from data.common.errors import DatabaseUnavailableError, is_database_error
+from domain.classicrank.errors import ClassicRankError
 from domain.errors import AdminPermissionError, DomainError
+from domain.guild_applications.parser_errors import AnswerParseError
+from domain.guild_applications.template_errors import PreferredNameError
+from domain.guild_applications.waitlist_errors import WaitlistError
 from services.availability.errors import AvailabilityError
-from services.classicrank.errors import ClassicRankError
 from services.errors import (
     RestrictionVerificationError,
     ServerConfigLookupError,
     TimeoutLookupError,
 )
 from services.fame.errors import FameError
-from services.guild_applications.parser_errors import AnswerParseError
-from services.guild_applications.template_errors import PreferredNameError
-from services.guild_applications.waitlist_errors import WaitlistError
 from services.party.errors import PartyError
 from services.profile.errors import ProfileError
 from services.rotation_v2.errors import RotationV2ServiceError

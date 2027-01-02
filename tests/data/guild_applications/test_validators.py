@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
 
-from data.guild_applications.constants import GuildApplicationStatus
 from data.guild_applications.validators import (
     GetActiveApplicationsForThreadHealthCheckInput,
     GetActiveGuildApplicationInput,
@@ -30,6 +29,7 @@ from data.guild_applications.validators import (
     GetTrackedApplicationThreadInput,
     GetWaitlistPendingByOfferedTimeInput,
 )
+from domain.guild_applications.constants import GuildApplicationStatus
 
 
 def test_guild_key_and_id_validators_normalize_and_reject_invalid():

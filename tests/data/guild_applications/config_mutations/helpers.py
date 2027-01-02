@@ -2,9 +2,9 @@
 
 from datetime import UTC, datetime
 
-from data.classicrank.types import ClassicRankGuild, ClassicRankGuildRosterMember
-from data.guild_applications.constants import GuildApplicationStatus
 from data.guild_applications.models import GuildApplication
+from domain.classicrank.models import ClassicRankGuild, ClassicRankGuildRosterMember
+from domain.guild_applications.constants import GuildApplicationStatus
 
 NOW = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
 

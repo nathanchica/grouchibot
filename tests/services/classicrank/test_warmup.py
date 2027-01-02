@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from domain.classicrank.errors import ClassicRankError
 from services.classicrank import warmup as classicrank_warmup
-from services.classicrank.errors import ClassicRankError
 from services.classicrank.warmup import (
     aclose_classicrank_warmups,
     cancel_classicrank_warmups,

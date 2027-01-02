@@ -5,16 +5,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
-from data.classicrank.constants import CLASSICRANK_JOB_FAMILIES
-from data.classicrank.types import ClassicRankCharacter
 from data.user_characters.models import UserCharacter
-from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
-from services.classicrank.errors import ClassicRankError
-from services.classicrank.types import ClassicRankLookupResult, ClassicRankLookupSource
+from domain.classicrank.constants import CLASSICRANK_JOB_FAMILIES
+from domain.classicrank.errors import ClassicRankError
+from domain.classicrank.models import ClassicRankCharacter, ClassicRankLookupResult, ClassicRankLookupSource
 from services.common import BlockedRoleRestriction, TimeoutRestriction
 from services.user_characters.types import ServerCharacterEntry, ServerCharactersSnapshot
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR
 from views import interaction_auth
+from views.classicrank.formatting import CLASSICRANK_LIST_SOURCE_FOOTER
 from views.context import ViewContext
 from views.formatting import format_timeout_notice
 from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR

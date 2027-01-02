@@ -1,7 +1,6 @@
 from collections.abc import Sequence
 from datetime import date, datetime
 
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.classicrank.models import (
     ClassicRankCharacterRecord,
     ClassicRankDailyHistoryRecord,
@@ -21,7 +20,8 @@ from data.classicrank.mutation_handlers import (
     handle_upsert_classicrank_daily_history,
     handle_upsert_classicrank_guild,
 )
-from data.classicrank.types import ClassicRankCharacter, ClassicRankGuild
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.classicrank.models import ClassicRankCharacter, ClassicRankGuild
 
 
 async def upsert_classicrank_character(

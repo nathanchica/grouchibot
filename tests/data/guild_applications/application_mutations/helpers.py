@@ -5,8 +5,8 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
-from data.guild_applications.constants import GuildApplicationStatus
 from data.guild_applications.models import GuildApplication
+from domain.guild_applications.constants import GuildApplicationStatus
 
 NOW = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
 LATER = NOW + timedelta(days=7)

@@ -8,6 +8,8 @@ import aiohttp
 import pytest
 from multidict import CIMultiDict, CIMultiDictProxy
 
+from domain.classicrank.constants import CLASSICRANK_CHARACTER_NAME_MAX_LENGTH, CLASSICRANK_DEFAULT_WORLD
+from domain.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 from services.classicrank.client import (
     ClassicRankClient,
     _parse_retry_after_seconds,
@@ -15,14 +17,11 @@ from services.classicrank.client import (
     get_classicrank_api_key,
     get_classicrank_client,
     get_classicrank_user_agent,
-    normalize_classicrank_lookup_name,
     set_classicrank_client,
 )
 from services.classicrank.constants import (
     CLASSICRANK_BASE_URL,
     CLASSICRANK_BATCH_FIELDS,
-    CLASSICRANK_CHARACTER_NAME_MAX_LENGTH,
-    CLASSICRANK_DEFAULT_WORLD,
     CLASSICRANK_FREE_BATCH_LIMIT,
     CLASSICRANK_KEYED_BATCH_FIELDS,
     CLASSICRANK_MAX_ERROR_BODY_BYTES,
@@ -30,7 +29,6 @@ from services.classicrank.constants import (
     CLASSICRANK_PARTNER_BATCH_LIMIT,
     DEFAULT_CLASSICRANK_USER_AGENT,
 )
-from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 
 
 def _make_mock_response(
@@ -119,38 +117,6 @@ def _sample_character_dict(
         "level_updated": "2026-12-06T09:09:05Z",
         "profile_url": f"https://classicrank.com/user/{world}/{name}",
     }
-
-
-def test_normalize_classicrank_lookup_name_valid_and_invalid():
-    assert normalize_classicrank_lookup_name(raw_name="  Asianeu  ") == "Asianeu"
-    assert normalize_classicrank_lookup_name(raw_name="Cafe\u0301") == "Caf\u00e9"
-    assert normalize_classicrank_lookup_name(raw_name="a" * CLASSICRANK_CHARACTER_NAME_MAX_LENGTH) == (
-        "a" * CLASSICRANK_CHARACTER_NAME_MAX_LENGTH
-    )
-
-    for bad in (
-        None,
-        123,
-        "",
-        "   ",
-        "two words",
-        "line\nbreak",
-        "tab\tchar",
-        "bad/slash",
-        "bad\\slash",
-        "bad?query",
-        "bad#frag",
-        "bad,comma",
-        "bad%pct",
-        ".",
-        "..",
-        "ctrl\x00char",
-        "zw\u200bchar",
-        "a" * (CLASSICRANK_CHARACTER_NAME_MAX_LENGTH + 1),
-    ):
-        with pytest.raises(ClassicRankError) as exc_info:
-            normalize_classicrank_lookup_name(raw_name=bad)
-        assert exc_info.value.code is ClassicRankErrorCode.INVALID_NAME
 
 
 def test_env_config_and_client_constructor_validation(monkeypatch: pytest.MonkeyPatch):
@@ -482,7 +448,7 @@ async def test_session_and_singleton_lifecycle():
 
 
 async def test_client_world_batch_type_and_payload_bounds_validation():
-    from data.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH, CLASSICRANK_URL_MAX_LENGTH
+    from domain.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH, CLASSICRANK_URL_MAX_LENGTH
 
     with pytest.raises(ValueError):
         ClassicRankClient(world="bad world!")
@@ -811,44 +777,6 @@ def _sample_guild_dict(
     }
 
 
-def test_normalize_classicrank_guild_lookup_name_valid_and_invalid():
-    from data.classicrank.constants import CLASSICRANK_GUILD_NAME_MAX_LENGTH
-    from services.classicrank.client import normalize_classicrank_guild_lookup_name
-
-    assert normalize_classicrank_guild_lookup_name(raw_name="  ChaneI  ") == "ChaneI"
-    assert normalize_classicrank_guild_lookup_name(raw_name="Dark Knights") == "Dark Knights"
-    assert normalize_classicrank_guild_lookup_name(raw_name="Dark  Knights") == "Dark Knights"
-    assert normalize_classicrank_guild_lookup_name(raw_name="Cafe\u0301 Guild") == "Caf\u00e9 Guild"
-    assert normalize_classicrank_guild_lookup_name(raw_name="G" * CLASSICRANK_GUILD_NAME_MAX_LENGTH) == (
-        "G" * CLASSICRANK_GUILD_NAME_MAX_LENGTH
-    )
-
-    for bad in (
-        None,
-        123,
-        "",
-        "   ",
-        "tab\tname",
-        "line\nname",
-        "nbsp\u00a0name",
-        "bad/slash",
-        "bad\\slash",
-        "bad?query",
-        "bad#frag",
-        "bad%pct",
-        ".",
-        "..",
-        "ctrl\x00char",
-        "zw\u200bchar",
-        "zwj\u200dchar",
-        "\u0301",
-        "G" * (CLASSICRANK_GUILD_NAME_MAX_LENGTH + 1),
-    ):
-        with pytest.raises(ClassicRankError) as exc_info:
-            normalize_classicrank_guild_lookup_name(raw_name=bad)
-        assert exc_info.value.code is ClassicRankErrorCode.INVALID_NAME
-
-
 async def test_fetch_guild_parses_full_payload_dedupes_and_url_encodes():
     payload = {"data": _sample_guild_dict(name="Dark Knights", display_name="DK Banner")}
     session = _make_mock_session(_make_mock_response(status=200, payload=payload))
@@ -986,7 +914,7 @@ async def test_fetch_guild_preserves_ignored_read_key_and_validates_pre_request(
 ):
     import logging
 
-    from data.classicrank.constants import CLASSICRANK_GUILD_NAME_MAX_LENGTH
+    from domain.classicrank.constants import CLASSICRANK_GUILD_NAME_MAX_LENGTH
 
     secret = "crk_secret_ignored_key"
     session = _make_mock_session(

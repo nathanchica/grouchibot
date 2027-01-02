@@ -13,7 +13,6 @@ from data.guild_applications import executors
 from data.guild_applications.cache.active_applicants import get_active_applicant_index
 from data.guild_applications.cache.config import get_guild_applications_config_cache
 from data.guild_applications.cache.tracked_threads import get_tracked_thread_index
-from data.guild_applications.constants import GuildApplicationStatus
 from data.guild_applications.models import GuildApplication
 from data.guild_applications.queries import (
     get_active_applications_for_thread_health_check,
@@ -44,10 +43,8 @@ from data.guild_applications.queries import (
     get_waitlist_pending_applications_needing_reminder,
     has_active_waitlist_with_role,
 )
-from data.guild_applications.types import (
-    GuildApplicationStatusCounts,
-    ServerActiveApplicationCounts,
-)
+from domain.guild_applications.constants import GuildApplicationStatus
+from domain.guild_applications.models import GuildApplicationStatusCounts, ServerActiveApplicationCounts
 from tests.data.guild_applications.cache.helpers import (
     make_config,
     make_guild,

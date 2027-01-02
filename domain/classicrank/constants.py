@@ -1,3 +1,5 @@
+"""Pure constants and enums shared across ClassicRank domain, persistence, and service layers."""
+
 from enum import StrEnum
 from typing import Final
 
@@ -12,7 +14,8 @@ CLASSICRANK_GUILD_NAME_MAX_LENGTH: Final[int] = CLASSICRANK_TEXT_FIELD_MAX_LENGT
 CLASSICRANK_GUILD_NORMALIZED_NAME_MAX_LENGTH: Final[int] = CLASSICRANK_GUILD_NAME_MAX_LENGTH * 3
 CLASSICRANK_URL_MAX_LENGTH: Final[int] = 2048
 
-CLASSICRANK_UPSERT_BATCH_SIZE: Final[int] = 500
+CLASSICRANK_SITE_URL: Final[str] = "https://classicrank.com"
+CLASSICRANK_GUILD_CLOSE_MATCHES_MAX: Final[int] = 5
 
 # Canonical job families returned by ClassicRank character snapshots.
 CLASSICRANK_JOB_FAMILIES: Final[tuple[str, ...]] = (

@@ -1,4 +1,4 @@
-"""Schema, storage, and lifecycle constants/enums for the guild applications data layer."""
+"""Pure schema, cap, and lifecycle constants/enums for guild applications."""
 
 from enum import StrEnum
 from typing import Final
@@ -7,6 +7,7 @@ GUILD_APPLICATIONS_MAX_GUILDS: Final[int] = 10
 GUILD_APPLICATIONS_MAX_QUESTIONS: Final[int] = 50
 GUILD_APPLICATIONS_MAX_ROLES_PER_ACTION: Final[int] = 25
 GUILD_APPLICATIONS_MAX_WAITLIST_SIZE: Final[int] = 100
+MAX_LIVE_THREAD_POSITION_UPDATES: Final[int] = 25
 
 GUILD_APPLICATION_DESCRIPTION_MAX_LENGTH: Final[int] = 1_000
 GUILD_APPLICATION_QUESTION_PROMPT_MAX_LENGTH: Final[int] = 500
@@ -17,6 +18,7 @@ GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH: Final[int] = 17
 GUILD_APPLICATION_DISCORD_NAME_MAX_LENGTH: Final[int] = 100
 GUILD_APPLICATION_TRANSCRIPT_FILENAME_MAX_LENGTH: Final[int] = 100
 GUILD_APPLICATION_TRANSCRIPT_FILENAME_PATTERN: Final[str] = r"^[A-Za-z0-9._-]+$"
+DISCORD_THREAD_NAME_MAX_LENGTH: Final[int] = 100
 
 
 class GuildApplicationRoleAction(StrEnum):

@@ -33,7 +33,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Self
 
-from data.guild_applications.types import GuildApplicationKey
+from domain.guild_applications.models import GuildApplicationKey
 from utils.lock import KeyedAsyncLock
 from utils.validation import require_positive_int
 

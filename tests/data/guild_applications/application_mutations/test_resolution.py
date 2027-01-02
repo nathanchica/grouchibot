@@ -11,10 +11,6 @@ from data import client
 from data.guild_applications import executors, mutation_executors
 from data.guild_applications.cache.active_applicants import get_active_applicant_index
 from data.guild_applications.cache.tracked_threads import get_tracked_thread_index
-from data.guild_applications.constants import (
-    GuildApplicationResolutionReason,
-    GuildApplicationStatus,
-)
 from data.guild_applications.errors import (
     ActiveGuildApplicationExistsError,
     GuildApplicationGuildConfigNotFoundError,
@@ -26,7 +22,8 @@ from data.guild_applications.mutations import (
     create_bypassed_accepted_application,
     reject_guild_application,
 )
-from data.guild_applications.types import WaitlistPositionShift
+from domain.guild_applications.constants import GuildApplicationResolutionReason, GuildApplicationStatus
+from domain.guild_applications.models import WaitlistPositionShift
 from tests.data.guild_applications.application_mutations.helpers import LATER, NOW, make_app
 from tests.data.guild_applications.cache.helpers import make_index_row, make_thread
 from tests.data.helpers import FakePGError

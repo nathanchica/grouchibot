@@ -1,7 +1,5 @@
 from datetime import date, datetime
 
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
-from data.classicrank.types import ClassicRankGuild
 from data.guild_roster_watch.models import (
     GuildRosterWatchPostRecord,
     ServerGuildRosterWatchConfig,
@@ -14,6 +12,8 @@ from data.guild_roster_watch.mutation_handlers import (
     handle_remove_watched_guild,
     handle_update_guild_roster_watch_config,
 )
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.classicrank.models import ClassicRankGuild
 from utils.types import UNSET, UnsetType
 
 

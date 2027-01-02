@@ -6,21 +6,18 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
-from data.classicrank.constants import ClassicRankGuildSnapshotKind
 from data.classicrank.models import ClassicRankGuildRosterSnapshotRecord
-from data.classicrank.types import ClassicRankGuild, ClassicRankGuildRosterMember
-from data.classicrank.validators import normalize_classicrank_guild_name_key
 from data.user_characters.models import UserCharacter
+from domain.classicrank.constants import ClassicRankGuildSnapshotKind
+from domain.classicrank.errors import ClassicRankError
+from domain.classicrank.models import ClassicRankGuild, ClassicRankGuildRosterMember
+from domain.classicrank.normalization import normalize_classicrank_guild_name_key
+from domain.guild_roster_watch.models import DepartedGuildMember, GuildRosterCaptureResult
 from services.classicrank import guild_roster_watch as service
-from services.classicrank.errors import ClassicRankError
 from services.classicrank.guild_roster_watch import (
     capture_daily_guild_rosters,
     collect_watched_guild_targets,
     compute_guild_roster_departures,
-)
-from services.classicrank.guild_roster_watch_types import (
-    DepartedGuildMember,
-    GuildRosterCaptureResult,
 )
 from tests.factories import make_guild_roster_watch_config, make_watched_guild
 from utils.user import clear_display_name_cache

@@ -5,11 +5,17 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from data.classicrank.types import ClassicRankCharacter
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.types import PartySummary
 from data.user_characters.models import UserCharacter
 from data.user_settings.models import UserSettings
+from domain.classicrank.errors import ClassicRankError
+from domain.classicrank.models import (
+    ClassicRankBatchLookupResult,
+    ClassicRankCharacter,
+    ClassicRankLookupResult,
+    ClassicRankLookupSource,
+)
 from services.availability.errors import (
     AvailabilityError,
     AvailabilityErrorCode,
@@ -17,12 +23,6 @@ from services.availability.errors import (
     AvailabilityFindTimeReason,
 )
 from services.availability.types import AvailableUserWindow
-from services.classicrank.errors import ClassicRankError
-from services.classicrank.types import (
-    ClassicRankBatchLookupResult,
-    ClassicRankLookupResult,
-    ClassicRankLookupSource,
-)
 from services.party import availability as party_availability
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.members import add_members_to_party, demote_leaders_from_party, join_server_party

@@ -9,13 +9,13 @@ from data.party.queries import get_party
 from data.party.types import ExpiredPartyMembers
 from data.user_characters.queries import get_first_user_characters
 from data.user_settings.queries import get_user_settings
+from domain.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from domain.classicrank.models import ClassicRankBatchLookupResult
 from services.availability.errors import AvailabilityError
 from services.availability.find_parser import parse_availability_find_time
 from services.availability.projection import resolve_available_users_at_utc
 from services.availability.types import AVAILABILITY_FIND_LOOKAHEAD_DAYS
 from services.classicrank.actions import lookup_classicrank_characters
-from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
-from services.classicrank.types import ClassicRankBatchLookupResult
 from services.common import resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.party.common import (

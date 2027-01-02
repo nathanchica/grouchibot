@@ -5,18 +5,17 @@ from urllib.parse import quote
 
 import discord
 
-from data.classicrank.constants import CLASSICRANK_GUILD_NAME_MAX_LENGTH
-from data.classicrank.types import ClassicRankGuild
-from data.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS
 from data.guild_roster_watch.models import ServerGuildRosterWatchConfig, ServerGuildRosterWatchGuild
-from services.classicrank.constants import CLASSICRANK_GUILD_CLOSE_MATCHES_MAX, CLASSICRANK_SITE_URL
-from services.classicrank.errors import ClassicRankErrorCode
-from services.server_config.guild_roster_watch import (
-    GuildRosterWatchConfigStatus,
-    NotFoundWatchedGuildRegistration,
-    UnavailableWatchedGuildRegistration,
-    resolve_guild_roster_watch_status,
+from domain.classicrank.constants import (
+    CLASSICRANK_GUILD_CLOSE_MATCHES_MAX,
+    CLASSICRANK_GUILD_NAME_MAX_LENGTH,
+    CLASSICRANK_SITE_URL,
 )
+from domain.classicrank.errors import ClassicRankErrorCode
+from domain.classicrank.models import ClassicRankGuild
+from domain.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS, GuildRosterWatchConfigStatus
+from domain.guild_roster_watch.models import NotFoundWatchedGuildRegistration, UnavailableWatchedGuildRegistration
+from services.server_config.guild_roster_watch import resolve_guild_roster_watch_status
 from utils.discord_text import escape_discord_text, format_bounded_discord_text, format_code_preview
 from views.classicrank.formatting import format_classicrank_source_footer
 from views.server_config.formatting import format_channel_permission_names

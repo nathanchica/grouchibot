@@ -3,33 +3,37 @@ import json
 import logging
 import math
 import os
-import unicodedata
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from types import TracebackType
-from typing import Final
 from urllib.parse import quote
 
 import aiohttp
 
-from data.classicrank.constants import (
-    CLASSICRANK_CHARACTER_NAME_MAX_LENGTH,
+from domain.classicrank.constants import (
+    CLASSICRANK_DEFAULT_WORLD,
+    CLASSICRANK_GUILD_CLOSE_MATCHES_MAX,
     CLASSICRANK_TEXT_FIELD_MAX_LENGTH,
     CLASSICRANK_URL_MAX_LENGTH,
 )
-from data.classicrank.types import (
+from domain.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from domain.classicrank.models import (
+    ClassicRankApiBatch,
+    ClassicRankCharacter,
     ClassicRankGuild,
     ClassicRankGuildPower,
     ClassicRankGuildRosterMember,
+    ClassicRankGuildSearchMatch,
+    ClassicRankGuildSearchResult,
 )
-from data.classicrank.validators import (
-    ClassicRankGuildPathNameError,
+from domain.classicrank.normalization import (
     normalize_bounded_classicrank_guild_name,
     normalize_bounded_classicrank_name,
     normalize_classicrank_character_name_key,
+    normalize_classicrank_guild_lookup_name,
     normalize_classicrank_guild_name_key,
-    normalize_classicrank_guild_path_name,
+    normalize_classicrank_lookup_name,
     normalize_classicrank_text,
     normalize_classicrank_world,
 )
@@ -40,9 +44,7 @@ from services.classicrank.constants import (
     CLASSICRANK_BATCH_FIELDS,
     CLASSICRANK_BATCH_QUERY_MAX_BYTES,
     CLASSICRANK_DEFAULT_TIMEOUT_SECONDS,
-    CLASSICRANK_DEFAULT_WORLD,
     CLASSICRANK_FREE_BATCH_LIMIT,
-    CLASSICRANK_GUILD_CLOSE_MATCHES_MAX,
     CLASSICRANK_KEYED_BATCH_FIELDS,
     CLASSICRANK_MAX_ERROR_BODY_BYTES,
     CLASSICRANK_MAX_RESPONSE_BYTES,
@@ -51,19 +53,9 @@ from services.classicrank.constants import (
     CLASSICRANK_USER_AGENT_ENV_VAR,
     DEFAULT_CLASSICRANK_USER_AGENT,
 )
-from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
-from services.classicrank.types import (
-    ClassicRankApiBatch,
-    ClassicRankCharacter,
-    ClassicRankGuildSearchMatch,
-    ClassicRankGuildSearchResult,
-)
 from utils.constants import MAX_BIGINT, MIN_BIGINT
 from utils.text import normalize_http_url
 from utils.validation import is_strict_number, require_non_negative_float, require_positive_float, require_positive_int
-
-_UNSAFE_UNICODE_CATEGORIES: Final[frozenset[str]] = frozenset({"Cc", "Cf", "Cs"})
-_FORBIDDEN_NAME_CHARS: Final[frozenset[str]] = frozenset({"/", "\\", "?", "#", ",", "%"})
 
 logger = logging.getLogger(__name__)
 
@@ -86,39 +78,6 @@ def get_classicrank_user_agent(user_agent: str | None = None) -> str:
         return DEFAULT_CLASSICRANK_USER_AGENT
     stripped = raw.strip()
     return stripped or DEFAULT_CLASSICRANK_USER_AGENT
-
-
-def normalize_classicrank_lookup_name(*, raw_name: object) -> str:
-    """Validates and NFC-normalizes a character name for ClassicRank lookups."""
-    if not isinstance(raw_name, str):
-        raise ClassicRankError.invalid_name(reason="not_a_string")
-
-    stripped = raw_name.strip()
-    if not stripped:
-        raise ClassicRankError.invalid_name(reason="empty")
-
-    if any(unicodedata.category(ch) in _UNSAFE_UNICODE_CATEGORIES for ch in stripped):
-        raise ClassicRankError.invalid_name(reason="unsafe_chars")
-
-    if any(ch.isspace() for ch in stripped):
-        raise ClassicRankError.invalid_name(name=stripped, reason="whitespace")
-
-    if any(ch in _FORBIDDEN_NAME_CHARS for ch in stripped) or stripped in {".", ".."}:
-        raise ClassicRankError.invalid_name(name=stripped, reason="invalid_chars")
-
-    normalized = unicodedata.normalize("NFC", stripped)
-    if len(normalized) > CLASSICRANK_CHARACTER_NAME_MAX_LENGTH:
-        raise ClassicRankError.invalid_name(name=normalized, reason="too_long")
-
-    return normalized
-
-
-def normalize_classicrank_guild_lookup_name(*, raw_name: object) -> str:
-    """Validates and NFC-normalizes a guild name for ClassicRank path and search lookups."""
-    try:
-        return normalize_classicrank_guild_path_name(raw_name=raw_name)
-    except ClassicRankGuildPathNameError as err:
-        raise ClassicRankError.invalid_name(name=err.name, reason=err.reason) from err
 
 
 def _parse_retry_after_seconds(*, value: str | None, curr_time: datetime | None = None) -> float | None:

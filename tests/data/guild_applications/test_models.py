@@ -1,4 +1,4 @@
-"""Domain-specific model behavior, parity, and PostgreSQL DDL feature tests for guild applications.
+"""Domain-specific model behavior and PostgreSQL DDL feature tests for guild applications.
 
 Global ORM, identifier-length, UTCDateTime, JSONB null-binding, lazy='raise', and
 import-boundary checks live in `tests/data/test_models.py`.
@@ -8,13 +8,13 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateTable
 
 from data.common.models import Base
-from data.guild_applications.constants import (
+from data.guild_applications.models import (
+    ServerApplicationGuild,
+    ServerApplicationGuildRole,
+)
+from domain.guild_applications.constants import (
     ACTIVE_GUILD_APPLICATION_STATUSES,
-    GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH,
-    GUILD_APPLICATION_TEMPLATE_MAX_LENGTH,
-    GUILD_APPLICATION_TRANSCRIPT_FILENAME_MAX_LENGTH,
     GUILD_APPLICATION_WAITLIST_NOTE_MAX_LENGTH,
-    GUILD_APPLICATIONS_MAX_WAITLIST_SIZE,
     MANUAL_WAITLIST_ALLOWED_STATUSES,
     RESOLVED_DECISION_GUILD_APPLICATION_STATUSES,
     SUBMITTED_ACTIVE_GUILD_APPLICATION_STATUSES,
@@ -24,16 +24,6 @@ from data.guild_applications.constants import (
     GuildApplicationRoleAction,
     GuildApplicationStatus,
 )
-from data.guild_applications.models import (
-    ServerApplicationGuild,
-    ServerApplicationGuildRole,
-)
-from services.guild_applications.templates import (
-    MAX_TEMPLATE_LENGTH,
-    MAX_TRANSCRIPT_FILENAME_LENGTH,
-    PREFERRED_NAME_MAX_LENGTH,
-)
-from services.guild_applications.waitlist import MAX_WAITLIST_SIZE
 
 
 def _compile_table_ddl(table_name: str) -> str:
@@ -105,11 +95,7 @@ def test_server_application_guild_role_id_properties():
     assert guild.reject_remove_role_ids == [40, 41]
 
 
-def test_guild_applications_data_and_service_constant_parity():
-    assert GUILD_APPLICATIONS_MAX_WAITLIST_SIZE == MAX_WAITLIST_SIZE
-    assert GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH == PREFERRED_NAME_MAX_LENGTH
-    assert GUILD_APPLICATION_TEMPLATE_MAX_LENGTH == MAX_TEMPLATE_LENGTH
-    assert GUILD_APPLICATION_TRANSCRIPT_FILENAME_MAX_LENGTH == MAX_TRANSCRIPT_FILENAME_LENGTH
+def test_guild_applications_waitlist_note_cap():
     assert GUILD_APPLICATION_WAITLIST_NOTE_MAX_LENGTH == 1_000
 
 

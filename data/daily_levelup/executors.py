@@ -6,8 +6,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from data.daily_levelup.constants import DEFAULT_DAILY_LEVELUP_SHOW_STREAKS
 from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevelupRole
+from domain.daily_levelup.constants import DEFAULT_DAILY_LEVELUP_SHOW_STREAKS
 from utils.types import UNSET, UnsetType
 
 

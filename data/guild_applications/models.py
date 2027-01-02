@@ -21,12 +21,6 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from data.classicrank.constants import (
-    CLASSICRANK_GUILD_NAME_MAX_LENGTH,
-    CLASSICRANK_GUILD_NORMALIZED_NAME_MAX_LENGTH,
-    CLASSICRANK_WORLD_MAX_LENGTH,
-    CLASSICRANK_WORLD_PATTERN,
-)
 from data.classicrank.models import ClassicRankGuildRecord
 from data.common.models import (
     Base,
@@ -37,7 +31,14 @@ from data.common.models import (
     UTCDateTime,
     str_enum_column,
 )
-from data.guild_applications.constants import (
+from data.user_settings.constants import USER_TIMEZONE_MAX_LENGTH, USER_TIMEZONE_PATTERN
+from domain.classicrank.constants import (
+    CLASSICRANK_GUILD_NAME_MAX_LENGTH,
+    CLASSICRANK_GUILD_NORMALIZED_NAME_MAX_LENGTH,
+    CLASSICRANK_WORLD_MAX_LENGTH,
+    CLASSICRANK_WORLD_PATTERN,
+)
+from domain.guild_applications.constants import (
     ACTIVE_GUILD_APPLICATION_STATUSES,
     GUILD_APPLICATION_ADMIN_NOTE_MAX_LENGTH,
     GUILD_APPLICATION_DESCRIPTION_MAX_LENGTH,
@@ -59,7 +60,6 @@ from data.guild_applications.constants import (
     GuildApplicationRoleAction,
     GuildApplicationStatus,
 )
-from data.user_settings.constants import USER_TIMEZONE_MAX_LENGTH, USER_TIMEZONE_PATTERN
 
 
 def _sql_enum_values(values: tuple[GuildApplicationStatus, ...]) -> str:

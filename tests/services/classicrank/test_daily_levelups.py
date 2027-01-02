@@ -12,19 +12,24 @@ from data.classicrank.models import (
     ClassicRankDailyHistoryRecord,
     DailyLevelupPostRecord,
 )
-from data.daily_levelup.constants import DEFAULT_DAILY_LEVELUP_MESSAGE
 from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevelupRole
 from data.user_characters.models import UserCharacter
+from domain.classicrank.constants import CLASSICRANK_SITE_URL
+from domain.classicrank.errors import ClassicRankError
+from domain.classicrank.models import (
+    ClassicRankApiBatch,
+    ClassicRankBatchLookupResult,
+    ClassicRankCharacter,
+    ClassicRankLookupResult,
+    ClassicRankLookupSource,
+)
+from domain.daily_levelup.constants import DEFAULT_DAILY_LEVELUP_MESSAGE
+from domain.daily_levelup.models import DailyHistoryCaptureResult, DailyLevelupPostStatus, RegisteredCharacterEntry
 from services.classicrank import daily_levelups
 from services.classicrank.client import ClassicRankClient
-from services.classicrank.constants import CLASSICRANK_SITE_URL
+from services.classicrank.daily_levelup_types import DailyLevelupPostResult, DailyLevelupPreview
 from services.classicrank.daily_levelups import (
     DAILY_LEVELUP_STREAK_CAP,
-    DailyHistoryCaptureResult,
-    DailyLevelupPostResult,
-    DailyLevelupPostStatus,
-    DailyLevelupPreview,
-    RegisteredCharacterEntry,
     build_daily_levelup_preview,
     capture_daily_character_history,
     collect_registered_character_entries,
@@ -33,14 +38,6 @@ from services.classicrank.daily_levelups import (
     compute_character_levelup_streak,
     compute_guild_daily_levelups,
     post_guild_daily_levelups,
-)
-from services.classicrank.errors import ClassicRankError
-from services.classicrank.types import (
-    ClassicRankApiBatch,
-    ClassicRankBatchLookupResult,
-    ClassicRankCharacter,
-    ClassicRankLookupResult,
-    ClassicRankLookupSource,
 )
 from tests.views.helpers import rgba_pixel
 from utils.lock import KeyedAsyncLock

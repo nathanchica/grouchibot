@@ -4,14 +4,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 from sqlalchemy.exc import OperationalError
 
-from data.daily_levelup.constants import DEFAULT_DAILY_LEVELUP_MESSAGE
 from data.server_config.constants import EmbedColor
+from domain.daily_levelup.constants import DEFAULT_DAILY_LEVELUP_MESSAGE
+from domain.daily_levelup.models import DailyLevelUpRow
 from services.classicrank.daily_levelup_types import DailyLevelupPreview, RenderedLevelupPage
 from services.server_config.daily_levelup import DailyLevelupChannelUpdateResult
 from services.server_config.errors import ServerConfigError
 from tests.factories import make_daily_levelup_config, make_server_config
 from utils.constants import GENERIC_ERROR, SERVER_CONFIG_LOAD_ERROR
-from views.classicrank.levelup_image import DailyLevelUpRow
 from views.context import ViewContext
 from views.server_config import daily_levelup_controls as controls_mod
 from views.server_config import reset as reset_mod

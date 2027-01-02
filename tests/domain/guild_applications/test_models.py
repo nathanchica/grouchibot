@@ -1,4 +1,4 @@
-"""Unit tests for frozen guild applications data-layer value types."""
+"""Unit tests for frozen guild applications pure domain models."""
 
 import dataclasses
 from datetime import UTC, datetime, timedelta, timezone
@@ -6,23 +6,26 @@ from typing import Any
 
 import pytest
 
-from data.classicrank.constants import (
+from domain.classicrank.constants import (
     CLASSICRANK_GUILD_NAME_MAX_LENGTH,
     CLASSICRANK_GUILD_NORMALIZED_NAME_MAX_LENGTH,
     CLASSICRANK_WORLD_MAX_LENGTH,
 )
-from data.guild_applications.constants import (
+from domain.guild_applications.constants import (
     GUILD_APPLICATION_DISCORD_NAME_MAX_LENGTH,
     GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH,
     GUILD_APPLICATIONS_MAX_WAITLIST_SIZE,
     GuildApplicationStatus,
 )
-from data.guild_applications.types import (
+from domain.guild_applications.models import (
     GuildApplicationKey,
     GuildApplicationStatusCounts,
     MaintenanceApplicationTarget,
     ServerActiveApplicationCounts,
     WaitlistEntry,
+    WaitlistPositionRow,
+    WaitlistPositionShift,
+    require_waitlist_position,
 )
 
 
@@ -291,3 +294,97 @@ def test_maintenance_application_target_validation_and_utc_normalization():
         _make_maintenance_target(status="open")
     with pytest.raises(ValueError, match="must be a datetime"):
         _make_maintenance_target(last_activity_at=123)
+
+
+def test_waitlist_position_row_validation():
+    row = WaitlistPositionRow(
+        application_id=1,
+        status=GuildApplicationStatus.WAITLISTED,
+        waitlist_position=1,
+        thread_id=10,
+        thread_status_message_id=20,
+        waitlist_prompt_message_id=30,
+    )
+    assert row.application_id == 1 and row.waitlist_position == 1
+
+    with pytest.raises(ValueError, match="waitlist status"):
+        WaitlistPositionRow(
+            application_id=1,
+            status=GuildApplicationStatus.OPEN,
+            waitlist_position=1,
+        )
+
+    for bad_pos in (0, GUILD_APPLICATIONS_MAX_WAITLIST_SIZE + 1):
+        with pytest.raises(ValueError):
+            WaitlistPositionRow(
+                application_id=1,
+                status=GuildApplicationStatus.WAITLISTED,
+                waitlist_position=bad_pos,
+            )
+
+    with pytest.raises(ValueError, match="application_id"):
+        WaitlistPositionRow(
+            application_id=0,
+            status=GuildApplicationStatus.WAITLISTED,
+            waitlist_position=1,
+        )
+
+    with pytest.raises(ValueError, match="thread_id"):
+        WaitlistPositionRow(
+            application_id=1,
+            status=GuildApplicationStatus.WAITLISTED,
+            waitlist_position=1,
+            thread_id=0,
+        )
+
+    with pytest.raises(ValueError, match="thread_status_message_id"):
+        WaitlistPositionRow(
+            application_id=1,
+            status=GuildApplicationStatus.WAITLISTED,
+            waitlist_position=1,
+            thread_status_message_id=-1,
+        )
+
+    with pytest.raises(ValueError, match="waitlist_prompt_message_id"):
+        WaitlistPositionRow(
+            application_id=1,
+            status=GuildApplicationStatus.WAITLISTED,
+            waitlist_position=1,
+            waitlist_prompt_message_id=True,
+        )
+
+
+def test_waitlist_position_shift_validation():
+    shift = WaitlistPositionShift(
+        application_id=11,
+        status=GuildApplicationStatus.WAITLIST_PENDING,
+        old_position=3,
+        new_position=2,
+        thread_id=800,
+    )
+    assert shift.old_position == 3 and shift.new_position == 2
+
+    with pytest.raises(ValueError, match="waitlist status"):
+        WaitlistPositionShift(
+            application_id=11,
+            status=GuildApplicationStatus.OPEN,
+            old_position=2,
+            new_position=1,
+        )
+
+    with pytest.raises(ValueError, match="must differ"):
+        WaitlistPositionShift(
+            application_id=11,
+            status=GuildApplicationStatus.WAITLISTED,
+            old_position=2,
+            new_position=2,
+        )
+
+
+def test_require_waitlist_position():
+    assert require_waitlist_position(value=1) == 1
+    assert require_waitlist_position(value=GUILD_APPLICATIONS_MAX_WAITLIST_SIZE) == GUILD_APPLICATIONS_MAX_WAITLIST_SIZE
+
+    for bad_pos in (0, -1, GUILD_APPLICATIONS_MAX_WAITLIST_SIZE + 1, True, False, "1"):
+        with pytest.raises(ValueError, match="custom_position"):
+            require_waitlist_position(value=bad_pos, name="custom_position")  # type: ignore[arg-type]

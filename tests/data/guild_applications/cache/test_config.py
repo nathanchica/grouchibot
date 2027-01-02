@@ -17,7 +17,6 @@ from data.guild_applications.cache.config import (
     ScopedConfigMutation,
     clone_server_application_guild,
 )
-from data.guild_applications.constants import GuildApplicationRoleAction
 from data.guild_applications.models import (
     ServerApplicationConfig,
     ServerApplicationGuild,
@@ -25,6 +24,7 @@ from data.guild_applications.models import (
     ServerApplicationGuildRole,
 )
 from data.metrics.constants import PASSIVE_METRIC_KEYS, MetricName, MetricUserType
+from domain.guild_applications.constants import GuildApplicationRoleAction
 from tests.data.guild_applications.cache.helpers import make_config, make_guild
 from tests.data.helpers import compile_pg
 

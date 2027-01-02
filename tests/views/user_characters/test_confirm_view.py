@@ -5,12 +5,11 @@ import discord
 import pytest
 
 import views.user_characters.confirm_view as confirm_module
-from data.classicrank.types import ClassicRankCharacter
 from data.common.errors import DatabaseUnavailableError
 from data.user_characters.models import UserCharacter
+from domain.classicrank.constants import CLASSICRANK_SITE_URL
+from domain.classicrank.models import ClassicRankCharacter, ClassicRankLookupResult, ClassicRankLookupSource
 from domain.errors import AdminPermissionError
-from services.classicrank.constants import CLASSICRANK_SITE_URL
-from services.classicrank.types import ClassicRankLookupResult, ClassicRankLookupSource
 from services.context import GuildContext
 from services.user_characters.errors import UserCharactersError
 from services.user_characters.types import (

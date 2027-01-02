@@ -5,7 +5,6 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.common.retry import run_read
 from data.guild_applications import executors
 from data.guild_applications.cache.active_applicants import get_active_applicant_index
@@ -18,17 +17,10 @@ from data.guild_applications.cache.index_common import (
     TrackedApplicationThread,
 )
 from data.guild_applications.cache.tracked_threads import get_tracked_thread_index
-from data.guild_applications.constants import GuildApplicationStatus
 from data.guild_applications.models import (
     GuildApplication,
     ServerApplicationConfig,
     ServerApplicationGuild,
-)
-from data.guild_applications.types import (
-    GuildApplicationStatusCounts,
-    MaintenanceApplicationTarget,
-    ServerActiveApplicationCounts,
-    WaitlistEntry,
 )
 from data.guild_applications.validators import (
     GetActiveApplicationsForThreadHealthCheckInput,
@@ -54,6 +46,14 @@ from data.guild_applications.validators import (
     GetTrackedApplicationThreadInput,
     GetWaitlistPendingByOfferedTimeInput,
     HasActiveWaitlistWithRoleInput,
+)
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.guild_applications.constants import GuildApplicationStatus
+from domain.guild_applications.models import (
+    GuildApplicationStatusCounts,
+    MaintenanceApplicationTarget,
+    ServerActiveApplicationCounts,
+    WaitlistEntry,
 )
 
 

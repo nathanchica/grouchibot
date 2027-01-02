@@ -3,9 +3,9 @@ import math
 
 import discord
 
-from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
 from services.party.types import PARTY_AVAILABILITY_PAGE_SIZE, PartyAvailabilityResult
 from utils.validation import require_positive_int
+from views.classicrank.formatting import CLASSICRANK_LIST_SOURCE_FOOTER
 from views.components import build_paginated_card_items, edit_view_from_interaction, safe_edit_layout_view
 from views.context import ViewContext, ViewContextMixin
 from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR, authorize_caller_interaction

@@ -1,4 +1,4 @@
-from services.guild_applications.template_errors import (
+from domain.guild_applications.template_errors import (
     PreferredNameError,
     PreferredNameErrorCode,
     PreferredNameErrorContext,

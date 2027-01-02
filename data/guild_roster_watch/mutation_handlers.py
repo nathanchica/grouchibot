@@ -4,8 +4,6 @@ from sqlalchemy.exc import IntegrityError, NoResultFound
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.classicrank import executors as classicrank_executors
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD, ClassicRankGuildSnapshotKind
-from data.classicrank.types import ClassicRankGuild
 from data.common.errors import (
     DuplicateRecordError,
     GuildRosterWatchCapacityError,
@@ -13,7 +11,6 @@ from data.common.errors import (
 )
 from data.common.retry import run_transaction
 from data.guild_roster_watch import executors
-from data.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS
 from data.guild_roster_watch.models import (
     GuildRosterWatchPostRecord,
     ServerGuildRosterWatchConfig,
@@ -26,6 +23,9 @@ from data.guild_roster_watch.validators import (
     RemoveWatchedGuildInput,
     UpdateGuildRosterWatchConfigInput,
 )
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD, ClassicRankGuildSnapshotKind
+from domain.classicrank.models import ClassicRankGuild
+from domain.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS
 from utils.types import UNSET, UnsetType
 
 

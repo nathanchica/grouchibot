@@ -1,6 +1,6 @@
 import pytest
 
-from services.guild_applications.parser import (
+from domain.guild_applications.parser import (
     MAX_ANSWER_LENGTH,
     MAX_SCANNED_MESSAGES,
     MAX_TOTAL_ANSWERS_LENGTH,
@@ -12,11 +12,7 @@ from services.guild_applications.parser import (
     parse_answer_revisions,
     parse_application_answers,
 )
-from services.guild_applications.parser_errors import (
-    AnswerLengthViolation,
-    AnswerParseError,
-    AnswerParseErrorCode,
-)
+from domain.guild_applications.parser_errors import AnswerLengthViolation, AnswerParseError, AnswerParseErrorCode
 
 
 def _msg(

@@ -17,11 +17,6 @@ from data.guild_applications.config_mutations.common import (
     find_guild_in_config,
     reload_config_and_guild,
 )
-from data.guild_applications.constants import (
-    GUILD_APPLICATIONS_MAX_QUESTIONS,
-    GUILD_APPLICATIONS_MAX_ROLES_PER_ACTION,
-    GuildApplicationRoleAction,
-)
 from data.guild_applications.errors import (
     GuildApplicationQuestionCapacityError,
     GuildApplicationRoleCapacityError,
@@ -32,6 +27,11 @@ from data.guild_applications.models import ServerApplicationGuild
 from data.guild_applications.mutation_validators import (
     ReplaceApplicationGuildQuestionsInput,
     UpdateApplicationGuildRolesInput,
+)
+from domain.guild_applications.constants import (
+    GUILD_APPLICATIONS_MAX_QUESTIONS,
+    GUILD_APPLICATIONS_MAX_ROLES_PER_ACTION,
+    GuildApplicationRoleAction,
 )
 from utils.types import UNSET, UnsetType
 

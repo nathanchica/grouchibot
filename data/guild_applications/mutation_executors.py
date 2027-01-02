@@ -9,13 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from data.guild_applications import executors
-from data.guild_applications.constants import (
-    ACTIVE_GUILD_APPLICATION_STATUSES,
-    WAITLIST_GUILD_APPLICATION_STATUSES,
-    GuildApplicationResolutionReason,
-    GuildApplicationRoleAction,
-    GuildApplicationStatus,
-)
 from data.guild_applications.models import (
     GuildApplication,
     ServerApplicationConfig,
@@ -23,11 +16,14 @@ from data.guild_applications.models import (
     ServerApplicationGuildQuestion,
     ServerApplicationGuildRole,
 )
-from data.guild_applications.types import (
-    GuildApplicationKey,
-    WaitlistPositionRow,
-    WaitlistPositionShift,
+from domain.guild_applications.constants import (
+    ACTIVE_GUILD_APPLICATION_STATUSES,
+    WAITLIST_GUILD_APPLICATION_STATUSES,
+    GuildApplicationResolutionReason,
+    GuildApplicationRoleAction,
+    GuildApplicationStatus,
 )
+from domain.guild_applications.models import GuildApplicationKey, WaitlistPositionRow, WaitlistPositionShift
 from utils.types import UNSET, UnsetType
 
 

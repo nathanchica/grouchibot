@@ -6,13 +6,13 @@ from data.guild_applications.cache.index_common import (
     TrackedApplicationIndexRow,
     TrackedApplicationThread,
 )
-from data.guild_applications.constants import GuildApplicationRoleAction
 from data.guild_applications.models import (
     ServerApplicationConfig,
     ServerApplicationGuild,
     ServerApplicationGuildQuestion,
     ServerApplicationGuildRole,
 )
+from domain.guild_applications.constants import GuildApplicationRoleAction
 
 
 def make_config(

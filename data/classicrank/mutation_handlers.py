@@ -11,7 +11,6 @@ from data.classicrank.cache import (
     invalidate_classicrank_character_cache,
     put_cached_classicrank_character,
 )
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD, ClassicRankGuildSnapshotKind
 from data.classicrank.models import (
     ClassicRankCharacterRecord,
     ClassicRankDailyHistoryRecord,
@@ -19,7 +18,6 @@ from data.classicrank.models import (
     ClassicRankGuildRosterSnapshotRecord,
     DailyLevelupPostRecord,
 )
-from data.classicrank.types import ClassicRankCharacter, ClassicRankGuild
 from data.classicrank.validators import (
     CreateClassicRankDailyHistoriesInput,
     CreateClassicRankDailyHistoryInput,
@@ -35,6 +33,8 @@ from data.classicrank.validators import (
 )
 from data.client import DbLifecycleState
 from data.common.retry import run_transaction
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD, ClassicRankGuildSnapshotKind
+from domain.classicrank.models import ClassicRankCharacter, ClassicRankGuild
 
 
 def _invalidate_for_characters(

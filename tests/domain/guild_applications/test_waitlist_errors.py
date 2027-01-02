@@ -1,8 +1,4 @@
-from services.guild_applications.waitlist_errors import (
-    WaitlistError,
-    WaitlistErrorCode,
-    WaitlistErrorContext,
-)
+from domain.guild_applications.waitlist_errors import WaitlistError, WaitlistErrorCode, WaitlistErrorContext
 
 
 class TestWaitlistErrorConstructors:

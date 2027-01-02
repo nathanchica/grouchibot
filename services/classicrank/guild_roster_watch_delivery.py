@@ -7,22 +7,19 @@ from typing import Final
 
 import discord
 
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.classicrank.models import ClassicRankGuildRosterSnapshotRecord
 from data.guild_roster_watch.models import GuildRosterWatchPostRecord, ServerGuildRosterWatchConfig
 from data.guild_roster_watch.mutations import create_guild_roster_watch_post
 from data.guild_roster_watch.queries import get_guild_roster_watch_post_server_ids
 from data.user_characters.models import UserCharacter
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.guild_roster_watch.models import GuildRosterWatchContext, GuildRosterWatchPostStatus
 from services.classicrank.guild_roster_watch import (
-    GuildRosterWatchContext,
     compute_guild_roster_departures,
     normalize_missing_guild_keys,
     resolve_guild_roster_watch_context,
 )
-from services.classicrank.guild_roster_watch_types import (
-    GuildRosterWatchPostResult,
-    GuildRosterWatchPostStatus,
-)
+from services.classicrank.guild_roster_watch_types import GuildRosterWatchPostResult
 from services.common import get_embed_color
 from services.server_config.guild_roster_watch import GUILD_ROSTER_WATCH_REQUIRED_PERMISSIONS
 from utils.discord import (

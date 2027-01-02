@@ -9,12 +9,12 @@ from data.guild_applications import executors, mutation_executors
 from data.guild_applications.cache.active_applicants import get_active_applicant_index
 from data.guild_applications.cache.config import get_guild_applications_config_cache
 from data.guild_applications.cache.tracked_threads import get_tracked_thread_index
-from data.guild_applications.constants import GuildApplicationStatus
 from data.guild_applications.models import GuildApplication
 from data.guild_applications.mutations import (
     remove_application_guild,
     reset_server_application_config,
 )
+from domain.guild_applications.constants import GuildApplicationStatus
 from tests.data.guild_applications.cache.helpers import (
     make_config,
     make_guild,

@@ -8,7 +8,7 @@ import pytest
 
 from data import client
 from data.guild_applications import mutation_executors
-from data.guild_applications.types import GuildApplicationKey
+from domain.guild_applications.models import GuildApplicationKey
 
 
 @pytest.fixture(autouse=True)

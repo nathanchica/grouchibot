@@ -4,8 +4,6 @@ from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Any
 
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
-from data.classicrank.types import ClassicRankGuild
 from data.guild_applications.application_mutations.resolution import (
     handle_accept_guild_application,
     handle_cancel_guild_application,
@@ -60,13 +58,6 @@ from data.guild_applications.config_mutations.roles_and_questions import (
 from data.guild_applications.config_mutations.server_config import (
     handle_update_server_application_config,
 )
-from data.guild_applications.constants import (
-    ACTIVE_GUILD_APPLICATION_STATUSES,
-    SUBMITTED_ACTIVE_GUILD_APPLICATION_STATUSES,
-    GuildApplicationDraftStep,
-    GuildApplicationResolutionReason,
-    GuildApplicationStatus,
-)
 from data.guild_applications.models import (
     GuildApplication,
     ServerApplicationConfig,
@@ -81,6 +72,15 @@ from data.guild_applications.types import (
     ReorderWaitlistResult,
     ResetServerApplicationConfigResult,
     ResolveApplicationResult,
+)
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.classicrank.models import ClassicRankGuild
+from domain.guild_applications.constants import (
+    ACTIVE_GUILD_APPLICATION_STATUSES,
+    SUBMITTED_ACTIVE_GUILD_APPLICATION_STATUSES,
+    GuildApplicationDraftStep,
+    GuildApplicationResolutionReason,
+    GuildApplicationStatus,
 )
 from utils.types import UNSET, UnsetType
 

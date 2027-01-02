@@ -9,7 +9,6 @@ from data import client
 from data.guild_applications import executors, mutation_executors
 from data.guild_applications.cache.active_applicants import get_active_applicant_index
 from data.guild_applications.cache.tracked_threads import get_tracked_thread_index
-from data.guild_applications.constants import GuildApplicationStatus
 from data.guild_applications.errors import (
     ActiveGuildApplicationExistsError,
     GuildApplicationGuildConfigNotFoundError,
@@ -23,6 +22,7 @@ from data.guild_applications.mutations import (
     update_draft_progress,
     update_submitted_answers,
 )
+from domain.guild_applications.constants import GuildApplicationStatus
 from tests.data.guild_applications.application_mutations.helpers import (
     NOW,
     make_app,

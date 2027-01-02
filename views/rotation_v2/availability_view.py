@@ -6,10 +6,10 @@ from collections.abc import Mapping
 
 import discord
 
-from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
 from services.rotation_v2.queries import RotationAvailabilityResult
 from utils.interactions import DeferredNoticeMode
 from utils.validation import require_positive_int
+from views.classicrank.formatting import CLASSICRANK_LIST_SOURCE_FOOTER
 from views.components import build_paginated_card_items, safe_edit_layout_view
 from views.context import ViewContext, ViewContextMixin
 from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR, defer_and_authorize_caller_interaction

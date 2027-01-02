@@ -7,7 +7,6 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.client import DbLifecycleState
 from data.common.errors import is_foreign_key_violation, is_unique_violation
 from data.guild_applications import mutation_executors
@@ -19,11 +18,6 @@ from data.guild_applications.application_mutations.common import (
     sync_indexes_for_application,
 )
 from data.guild_applications.cache.active_applicants import get_active_applicant_index
-from data.guild_applications.constants import (
-    SUBMITTED_ACTIVE_GUILD_APPLICATION_STATUSES,
-    GuildApplicationDraftStep,
-    GuildApplicationStatus,
-)
 from data.guild_applications.errors import (
     ActiveGuildApplicationExistsError,
     GuildApplicationGuildConfigNotFoundError,
@@ -37,6 +31,12 @@ from data.guild_applications.mutation_validators import (
     SubmitDraftApplicationInput,
     UpdateDraftProgressInput,
     UpdateSubmittedAnswersInput,
+)
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.guild_applications.constants import (
+    SUBMITTED_ACTIVE_GUILD_APPLICATION_STATUSES,
+    GuildApplicationDraftStep,
+    GuildApplicationStatus,
 )
 from utils.types import UNSET, UnsetType
 

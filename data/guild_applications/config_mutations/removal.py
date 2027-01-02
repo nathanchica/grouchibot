@@ -25,11 +25,8 @@ from data.guild_applications.mutation_validators import (
     RemoveApplicationGuildInput,
     ResetServerApplicationConfigInput,
 )
-from data.guild_applications.types import (
-    GuildApplicationKey,
-    RemoveApplicationGuildResult,
-    ResetServerApplicationConfigResult,
-)
+from data.guild_applications.types import RemoveApplicationGuildResult, ResetServerApplicationConfigResult
+from domain.guild_applications.models import GuildApplicationKey
 
 
 def _evict_guild_removed_applications(

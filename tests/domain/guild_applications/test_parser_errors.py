@@ -1,6 +1,6 @@
 import pytest
 
-from services.guild_applications.parser_errors import (
+from domain.guild_applications.parser_errors import (
     AnswerLengthViolation,
     AnswerParseError,
     AnswerParseErrorCode,

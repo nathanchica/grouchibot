@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, MagicMock
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.guild_applications import executors
-from data.guild_applications.constants import ACTIVE_GUILD_APPLICATION_STATUSES, GuildApplicationStatus
-from data.guild_applications.types import GuildApplicationKey, GuildApplicationStatusCounts
+from domain.guild_applications.constants import ACTIVE_GUILD_APPLICATION_STATUSES, GuildApplicationStatus
+from domain.guild_applications.models import GuildApplicationKey, GuildApplicationStatusCounts
 from tests.data.helpers import compile_pg
 
 

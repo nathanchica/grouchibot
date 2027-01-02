@@ -26,8 +26,8 @@ from data.classicrank.models import (
     ClassicRankDailyHistoryRecord,
     DailyLevelupPostRecord,
 )
-from data.classicrank.types import ClassicRankCharacter
 from data.classicrank.validators import ValidatedClassicRankCharacterUpsert
+from domain.classicrank.models import ClassicRankCharacter
 from tests.data.helpers import compile_pg
 
 
@@ -646,7 +646,6 @@ async def test_insert_daily_levelup_post_row_compiles_on_conflict_do_nothing():
 
 
 async def test_guild_executors_compile_expected_postgres_sql():
-    from data.classicrank.constants import ClassicRankGuildSnapshotKind
     from data.classicrank.executors import (
         insert_classicrank_guild_roster_snapshot_row,
         replace_classicrank_guild_roster_members,
@@ -660,12 +659,9 @@ async def test_guild_executors_compile_expected_postgres_sql():
         ClassicRankGuildRecord,
         ClassicRankGuildRosterSnapshotRecord,
     )
-    from data.classicrank.types import (
-        ClassicRankGuild,
-        ClassicRankGuildPower,
-        ClassicRankGuildRosterMember,
-    )
     from data.classicrank.validators import ValidatedClassicRankGuildUpsert
+    from domain.classicrank.constants import ClassicRankGuildSnapshotKind
+    from domain.classicrank.models import ClassicRankGuild, ClassicRankGuildPower, ClassicRankGuildRosterMember
 
     session = _mock_session()
     curr_time = datetime(2026, 12, 22, 0, 5, 0, tzinfo=UTC)
@@ -745,7 +741,7 @@ async def test_guild_executors_compile_expected_postgres_sql():
     assert session.execute.await_count == 1
 
     # Rosters exceeding CLASSICRANK_UPSERT_BATCH_SIZE (500) chunk inserts after the initial delete.
-    from data.classicrank.constants import CLASSICRANK_UPSERT_BATCH_SIZE
+    from data.classicrank.executors import CLASSICRANK_UPSERT_BATCH_SIZE
 
     large_roster = [
         ValidatedClassicRankGuildRosterMemberUpsert(name=f"Member{i}", world="windia")

@@ -3,7 +3,7 @@ from typing import Final
 
 import discord
 
-from data.classicrank.constants import CLASSICRANK_JOB_FAMILIES
+from domain.classicrank.constants import CLASSICRANK_JOB_FAMILIES
 from services.user_characters.types import ServerCharactersSnapshot
 from utils.perms import has_role
 from utils.text import normalize_single_line

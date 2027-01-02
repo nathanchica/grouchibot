@@ -6,6 +6,7 @@ import discord
 import pytest
 from PIL import Image
 
+from domain.daily_levelup.models import DailyLevelUpRow
 from tests.views.helpers import rgba_pixel
 from views.card_image import (
     COLOR_CARD_HEADER_BG,
@@ -31,7 +32,6 @@ from views.classicrank.levelup_image import (
     DAILY_LEVELUP_TWO_COL_IMAGE_WIDTH,
     DAILY_LEVELUP_TWO_COL_ROW_HEIGHT,
     DailyLevelUpAccentEdge,
-    DailyLevelUpRow,
     build_daily_levelup_filename,
     build_daily_levelup_image_file,
     clear_levelup_image_caches,

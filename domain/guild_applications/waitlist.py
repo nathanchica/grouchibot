@@ -5,22 +5,32 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from services.guild_applications.waitlist_errors import WaitlistError
+from domain.guild_applications.constants import (
+    GUILD_APPLICATIONS_MAX_WAITLIST_SIZE,
+    MAX_LIVE_THREAD_POSITION_UPDATES,
+    GuildApplicationStatus,
+)
+from domain.guild_applications.models import WaitlistEntry, WaitlistPositionRow, WaitlistPositionShift
+from domain.guild_applications.waitlist_errors import WaitlistError
 from utils.text import normalize_single_line
 from utils.validation import is_strict_int, require_non_negative_int, require_positive_int, require_strict_int
-
-MAX_WAITLIST_SIZE: Final[int] = 100
-MAX_LIVE_THREAD_POSITION_UPDATES: Final[int] = 25
 
 _MIN_WAITLIST_POSITION: Final[int] = 1
 # Cap parsed digits for int_max_str_digits safety and to keep error context values bounded for display.
 _MAX_PARSED_POSITION_DIGITS: Final[int] = 12
 _WAITLIST_POSITION_RE: Final[re.Pattern[str]] = re.compile(r"^(?:#([0-9]+)|(-?[0-9]+))$")
+_WAITLIST_UPDATE_ROW_TYPES: Final[tuple[type[object], ...]] = (
+    WaitlistPositionShift,
+    WaitlistEntry,
+    WaitlistPositionRow,
+)
+
+type WaitlistUpdateRow = WaitlistPositionShift | WaitlistEntry | WaitlistPositionRow
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitlistEntry:
-    """Single application entry with its 1-based waitlist position."""
+class WaitlistSlot:
+    """Single application slot with its 1-based waitlist position."""
 
     application_id: int
     position: int
@@ -51,8 +61,8 @@ class WaitlistDiff:
     """Summarizes waitlist rank shifts, additions, removals, and live thread update eligibility."""
 
     changes: tuple[WaitlistPositionChange, ...]
-    added: tuple[WaitlistEntry, ...]
-    removed: tuple[WaitlistEntry, ...]
+    added: tuple[WaitlistSlot, ...]
+    removed: tuple[WaitlistSlot, ...]
     previous_total: int
     new_total: int
     live_update_threshold: int = MAX_LIVE_THREAD_POSITION_UPDATES
@@ -102,8 +112,8 @@ class WaitlistDiff:
 class WaitlistAppendResult:
     """Result of appending a new application to the end of a waitlist."""
 
-    added_entry: WaitlistEntry
-    entries: tuple[WaitlistEntry, ...]
+    added_entry: WaitlistSlot
+    entries: tuple[WaitlistSlot, ...]
     diff: WaitlistDiff
 
     @property
@@ -119,7 +129,7 @@ class WaitlistReorderResult:
     application_id: int
     old_position: int
     new_position: int
-    entries: tuple[WaitlistEntry, ...]
+    entries: tuple[WaitlistSlot, ...]
     diff: WaitlistDiff
 
     @property
@@ -132,8 +142,8 @@ class WaitlistReorderResult:
 class WaitlistRemovalResult:
     """Result of removing a waitlisted application and compacting remaining positions."""
 
-    removed_entry: WaitlistEntry
-    entries: tuple[WaitlistEntry, ...]
+    removed_entry: WaitlistSlot
+    entries: tuple[WaitlistSlot, ...]
     diff: WaitlistDiff
 
 
@@ -141,17 +151,17 @@ class WaitlistRemovalResult:
 class WaitlistCompactionResult:
     """Result of compacting a potentially gapped waitlist snapshot to contiguous positions 1..N."""
 
-    entries: tuple[WaitlistEntry, ...]
+    entries: tuple[WaitlistSlot, ...]
     diff: WaitlistDiff
 
 
 def _validate_waitlist_snapshot(
     *,
-    entries: Sequence[WaitlistEntry],
+    entries: Sequence[WaitlistSlot],
     require_contiguous: bool,
     max_size: int | None,
-) -> tuple[WaitlistEntry, ...]:
-    """Validates uniqueness, optional capacity, and optional 1..N contiguity, returning position-sorted entries."""
+) -> tuple[WaitlistSlot, ...]:
+    """Validates uniqueness, optional capacity, and optional 1..N contiguity, returning position-sorted slots."""
     # Phase 1: Check optional size ceiling before scanning individual rows.
     if max_size is not None and len(entries) > max_size:
         raise ValueError(f"entries length {len(entries)} exceeds max_size {max_size}")
@@ -178,8 +188,8 @@ def _validate_waitlist_snapshot(
 
 def _build_waitlist_diff(
     *,
-    before: tuple[WaitlistEntry, ...],
-    after: tuple[WaitlistEntry, ...],
+    before: tuple[WaitlistSlot, ...],
+    after: tuple[WaitlistSlot, ...],
     live_update_threshold: int,
 ) -> WaitlistDiff:
     """Computes added, removed, and shifted waitlist entries between two sorted snapshots."""
@@ -210,14 +220,60 @@ def _build_waitlist_diff(
     )
 
 
+def _is_non_string_sequence(*, value: object) -> bool:
+    """Returns True when `value` is a `Sequence` other than `str`, `bytes`, `bytearray`, or `memoryview`."""
+    return not isinstance(value, str | bytes | bytearray | memoryview) and isinstance(value, Sequence)
+
+
+def _is_waitlist_update_row(*, value: object) -> bool:
+    """Returns True when `value` is one of the supported waitlist row dataclasses."""
+    return isinstance(value, _WAITLIST_UPDATE_ROW_TYPES)
+
+
+def select_pending_waitlist_thread_updates[RowT: WaitlistUpdateRow](
+    *,
+    rows: Sequence[RowT],
+    live_update_threshold: int = MAX_LIVE_THREAD_POSITION_UPDATES,
+) -> tuple[RowT, ...]:
+    """Filters waitlist rows to `WAITLIST_PENDING` in order before applying the live-thread update cap."""
+    # Phase 1: Validate threshold and container type (rejecting text/bytes-like sequences up front).
+    require_non_negative_int(value=live_update_threshold, name="live_update_threshold")
+    if not _is_non_string_sequence(value=rows):
+        raise ValueError("rows must be a sequence of waitlist row models")
+
+    # Phase 2: Validate element types and unique application IDs, collecting pending rows in order.
+    seen_application_ids: set[int] = set()
+    pending_rows: list[RowT] = []
+    for row in rows:
+        if not _is_waitlist_update_row(value=row):
+            raise ValueError(
+                "rows entries must be WaitlistPositionShift, WaitlistEntry, or WaitlistPositionRow instances"
+            )
+        if row.application_id in seen_application_ids:
+            raise ValueError(f"rows contains duplicate application_id {row.application_id}")
+        seen_application_ids.add(row.application_id)
+        if row.status is GuildApplicationStatus.WAITLIST_PENDING:
+            pending_rows.append(row)
+
+    # Phase 3: Enforce the live-update threshold strictly against the filtered pending count.
+    if 0 < len(pending_rows) <= live_update_threshold:
+        return tuple(pending_rows)
+    return ()
+
+
 def parse_waitlist_position(*, raw_position: str, waitlist_size: int | None = None) -> int:
     """Parses and range-checks a user-entered waitlist position string (e.g. `2` or `#2`)."""
     # Phase 1: Validate the optional waitlist size ceiling used as the upper range bound.
     if waitlist_size is not None and (
-        not is_strict_int(waitlist_size) or waitlist_size < _MIN_WAITLIST_POSITION or waitlist_size > MAX_WAITLIST_SIZE
+        not is_strict_int(waitlist_size)
+        or waitlist_size < _MIN_WAITLIST_POSITION
+        or waitlist_size > GUILD_APPLICATIONS_MAX_WAITLIST_SIZE
     ):
-        raise ValueError(f"waitlist_size must be an integer between {_MIN_WAITLIST_POSITION} and {MAX_WAITLIST_SIZE}")
-    upper_bound = MAX_WAITLIST_SIZE if waitlist_size is None else waitlist_size
+        raise ValueError(
+            f"waitlist_size must be an integer between {_MIN_WAITLIST_POSITION} "
+            f"and {GUILD_APPLICATIONS_MAX_WAITLIST_SIZE}"
+        )
+    upper_bound = GUILD_APPLICATIONS_MAX_WAITLIST_SIZE if waitlist_size is None else waitlist_size
 
     # Phase 2: Normalize whitespace and match either `#<digits>` or an optional-sign integer.
     normalized = normalize_single_line(text=raw_position)
@@ -230,8 +286,21 @@ def parse_waitlist_position(*, raw_position: str, waitlist_size: int | None = No
             max_position=upper_bound,
         )
 
-    # Phase 3: Convert digits without risking int_max_str_digits errors, then enforce bounds.
-    raw_digits = match.group(1) if match.group(1) is not None else match.group(2)
+    # Phase 3: Narrow matched regex groups for strict typing, convert digits safely, and enforce bounds.
+    hash_digits: str | None = match.group(1)
+    signed_digits: str | None = match.group(2)
+    if hash_digits is not None:
+        raw_digits = hash_digits
+    elif signed_digits is not None:
+        raw_digits = signed_digits
+    else:
+        raise WaitlistError.invalid_position(
+            raw_position=raw_position,
+            waitlist_size=waitlist_size,
+            min_position=_MIN_WAITLIST_POSITION,
+            max_position=upper_bound,
+        )
+
     is_negative = raw_digits.startswith("-")
     unsigned_digits = raw_digits[1:] if is_negative else raw_digits
     significant_digits = unsigned_digits.lstrip("0")
@@ -262,8 +331,8 @@ def parse_waitlist_position(*, raw_position: str, waitlist_size: int | None = No
 
 def calculate_waitlist_diff(
     *,
-    before: Sequence[WaitlistEntry],
-    after: Sequence[WaitlistEntry],
+    before: Sequence[WaitlistSlot],
+    after: Sequence[WaitlistSlot],
     live_update_threshold: int = MAX_LIVE_THREAD_POSITION_UPDATES,
 ) -> WaitlistDiff:
     """Calculates added, removed, and shifted waitlist positions between two snapshots."""
@@ -279,14 +348,20 @@ def calculate_waitlist_diff(
 
 def append_to_waitlist(
     *,
-    entries: Sequence[WaitlistEntry],
+    entries: Sequence[WaitlistSlot],
     application_id: int,
-    max_size: int = MAX_WAITLIST_SIZE,
+    max_size: int = GUILD_APPLICATIONS_MAX_WAITLIST_SIZE,
 ) -> WaitlistAppendResult:
     """Appends an application to the end of a contiguous waitlist if not already present or full."""
     # Phase 1: Validate inputs and current waitlist integrity.
-    if not is_strict_int(max_size) or max_size < _MIN_WAITLIST_POSITION or max_size > MAX_WAITLIST_SIZE:
-        raise ValueError(f"max_size must be an integer between {_MIN_WAITLIST_POSITION} and {MAX_WAITLIST_SIZE}")
+    if (
+        not is_strict_int(max_size)
+        or max_size < _MIN_WAITLIST_POSITION
+        or max_size > GUILD_APPLICATIONS_MAX_WAITLIST_SIZE
+    ):
+        raise ValueError(
+            f"max_size must be an integer between {_MIN_WAITLIST_POSITION} and {GUILD_APPLICATIONS_MAX_WAITLIST_SIZE}"
+        )
     require_positive_int(value=application_id, name="application_id")
     sorted_before = _validate_waitlist_snapshot(entries=entries, require_contiguous=True, max_size=max_size)
 
@@ -306,7 +381,7 @@ def append_to_waitlist(
         )
 
     # Phase 3: Append at position N + 1 and compute the diff.
-    added_entry = WaitlistEntry(
+    added_entry = WaitlistSlot(
         application_id=application_id,
         position=len(sorted_before) + 1,
     )
@@ -325,7 +400,7 @@ def append_to_waitlist(
 
 def reorder_waitlist(
     *,
-    entries: Sequence[WaitlistEntry],
+    entries: Sequence[WaitlistSlot],
     application_id: int,
     target_position: int,
     live_update_threshold: int = MAX_LIVE_THREAD_POSITION_UPDATES,
@@ -338,7 +413,7 @@ def reorder_waitlist(
     sorted_before = _validate_waitlist_snapshot(
         entries=entries,
         require_contiguous=True,
-        max_size=MAX_WAITLIST_SIZE,
+        max_size=GUILD_APPLICATIONS_MAX_WAITLIST_SIZE,
     )
 
     # Phase 2: Check membership before target bounds so missing IDs always report not-waitlisted.
@@ -378,7 +453,7 @@ def reorder_waitlist(
     moved_id = ordered_ids.pop(current_entry.position - 1)
     ordered_ids.insert(target_position - 1, moved_id)
     sorted_after = tuple(
-        WaitlistEntry(application_id=app_id, position=position)
+        WaitlistSlot(application_id=app_id, position=position)
         for position, app_id in enumerate(ordered_ids, start=_MIN_WAITLIST_POSITION)
     )
     diff = _build_waitlist_diff(
@@ -397,7 +472,7 @@ def reorder_waitlist(
 
 def remove_from_waitlist(
     *,
-    entries: Sequence[WaitlistEntry],
+    entries: Sequence[WaitlistSlot],
     application_id: int,
     live_update_threshold: int = MAX_LIVE_THREAD_POSITION_UPDATES,
 ) -> WaitlistRemovalResult:
@@ -408,7 +483,7 @@ def remove_from_waitlist(
     sorted_before = _validate_waitlist_snapshot(
         entries=entries,
         require_contiguous=True,
-        max_size=MAX_WAITLIST_SIZE,
+        max_size=GUILD_APPLICATIONS_MAX_WAITLIST_SIZE,
     )
 
     # Phase 2: Ensure the target application is currently on the waitlist.
@@ -422,7 +497,7 @@ def remove_from_waitlist(
     # Phase 3: Remove the entry, compact remaining rows to 1..(N-1), and compute shifted entries.
     remaining_ids = [entry.application_id for entry in sorted_before if entry.application_id != application_id]
     sorted_after = tuple(
-        WaitlistEntry(application_id=app_id, position=position)
+        WaitlistSlot(application_id=app_id, position=position)
         for position, app_id in enumerate(remaining_ids, start=_MIN_WAITLIST_POSITION)
     )
     diff = _build_waitlist_diff(
@@ -439,7 +514,7 @@ def remove_from_waitlist(
 
 def compact_waitlist(
     *,
-    entries: Sequence[WaitlistEntry],
+    entries: Sequence[WaitlistSlot],
     live_update_threshold: int = MAX_LIVE_THREAD_POSITION_UPDATES,
 ) -> WaitlistCompactionResult:
     """Renumbers a potentially gapped waitlist snapshot in ascending position order to 1..N."""
@@ -447,10 +522,10 @@ def compact_waitlist(
     sorted_before = _validate_waitlist_snapshot(
         entries=entries,
         require_contiguous=False,
-        max_size=MAX_WAITLIST_SIZE,
+        max_size=GUILD_APPLICATIONS_MAX_WAITLIST_SIZE,
     )
     sorted_after = tuple(
-        WaitlistEntry(application_id=entry.application_id, position=position)
+        WaitlistSlot(application_id=entry.application_id, position=position)
         for position, entry in enumerate(sorted_before, start=_MIN_WAITLIST_POSITION)
     )
     diff = _build_waitlist_diff(

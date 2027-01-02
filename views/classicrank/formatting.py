@@ -1,7 +1,10 @@
 from datetime import datetime
+from typing import Final
 
-from services.classicrank.constants import CLASSICRANK_SITE_URL
+from domain.classicrank.constants import CLASSICRANK_SITE_URL
 from utils.validation import ensure_utc_datetime
+
+CLASSICRANK_LIST_SOURCE_FOOTER: Final[str] = f"-# Character info source: [ClassicRank]({CLASSICRANK_SITE_URL})"
 
 
 def format_classicrank_source_footer(*, timestamp: datetime, include_time: bool = True) -> str:

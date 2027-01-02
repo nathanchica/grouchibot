@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from data.guild_applications import executors
-from data.guild_applications.constants import GuildApplicationStatus
 from data.guild_applications.mutations import (
     clear_removal_card_cleanup,
     clear_removal_thread_cleanup,
@@ -17,6 +16,7 @@ from data.guild_applications.mutations import (
     update_application_card_delivery,
     update_application_thread_messages,
 )
+from domain.guild_applications.constants import GuildApplicationStatus
 from tests.data.guild_applications.application_mutations.helpers import NOW, make_app
 
 

@@ -16,12 +16,6 @@ from data.guild_applications.application_mutations.common import (
     run_application_transaction,
     sync_indexes_for_application,
 )
-from data.guild_applications.constants import (
-    RESOLVED_DECISION_GUILD_APPLICATION_STATUSES,
-    SUBMITTED_ACTIVE_GUILD_APPLICATION_STATUSES,
-    TERMINAL_GUILD_APPLICATION_STATUSES,
-    GuildApplicationStatus,
-)
 from data.guild_applications.errors import GuildApplicationThreadAlreadyAssignedError
 from data.guild_applications.models import GuildApplication
 from data.guild_applications.mutation_validators import (
@@ -32,6 +26,12 @@ from data.guild_applications.mutation_validators import (
     RecoverApplicationThreadInput,
 )
 from data.guild_applications.types import AttachDecisionThreadResult
+from domain.guild_applications.constants import (
+    RESOLVED_DECISION_GUILD_APPLICATION_STATUSES,
+    SUBMITTED_ACTIVE_GUILD_APPLICATION_STATUSES,
+    TERMINAL_GUILD_APPLICATION_STATUSES,
+    GuildApplicationStatus,
+)
 from utils.types import UNSET, UnsetType
 
 

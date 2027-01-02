@@ -2,10 +2,7 @@ from sqlalchemy import BigInteger, Boolean, CheckConstraint, ForeignKey, Identit
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from data.common.models import Base, CreatedAtMixin, OptionalSnowflake, TimestampMixin
-from data.daily_levelup.constants import (
-    DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
-    DEFAULT_DAILY_LEVELUP_SHOW_STREAKS,
-)
+from domain.daily_levelup.constants import DAILY_LEVELUP_MESSAGE_MAX_LENGTH, DEFAULT_DAILY_LEVELUP_SHOW_STREAKS
 
 
 class ServerDailyLevelupConfig(TimestampMixin, Base):

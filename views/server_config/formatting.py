@@ -3,11 +3,11 @@ from typing import Final, assert_never
 
 import discord
 
-from data.classicrank.constants import CLASSICRANK_GUILD_NAME_MAX_LENGTH
-from data.daily_levelup.constants import DAILY_LEVELUP_MAX_ALLOWED_ROLES, DAILY_LEVELUP_MESSAGE_MAX_LENGTH
-from data.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS
 from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.server_config.models import ServerConfig
+from domain.classicrank.constants import CLASSICRANK_GUILD_NAME_MAX_LENGTH
+from domain.daily_levelup.constants import DAILY_LEVELUP_MAX_ALLOWED_ROLES, DAILY_LEVELUP_MESSAGE_MAX_LENGTH
+from domain.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS
 from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
 from utils.discord_text import escape_discord_text
 

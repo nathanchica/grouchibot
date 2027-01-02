@@ -5,16 +5,6 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
 
-from data.guild_applications.constants import (
-    GUILD_APPLICATION_ADMIN_NOTE_MAX_LENGTH,
-    GUILD_APPLICATION_DESCRIPTION_MAX_LENGTH,
-    GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH,
-    GUILD_APPLICATION_QUESTION_PROMPT_MAX_LENGTH,
-    GUILD_APPLICATION_WAITLIST_NOTE_MAX_LENGTH,
-    GuildApplicationDraftStep,
-    GuildApplicationResolutionReason,
-    GuildApplicationStatus,
-)
 from data.guild_applications.mutation_validators import (
     AcceptGuildApplicationInput,
     AttachWaitlistChatThreadInput,
@@ -36,6 +26,16 @@ from data.guild_applications.mutation_validators import (
     UpdateDraftProgressInput,
     UpdateServerApplicationConfigInput,
     UpdateSubmittedAnswersInput,
+)
+from domain.guild_applications.constants import (
+    GUILD_APPLICATION_ADMIN_NOTE_MAX_LENGTH,
+    GUILD_APPLICATION_DESCRIPTION_MAX_LENGTH,
+    GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH,
+    GUILD_APPLICATION_QUESTION_PROMPT_MAX_LENGTH,
+    GUILD_APPLICATION_WAITLIST_NOTE_MAX_LENGTH,
+    GuildApplicationDraftStep,
+    GuildApplicationResolutionReason,
+    GuildApplicationStatus,
 )
 from utils.constants import MAX_BIGINT
 from utils.types import UNSET

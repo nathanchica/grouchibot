@@ -8,18 +8,18 @@ import pytest
 from data.classicrank.models import ClassicRankDailyHistoryRecord
 from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevelupRole
 from data.user_characters.models import UserCharacter
-from services.classicrank import scheduler
-from services.classicrank.daily_levelups import (
+from domain.classicrank.errors import ClassicRankError
+from domain.daily_levelup.models import (
     DailyHistoryCaptureResult,
-    DailyLevelupPostResult,
+    DailyLevelupPassStatus,
     DailyLevelupPostStatus,
+    UnrecordedDailyLevelupPost,
 )
-from services.classicrank.errors import ClassicRankError
+from services.classicrank import scheduler
+from services.classicrank.daily_levelup_types import DailyLevelupPostResult
 from services.classicrank.scheduler import (
     DAILY_LEVELUP_GRACE_WINDOW,
     DAILY_LEVELUP_RETRY_BACKOFF_SECONDS,
-    DailyLevelupPassStatus,
-    UnrecordedDailyLevelupPost,
     compute_daily_levelup_sleep_seconds,
     is_within_daily_levelup_grace_window,
     run_daily_levelup_loop,

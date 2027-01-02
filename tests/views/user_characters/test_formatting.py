@@ -4,17 +4,13 @@ from typing import Any
 
 import pytest
 
-from data.classicrank.types import ClassicRankCharacter
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
-from services.classicrank.constants import (
-    CLASSICRANK_CHARACTER_NAME_MAX_LENGTH,
-    CLASSICRANK_LIST_SOURCE_FOOTER,
-    CLASSICRANK_SITE_URL,
-)
-from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode, ClassicRankErrorContext
-from services.classicrank.types import (
+from domain.classicrank.constants import CLASSICRANK_CHARACTER_NAME_MAX_LENGTH, CLASSICRANK_SITE_URL
+from domain.classicrank.errors import ClassicRankError, ClassicRankErrorCode, ClassicRankErrorContext
+from domain.classicrank.models import (
     ClassicRankBatchLookupResult,
+    ClassicRankCharacter,
     ClassicRankLookupResult,
     ClassicRankLookupSource,
 )
@@ -35,6 +31,7 @@ from services.user_characters.types import (
     UserCharactersSnapshot,
 )
 from utils.constants import GUILD_ONLY_ERROR
+from views.classicrank.formatting import CLASSICRANK_LIST_SOURCE_FOOTER
 from views.roster import ROSTER_INDEX_PAD_CHAR, CharacterRosterEntry
 from views.user_characters.formatting import (
     CHARACTER_NOT_REGISTERED_MESSAGE,

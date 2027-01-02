@@ -11,6 +11,14 @@ from data.common.errors import DatabaseUnavailableError
 from data.metrics.constants import MetricOutcome
 from data.server_config.constants import EmbedColor
 from data.user_characters.models import UserCharacter
+from domain.classicrank.constants import CLASSICRANK_SITE_URL
+from domain.classicrank.errors import ClassicRankError
+from domain.classicrank.models import (
+    ClassicRankBatchLookupResult,
+    ClassicRankCharacter,
+    ClassicRankLookupResult,
+    ClassicRankLookupSource,
+)
 from domain.errors import AdminPermissionError
 from handlers.common import get_command_metric_outcome
 from handlers.user_characters.slash import (
@@ -22,14 +30,6 @@ from handlers.user_characters.slash import (
     handle_slash_characters_view,
     handle_slash_characters_view_autocomplete,
     handle_slash_characters_who,
-)
-from services.classicrank.constants import CLASSICRANK_SITE_URL
-from services.classicrank.errors import ClassicRankError
-from services.classicrank.types import (
-    ClassicRankBatchLookupResult,
-    ClassicRankCharacter,
-    ClassicRankLookupResult,
-    ClassicRankLookupSource,
 )
 from services.context import GuildContext
 from services.user_characters.errors import UserCharactersError

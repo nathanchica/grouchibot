@@ -1,28 +1,28 @@
 """Pure template, nickname, thread-name, and transcript utilities for guild applications."""
 
-import io
 import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Final
 
-from services.guild_applications.template_errors import PreferredNameError
+from domain.guild_applications.constants import (
+    DISCORD_THREAD_NAME_MAX_LENGTH,
+    GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH,
+    GUILD_APPLICATION_TRANSCRIPT_FILENAME_MAX_LENGTH,
+)
+from domain.guild_applications.template_errors import PreferredNameError
 from utils.text import clean_multiline, has_visible_chars, normalize_multiline, normalize_single_line
-from utils.validation import is_datetime, require_non_negative_int, require_positive_int
+from utils.validation import ensure_utc_datetime, is_datetime, require_non_negative_int, require_positive_int
 
-MAX_TEMPLATE_LENGTH: Final[int] = 1_000
 DEFAULT_WELCOME_TEMPLATE: Final[str] = "Welcome to {guild}, {user}!"
 DEFAULT_REJECTION_TEMPLATE: Final[str] = (
     "Thank you for applying to {guild}. Unfortunately, your application was not accepted at this time."
 )
 PREFERRED_NAME_MIN_LENGTH: Final[int] = 1
-PREFERRED_NAME_MAX_LENGTH: Final[int] = 17
 DISCORD_NICKNAME_MAX_LENGTH: Final[int] = 32
 NICKNAME_SEPARATOR: Final[str] = " | "
-DISCORD_THREAD_NAME_MAX_LENGTH: Final[int] = 100
-MAX_TRANSCRIPT_FILENAME_LENGTH: Final[int] = 100
 
 _PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(r"\{(user|guild|character|preferred_name)\}")
 _THREAD_SLUG_DISALLOWED_RE: Final[re.Pattern[str]] = re.compile(r"[^a-z0-9]+")
@@ -98,9 +98,7 @@ def _to_utc(*, timestamp: datetime, field_name: str) -> datetime:
     """Validates a datetime object (not a date) and converts it to UTC."""
     if not is_datetime(timestamp):
         raise ValueError(f"{field_name} must be a datetime")
-    if timestamp.tzinfo is None:
-        return timestamp.replace(tzinfo=UTC)
-    return timestamp.astimezone(UTC)
+    return ensure_utc_datetime(timestamp)
 
 
 def _resolve_template_values(*, context: TemplateContext) -> dict[str, str | None]:
@@ -328,13 +326,13 @@ def normalize_preferred_name(*, raw_name: str) -> str:
     if normalized is None:
         raise PreferredNameError.empty(
             min_length=PREFERRED_NAME_MIN_LENGTH,
-            max_length=PREFERRED_NAME_MAX_LENGTH,
+            max_length=GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH,
         )
-    if len(normalized) > PREFERRED_NAME_MAX_LENGTH:
+    if len(normalized) > GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH:
         raise PreferredNameError.too_long(
             actual_length=len(normalized),
             min_length=PREFERRED_NAME_MIN_LENGTH,
-            max_length=PREFERRED_NAME_MAX_LENGTH,
+            max_length=GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH,
         )
     return normalized
 
@@ -415,7 +413,7 @@ def build_transcript_filename(
     fitted_user, fitted_guild = _fit_two_parts(
         first=user_part,
         second=guild_part,
-        max_combined=MAX_TRANSCRIPT_FILENAME_LENGTH - len(suffix) - 1,
+        max_combined=GUILD_APPLICATION_TRANSCRIPT_FILENAME_MAX_LENGTH - len(suffix) - 1,
         strip_chars="._-",
     )
     return f"{fitted_user}-{fitted_guild}{suffix}"
@@ -515,13 +513,10 @@ def render_transcript_text(
     return "\n".join(lines) + "\n"
 
 
-def build_transcript_buffer(
+def encode_transcript_bytes(
     *,
     metadata: TranscriptMetadata,
     entries: Sequence[TranscriptQuestionAnswer],
-) -> io.BytesIO:
-    """Encodes a rendered application transcript into an in-memory UTF-8 `BytesIO` buffer."""
-    text = render_transcript_text(metadata=metadata, entries=entries)
-    buffer = io.BytesIO(text.encode("utf-8"))
-    buffer.seek(0)
-    return buffer
+) -> bytes:
+    """Encodes a rendered application transcript as UTF-8 bytes."""
+    return render_transcript_text(metadata=metadata, entries=entries).encode("utf-8")

@@ -5,10 +5,10 @@ from typing import Final
 
 import discord
 
+from domain.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from domain.classicrank.models import ClassicRankLookupResult
+from domain.classicrank.normalization import normalize_classicrank_lookup_name
 from services.classicrank.actions import lookup_classicrank_character
-from services.classicrank.client import normalize_classicrank_lookup_name
-from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
-from services.classicrank.types import ClassicRankLookupResult
 from utils.constants import GENERIC_ERROR
 from utils.interactions import DeferredNoticeMode, send_ephemeral_followup_notice
 from views.context import ViewContextMixin

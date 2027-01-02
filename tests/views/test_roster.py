@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from data.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
+from domain.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
 from services.common import BlockedRoleRestriction, TimeoutRestriction
 from utils.constants import BOT_ACCESS_DENIED_ERROR
 from views import interaction_auth

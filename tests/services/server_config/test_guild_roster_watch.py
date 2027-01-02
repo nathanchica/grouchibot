@@ -6,22 +6,21 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
-from data.classicrank.constants import CLASSICRANK_GUILD_NAME_MAX_LENGTH
-from data.classicrank.types import ClassicRankGuild, ClassicRankGuildRosterMember
 from data.common.errors import DuplicateRecordError, GuildRosterWatchCapacityError
-from data.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS
-from services.classicrank.constants import CLASSICRANK_GUILD_CLOSE_MATCHES_MAX
-from services.classicrank.errors import ClassicRankError
-from services.classicrank.types import ClassicRankGuildSearchResult
+from domain.classicrank.constants import CLASSICRANK_GUILD_CLOSE_MATCHES_MAX, CLASSICRANK_GUILD_NAME_MAX_LENGTH
+from domain.classicrank.errors import ClassicRankError
+from domain.classicrank.models import ClassicRankGuild, ClassicRankGuildRosterMember, ClassicRankGuildSearchResult
+from domain.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS, GuildRosterWatchConfigStatus
+from domain.guild_roster_watch.models import (
+    FoundWatchedGuildRegistration,
+    NotFoundWatchedGuildRegistration,
+    UnavailableWatchedGuildRegistration,
+)
 from services.context import GuildContext
 from services.server_config import common as common_service
 from services.server_config import guild_roster_watch as service
 from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
 from services.server_config.guild_roster_watch import (
-    FoundWatchedGuildRegistration,
-    GuildRosterWatchConfigStatus,
-    NotFoundWatchedGuildRegistration,
-    UnavailableWatchedGuildRegistration,
     confirm_register_watched_guild,
     ensure_guild_roster_watch_enabled,
     get_guild_roster_watch_missing_channel_permissions,

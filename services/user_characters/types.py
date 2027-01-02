@@ -1,9 +1,8 @@
 from dataclasses import dataclass
 
-from data.classicrank.types import ClassicRankCharacter
 from data.user_characters.constants import USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
-from services.classicrank.types import ClassicRankBatchLookupResult, ClassicRankLookupResult
+from domain.classicrank.models import ClassicRankBatchLookupResult, ClassicRankCharacter, ClassicRankLookupResult
 
 
 @dataclass(frozen=True, slots=True)
