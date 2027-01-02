@@ -13,6 +13,7 @@ from data.rotation_v2.types import (
     RotationSlotAutocompleteEntry,
     RotationTeamAutocompleteEntry,
 )
+from domain.errors import AdminPermissionError
 from handlers.rotation_v2 import common as common_mod
 from handlers.rotation_v2.common import (
     execute_bound_rotation_command,
@@ -27,7 +28,6 @@ from handlers.rotation_v2.common import (
     send_deferred_ephemeral_embed,
 )
 from handlers.rotation_v2.validation import RotationDiscordValidationError
-from services.errors import AdminPermissionError
 from services.rotation_v2.common import RotationActor
 from services.rotation_v2.errors import RotationV2ServiceError
 from tests.handlers.rotation_v2.helpers import make_binding, make_interaction, make_rotation

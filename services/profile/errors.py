@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal, Self
 
-from services.errors import ServiceError
+from domain.errors import DomainError
 
 ProfileImageField = Literal["avatar", "banner"]
 
@@ -33,7 +33,7 @@ class ProfileErrorContext:
     max_bytes: int | None = None
 
 
-class ProfileError(ServiceError[ProfileErrorCode, ProfileErrorContext]):
+class ProfileError(DomainError[ProfileErrorCode, ProfileErrorContext]):
     """Validation exception for profile command arguments and attachments."""
 
     @classmethod

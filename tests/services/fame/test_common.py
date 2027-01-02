@@ -9,8 +9,8 @@ import pytest
 from data.fame.constants import FameSource
 from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
 from data.server_config.constants import EmbedColor
+from domain.errors import CommonErrorCode
 from services.context import GuildContext
-from services.errors import CommonErrorCode
 from services.fame.common import (
     DEFAULT_FAME_JOIN_EMOJI,
     MENTION_DROP_FAME,

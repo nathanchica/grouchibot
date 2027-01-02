@@ -5,7 +5,7 @@ from typing import Literal
 import discord
 from discord.ext import commands
 
-from data.common.errors import DuplicateRecordError
+from data.common.errors import DuplicateRecordError, is_database_error
 from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
 from data.fame.mutations import decrement_users_fame, increment_users_fame
 from data.fame.queries import has_fame_transaction
@@ -13,7 +13,6 @@ from data.fame.types import UserFameTotalsPage
 from data.fame.validators import build_mention_idempotency_key
 from services.common import resolve_now
 from services.context import GuildContext
-from services.errors import is_database_error
 from services.fame.common import (
     FameActionSpec,
     FameProfileSummary,

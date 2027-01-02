@@ -12,11 +12,11 @@ from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party
 from data.party.types import PartyListEntry, PartyListPage, PartySummary
 from data.server_config.constants import EmbedColor
+from domain.errors import AdminPermissionError
 from handlers.common import get_command_metric_outcome, get_mention_metric_command, is_mention_command_succeeded
 from handlers.party.mention import handle_mention_party
 from services.availability.errors import AvailabilityError, AvailabilityFindTimeReason
 from services.context import GuildContext
-from services.errors import AdminPermissionError
 from services.party.errors import PartyError
 from services.party.types import (
     AddPartyMembersOutcome,
@@ -659,7 +659,7 @@ async def test_handle_mention_party_service_errors_stay_unmarked_and_unexpected_
         await handle_mention_party(bot=bot, context=db_err_ctx, args="list")
     assert is_mention_command_succeeded(context=db_err_ctx) is False
 
-    # Leaked non-PartyError ServiceError is not caught by `except PartyError`.
+    # Leaked non-PartyError DomainError is not caught by `except PartyError`.
     foreign_err_ctx = _make_context()
     with (
         patch("handlers.party.mention.load_server_parties_page", new=AsyncMock(side_effect=AdminPermissionError())),

@@ -5,6 +5,7 @@ import discord
 import pytest
 from discord import app_commands
 
+from data.common.errors import DatabaseUnavailableError
 from data.metrics.constants import MetricOutcome
 from data.server_config.constants import EmbedColor
 from data.user_settings.models import UserSettings
@@ -17,7 +18,6 @@ from handlers.user_settings.slash import (
     handle_slash_settings_view,
 )
 from services.context import GuildContext
-from services.errors import DatabaseUnavailableError
 from services.user_settings.errors import UserSettingsError
 from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResult, UserSettingsSnapshot
 from tests.handlers.helpers import assert_allowed_mentions_none

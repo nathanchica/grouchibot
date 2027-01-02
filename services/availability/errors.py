@@ -4,12 +4,12 @@ from datetime import date
 from enum import StrEnum
 from typing import Final, Literal, Self
 
+from domain.errors import CommonErrorCode, DomainError
 from services.availability.types import (
     MAX_SCHEDULE_INPUT_LENGTH,
     MAX_SCHEDULE_RULES,
     USER_MAX_AVAILABILITY_OVERRIDES,
 )
-from services.errors import CommonErrorCode, ServiceError
 
 
 class AvailabilityParseIssueCode(StrEnum):
@@ -133,7 +133,7 @@ class AvailabilityErrorContext:
 AvailabilityCode = AvailabilityErrorCode | Literal[CommonErrorCode.GUILD_ONLY]
 
 
-class AvailabilityError(ServiceError[AvailabilityCode, AvailabilityErrorContext]):
+class AvailabilityError(DomainError[AvailabilityCode, AvailabilityErrorContext]):
     """Domain and validation exception for availability commands and parsers."""
 
     @classmethod

@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock
 import discord
 import pytest
 
+from data.common.errors import DatabaseUnavailableError
 from data.user_settings.models import UserSettings
-from services.errors import DatabaseUnavailableError
 from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResult, UserSettingsSnapshot
 from tests.views.helpers import defer_auth_ok, make_view_interaction
 from utils.constants import GENERIC_ERROR

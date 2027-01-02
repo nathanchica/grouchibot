@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Self
 
-from services.errors import ServiceError
+from domain.errors import DomainError
 
 
 class PreferredNameErrorCode(StrEnum):
@@ -23,7 +23,7 @@ class PreferredNameErrorContext:
     actual_length: int | None = None
 
 
-class PreferredNameError(ServiceError[PreferredNameErrorCode, PreferredNameErrorContext]):
+class PreferredNameError(DomainError[PreferredNameErrorCode, PreferredNameErrorContext]):
     """Domain validation error raised when a preferred name is empty or exceeds the length cap."""
 
     @classmethod

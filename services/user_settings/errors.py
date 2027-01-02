@@ -1,7 +1,7 @@
 from collections.abc import Iterable
 from typing import Self
 
-from services.errors import ServiceError
+from domain.errors import DomainError
 from utils.timezone import (
     InvalidTimezoneError,
     TimezoneErrorCode,
@@ -9,7 +9,7 @@ from utils.timezone import (
 )
 
 
-class UserSettingsError(ServiceError[TimezoneErrorCode, TimezoneErrorContext]):
+class UserSettingsError(DomainError[TimezoneErrorCode, TimezoneErrorContext]):
     """Domain and validation exception for user settings commands."""
 
     @classmethod

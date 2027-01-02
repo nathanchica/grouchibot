@@ -3,6 +3,7 @@ import logging
 import discord
 
 from data.metrics.constants import MetricOutcome
+from domain.errors import AdminPermissionError
 from handlers.common import (
     mark_command_error_outcome,
     set_command_metric_outcome,
@@ -12,7 +13,6 @@ from services.availability.actions import load_availability_view
 from services.availability.errors import AvailabilityError
 from services.common import authorize_server_admin, get_embed_color
 from services.context import GuildContext
-from services.errors import AdminPermissionError
 from utils.constants import GENERIC_ERROR
 from utils.interactions import (
     edit_original_view,

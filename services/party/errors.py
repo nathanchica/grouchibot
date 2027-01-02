@@ -13,7 +13,7 @@ from data.party.constants import (
     PARTY_MAX_MEMBERS,
     PARTY_NAME_MAX_LENGTH,
 )
-from services.errors import CommonErrorCode, ServiceError
+from domain.errors import CommonErrorCode, DomainError
 from utils.duration import DurationErrorCode, DurationErrorContext
 
 
@@ -107,7 +107,7 @@ PartyCode = PartyErrorCode | DurationErrorCode | Literal[CommonErrorCode.GUILD_O
 PartyContext = PartyErrorContext | DurationErrorContext
 
 
-class PartyError(ServiceError[PartyCode, PartyContext]):
+class PartyError(DomainError[PartyCode, PartyContext]):
     """Domain, validation, and permission exception for the party feature."""
 
     @classmethod

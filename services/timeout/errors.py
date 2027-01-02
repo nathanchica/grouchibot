@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal, Self
 
-from services.errors import ServiceError
+from domain.errors import DomainError
 from utils.duration import (
     DEFAULT_MAX_DURATION_SECONDS,
     DEFAULT_MIN_DURATION_SECONDS,
@@ -40,7 +40,7 @@ TimeoutCode = TimeoutErrorCode | DurationErrorCode
 TimeoutContext = TimeoutErrorContext | DurationErrorContext
 
 
-class TimeoutServiceError(ServiceError[TimeoutCode, TimeoutContext]):
+class TimeoutServiceError(DomainError[TimeoutCode, TimeoutContext]):
     """Domain and validation exception for timeout commands."""
 
     @classmethod

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Self
 
-from services.errors import ServiceError
+from domain.errors import DomainError
 
 
 class AnswerParseErrorCode(StrEnum):
@@ -42,7 +42,7 @@ class AnswerParseErrorContext:
     is_revision: bool = False
 
 
-class AnswerParseError(ServiceError[AnswerParseErrorCode, AnswerParseErrorContext]):
+class AnswerParseError(DomainError[AnswerParseErrorCode, AnswerParseErrorContext]):
     """Domain validation error raised when guild application answers cannot be parsed or merged."""
 
     @classmethod

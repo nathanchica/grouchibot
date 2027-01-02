@@ -8,12 +8,12 @@ from uuid import uuid4
 import discord
 import pytest
 
+from data.common.errors import DatabaseUnavailableError
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party
 from data.party.types import PartyListEntry, PartyListPage, PartyMembersPage, PartySummary
 from services.common import BlockedRoleRestriction, TimeoutRestriction
 from services.context import GuildContext
-from services.errors import DatabaseUnavailableError
 from services.party.errors import PartyError
 from services.party.types import (
     CreatePartyResult,

@@ -3,9 +3,9 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
+from domain.errors import CommonErrorCode
 from services.availability import mention_parser
 from services.availability.errors import AvailabilityError, AvailabilityErrorCode
-from services.errors import CommonErrorCode
 
 
 def _make_member(*, user_id: int, bot: bool = False, system: bool = False) -> MagicMock:

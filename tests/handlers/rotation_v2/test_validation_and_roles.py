@@ -9,6 +9,7 @@ import pytest
 
 from data.rotation_v2.cache import RotationChannelCache
 from data.rotation_v2.constants import RotationStatus
+from domain.errors import AdminPermissionError
 from handlers.rotation_v2 import roles as roles_mod
 from handlers.rotation_v2 import validation as validation_mod
 from handlers.rotation_v2.roles import (
@@ -32,7 +33,6 @@ from handlers.rotation_v2.validation import (
     validate_rotation_create_precheck,
     validate_rotation_member_target,
 )
-from services.errors import AdminPermissionError
 from services.party.roles import PartyRoleCreateResult
 from services.rotation_v2.constants import ROTATION_ROLE_NAME_PREFIX, RotationStopReason
 from services.rotation_v2.effects import EffectDispatchResult

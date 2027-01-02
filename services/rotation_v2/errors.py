@@ -8,7 +8,7 @@ from typing import Self
 from uuid import UUID
 
 from data.rotation_v2.constants import RotationCheckinStatus, RotationFillStatus
-from services.errors import ServiceError
+from domain.errors import DomainError
 from services.rotation_v2.eligibility import RotationEligibilityFailure
 
 
@@ -143,7 +143,7 @@ class RotationV2ErrorContext:
     raw_value: str | None = None
 
 
-class RotationV2ServiceError(ServiceError[RotationV2ErrorCode, RotationV2ErrorContext]):
+class RotationV2ServiceError(DomainError[RotationV2ErrorCode, RotationV2ErrorContext]):
     """Expected domain rule violation raised by the rotation v2 service layer."""
 
     @classmethod

@@ -5,6 +5,7 @@ from discord.ext import commands
 
 from command_docs.user_characters import CHARACTERS_COMMAND_DOCS
 from data.metrics.constants import MetricOutcome
+from domain.errors import AdminPermissionError
 from handlers.common import (
     is_authorized_admin,
     mark_mention_command_succeeded,
@@ -18,7 +19,6 @@ from services.classicrank.actions import lookup_classicrank_character
 from services.classicrank.errors import ClassicRankError
 from services.common import get_embed_color
 from services.context import GuildContext
-from services.errors import AdminPermissionError
 from services.user_characters.actions import (
     load_server_characters,
     load_user_characters,

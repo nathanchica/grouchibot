@@ -14,18 +14,19 @@ Repo-specific instructions for working on `grouchibot` (a Python 3.12 Discord bo
 
 ## Architecture & Layer Boundaries
 
-Commands flow strictly through `cogs/` -> `handlers/` -> `services/` + `views/` -> `data/`.
+Commands flow strictly through `cogs/` -> `handlers/` -> `services/` + `views/` -> `data/`, with shared pure logic in `domain/`.
 
 - **`cogs/`**: Thin Discord entrypoints (`@app_commands.command`, `@commands.group`, listeners) that delegate immediately to `handlers/` (except trivial static embeds like `cogs/time.py`).
 - **`handlers/`**: Discord orchestration (`handle_*`), guild/admin checks, deferrals, calling `services/`, and formatting/sending replies via `views/` and `utils/interactions.py`.
 - **`services/`**: Parsing, validation, domain invariants, and DB orchestration. Never import `cogs/`, `handlers/`, or `views/`, and never format user-facing error messages here.
-  - Raise typed `ServiceError` subclasses carrying `StrEnum` error codes, frozen context dataclasses, and typed `@classmethod` constructors.
+  - Raise typed `DomainError` subclasses (`domain/errors.py`) carrying `StrEnum` error codes, frozen context dataclasses, and typed `@classmethod` constructors. Runtime and DB lookup errors (`ServerConfigLookupError`, `TimeoutLookupError`, `RestrictionVerificationError`) stay in `services/errors.py`.
   - Guild-scoped services accept `GuildContext` (`services/context.py`) and frozen input/spec DTOs rather than loose `guild_id` or repeated parameters.
 - **`views/`**: Embeds, reply formatters, exhaustive `match` + `assert_never` error formatters (`views/*/formatting.py`), and `discord.ui` views/modals. Caller-owned views inherit `ViewContextMixin` and accept `ViewContext` (`views/context.py`).
-- **`data/`**: SQLAlchemy async models, Alembic migrations (`data/migrations/`), Pydantic validators, queries, mutations, and caches. Never import `discord.py` or any other app layer.
+- **`data/`**: SQLAlchemy async models, Alembic migrations (`data/migrations/`), Pydantic validators, queries, mutations, and caches. May import `domain/`, never `discord.py` or higher app layers.
   - Follow the migration naming convention in `data/migrations/versions/`: `YYYYMMDD_NNNN_<short_slug>.py` with sequential 4-digit revision IDs.
+- **`domain/`**: Pure zero-I/O base error hierarchy (`domain/errors.py`), constants, enums, frozen DTOs, and business rules shared below `data/` and `services/`. Enforced by AST boundary and DAG checks in `tests/test_domain_boundaries.py`.
 - **`core/`**: Bot-runtime plumbing (`GrouchiBot`, command tree, lifecycle, metrics hooks, daily maintenance). Only `bot.py`, `sync.py`, and `tests/` may import `core/`.
-- **`utils/`**: Shared cross-layer helpers (interaction replies, locks, TTL caches, idempotency, alerting, metrics, feature flags, avatars, Discord/timezone/duration/text/emoji utilities). Check `utils/` before adding new helpers; never import `cogs/`, `handlers/`, `services/`, `views/`, or `core/` from `utils/`.
+- **`utils/`**: Shared cross-layer helpers (interaction replies, locks, TTL caches, idempotency, alerting, metrics, feature flags, avatars, Discord/timezone/duration/text/emoji utilities). Check `utils/` before adding new helpers; never import `cogs/`, `handlers/`, `services/`, `views/`, or `core/` from `utils/`. Allowlisted pure leaf `utils/` modules (tracked in `tests/test_domain_boundaries.py`) stay pure and never import `domain/`, `data/`, `discord.py`, `pydantic`, or I/O.
 
 ## Infrastructure & Runtime Constraints
 
@@ -51,7 +52,7 @@ Commands flow strictly through `cogs/` -> `handlers/` -> `services/` + `views/` 
 
 ## Testing Conventions
 
-- Mirror source paths under `tests/` (`tests/cogs/`, `tests/handlers/`, `tests/services/`, `tests/views/`, `tests/data/`, `tests/core/`, `tests/utils/`, `tests/scripts/`).
+- Mirror source paths under `tests/` (`tests/cogs/`, `tests/handlers/`, `tests/services/`, `tests/views/`, `tests/data/`, `tests/domain/`, `tests/core/`, `tests/utils/`, `tests/scripts/`).
 - `pytest-asyncio` uses `asyncio_mode = "auto"`, so `@pytest.mark.asyncio` decorators are unnecessary.
 - Reuse shared builders in `tests/factories.py` where appropriate.
 - Any new global cache, scheduler, hook registry, or singleton client must be reset in an `autouse` fixture in `tests/conftest.py`.

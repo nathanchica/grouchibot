@@ -11,8 +11,8 @@ from data.common.errors import DuplicateRecordError
 from data.fame.constants import FameSource
 from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
 from data.server_config.constants import EmbedColor
+from domain.errors import CommonErrorCode
 from services.context import GuildContext
-from services.errors import CommonErrorCode
 from services.fame.common import (
     MENTION_DROP_FAME,
     MENTION_RAISE_FAME,

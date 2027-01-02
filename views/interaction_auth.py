@@ -3,8 +3,10 @@ from typing import Final, assert_never
 
 import discord
 
+from data.common.errors import DatabaseUnavailableError
 from data.metrics.constants import MetricName
 from data.server_config.models import ServerConfig
+from domain.errors import AdminPermissionError
 from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     UserRestriction,
@@ -12,11 +14,7 @@ from services.common import (
     check_user_restriction,
     check_user_timeout_only,
 )
-from services.errors import (
-    AdminPermissionError,
-    DatabaseUnavailableError,
-    RestrictionVerificationError,
-)
+from services.errors import RestrictionVerificationError
 from services.metrics import resolve_metric_user_type, to_metric_actor_type
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,

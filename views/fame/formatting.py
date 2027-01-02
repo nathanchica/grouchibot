@@ -7,7 +7,7 @@ import discord
 from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
 from data.fame.types import UserFameTotalEntry
 from data.server_config.constants import DEFAULT_EMBED_COLOR
-from services.errors import CommonErrorCode
+from domain.errors import CommonErrorCode
 from services.fame.errors import FameError, FameErrorCode
 from utils.constants import GUILD_ONLY_ERROR
 from utils.text import (

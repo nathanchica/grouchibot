@@ -24,6 +24,7 @@ from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUs
 from data.metrics.types import FlushUsageMetricsResult
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
+from domain.errors import AdminPermissionError, CommonErrorCode
 from services.classicrank import daily_levelups
 from services.classicrank.constants import CLASSICRANK_SNAPSHOT_TTL_SECONDS
 from services.classicrank.daily_levelups import capture_daily_character_history
@@ -35,7 +36,6 @@ from services.classicrank.types import (
     ClassicRankLookupSource,
 )
 from services.context import GuildContext
-from services.errors import AdminPermissionError, CommonErrorCode
 from services.user_characters import actions
 from services.user_characters.errors import (
     UserCharactersError,

@@ -23,7 +23,7 @@ from data.party.constants import (
     PartyMembershipType,
 )
 from data.party.validators import PartyFieldErrorType
-from services.errors import ServiceError
+from domain.errors import DomainError
 from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
 from services.party.types import (
     AddPartyMembersInput,
@@ -61,7 +61,7 @@ def test_validate_party_name():
     for missing in ("", "   \n\t ", "\u200b"):
         with pytest.raises(PartyError) as exc_info:
             validate_party_name(name=missing)
-        assert isinstance(exc_info.value, ServiceError)
+        assert isinstance(exc_info.value, DomainError)
         assert exc_info.value.code is PartyErrorCode.NAME_MISSING
 
     with pytest.raises(PartyError) as long_exc:

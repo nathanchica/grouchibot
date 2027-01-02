@@ -20,11 +20,7 @@ from services.common import (
     BlockedRoleRestriction,
     TimeoutRestriction,
 )
-from services.errors import (
-    RestrictionVerificationError,
-    ServerConfigLookupError,
-    TimeoutLookupError,
-)
+from services.errors import RestrictionVerificationError, ServerConfigLookupError, TimeoutLookupError
 from tests.factories import make_mock_guild, make_mock_interaction, make_timeout
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR
 from views.formatting import format_timeout_notice

@@ -2,8 +2,8 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Final, assert_never
 
+from data.common.errors import is_database_error
 from services.common import BlockedRoleRestriction, TimeoutRestriction, UserRestriction
-from services.errors import is_database_error
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR
 from utils.duration import (
     DEFAULT_MAX_DURATION_SECONDS,

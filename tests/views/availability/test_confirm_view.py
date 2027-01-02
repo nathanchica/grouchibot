@@ -10,6 +10,7 @@ from data.availability.types import (
     OverrideAvailabilityWindow,
     UserAvailabilitySnapshot,
 )
+from data.common.errors import DatabaseUnavailableError
 from services.availability.errors import AvailabilityError
 from services.availability.types import (
     AvailabilityOverrideMode,
@@ -19,7 +20,6 @@ from services.availability.types import (
     SaveAvailabilityResult,
 )
 from services.context import GuildContext
-from services.errors import DatabaseUnavailableError
 from tests.views.helpers import (
     assert_non_pinging_view_edit,
     defer_auth_ok,

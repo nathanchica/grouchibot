@@ -15,14 +15,9 @@ from data.server_config.models import ServerConfig
 from data.server_config.queries import get_server_config
 from data.timeout.models import UserTimeout
 from data.timeout.queries import get_user_timeout
+from domain.errors import AdminPermissionError, DomainError
 from services.context import GuildContext
-from services.errors import (
-    AdminPermissionError,
-    RestrictionVerificationError,
-    ServerConfigLookupError,
-    ServiceError,
-    TimeoutLookupError,
-)
+from services.errors import RestrictionVerificationError, ServerConfigLookupError, TimeoutLookupError
 from utils.perms import has_member_role_data, is_role_blocked, is_server_admin
 from utils.user import is_guild_chunked
 from utils.validation import is_strict_int
@@ -80,7 +75,7 @@ def extract_optional_str_ctx(*, ctx: Mapping[str, object], key: str) -> str | No
     return raw if isinstance(raw, str) else None
 
 
-def map_pydantic_validation_error[ErrT: ServiceError[Any, Any]](
+def map_pydantic_validation_error[ErrT: DomainError[Any, Any]](
     *,
     error: ValidationError,
     map_entry: Callable[[str, Mapping[str, object]], ErrT | None],
@@ -112,7 +107,7 @@ def map_pydantic_validation_error[ErrT: ServiceError[Any, Any]](
     return tuple(mapped)
 
 
-def validate_field_with_adapter[ValueT, ErrT: ServiceError[Any, Any]](
+def validate_field_with_adapter[ValueT, ErrT: DomainError[Any, Any]](
     *,
     adapter: TypeAdapter[ValueT],
     value: object,

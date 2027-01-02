@@ -8,11 +8,12 @@ import discord
 import pytest
 from pydantic import ValidationError
 
+from data.common.errors import DatabaseUnavailableError
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party
+from domain.errors import AdminPermissionError
 from services.common import BlockedRoleRestriction, TimeoutRestriction, UserRestriction
 from services.context import GuildContext
-from services.errors import AdminPermissionError, DatabaseUnavailableError
 from services.party.errors import PartyError
 from services.party.types import (
     AddPartyMembersInput,

@@ -4,7 +4,7 @@ import discord
 import pytest
 from discord.ext import commands
 
-from services.errors import CommonErrorCode
+from domain.errors import CommonErrorCode
 from services.fame.errors import FameError, FameErrorCode
 from services.fame.parser import (
     MAX_FAME_TARGETS,

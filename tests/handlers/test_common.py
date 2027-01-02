@@ -11,10 +11,12 @@ from discord.ext import commands
 from sqlalchemy.exc import OperationalError
 
 from command_docs.server_config import SERVER_CONFIG_COMMAND_DOCS
+from data.common.errors import DatabaseUnavailableError
 from data.metrics.constants import MetricOutcome
 from data.party.constants import PartyAccess
 from data.server_config.constants import EmbedColor
 from data.server_config.models import ServerConfig
+from domain.errors import AdminPermissionError
 from handlers.common import (
     AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS,
     MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH,
@@ -37,7 +39,6 @@ from handlers.common import (
     validate_mention_guild,
 )
 from services.common import AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS
-from services.errors import AdminPermissionError, DatabaseUnavailableError
 from tests.factories import make_server_config
 from tests.handlers.helpers import assert_non_pinging_reply
 from utils.constants import ADMIN_PERMISSION_ERROR, GUILD_ONLY_ERROR, SERVER_CONFIG_LOAD_ERROR

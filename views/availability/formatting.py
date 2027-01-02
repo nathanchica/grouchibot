@@ -3,6 +3,7 @@ from datetime import date
 from typing import Final, assert_never
 
 from data.server_config.constants import DEFAULT_EMBED_COLOR
+from domain.errors import CommonErrorCode
 from services.availability.errors import (
     AvailabilityError,
     AvailabilityErrorCode,
@@ -43,7 +44,6 @@ from services.availability.types import (
     UpdateAvailabilityPauseResult,
     UserAvailabilityState,
 )
-from services.errors import CommonErrorCode
 from utils.constants import GUILD_ONLY_ERROR
 from utils.text import (
     escape_discord_text,

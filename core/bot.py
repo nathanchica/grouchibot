@@ -16,12 +16,13 @@ from core.command_tree import GrouchiCommandTree
 from core.lifecycle import run_shutdown, run_startup
 from core.maintenance import run_daily_maintenance, run_daily_maintenance_loop
 from core.metrics_hooks import MENTION_STARTED_AT_ATTR, MetricsHooksMixin
+from data.common.errors import DatabaseUnavailableError
 from data.metrics.constants import MetricName, MetricUserType
 from handlers.common import is_mention_command_succeeded
 from services.classicrank.guild_roster_watch_scheduler import run_guild_roster_watch_loop
 from services.classicrank.scheduler import run_daily_levelup_loop
 from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, check_user_restriction
-from services.errors import DatabaseUnavailableError, RestrictionVerificationError
+from services.errors import RestrictionVerificationError
 from services.metrics import capture_bot_guild_snapshots
 from utils.alerting import DiscordErrorAlertHandler
 from utils.idempotency import IdempotencyGuard, extract_message_idempotency_key

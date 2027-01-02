@@ -29,6 +29,7 @@ from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUs
 from data.metrics.types import FlushUsageMetricsResult
 from data.server_config.models import ServerConfig
 from data.user_settings.models import UserSettings
+from domain.errors import AdminPermissionError, CommonErrorCode
 from services.availability import actions
 from services.availability.errors import (
     AvailabilityError,
@@ -47,7 +48,6 @@ from services.availability.types import (
     UtcAvailabilityInterval,
 )
 from services.context import GuildContext
-from services.errors import AdminPermissionError, CommonErrorCode
 from utils.lock import KeyedAsyncLock
 from utils.metrics import MetricsCollector, set_metrics_collector
 from utils.timezone import get_timezone_info

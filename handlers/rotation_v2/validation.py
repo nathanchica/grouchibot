@@ -9,7 +9,7 @@ from data.rotation_v2.cache import get_rotation_channel_cache
 from data.rotation_v2.protocols import RotationChannelCacheProtocol
 from data.rotation_v2.types import CachedRotationChannelBinding
 from data.server_config.cache import peek_cached_server_config
-from services.errors import AdminPermissionError
+from domain.errors import AdminPermissionError
 from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES
 from services.rotation_v2.constants import RotationStopReason
 from services.rotation_v2.errors import RotationV2ServiceError
