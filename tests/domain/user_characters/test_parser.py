@@ -7,6 +7,7 @@ from domain.user_characters.parser import (
     is_admin_parse_error,
     is_admin_target_syntax,
     parse_user_characters_command_syntax,
+    parse_who_character_name,
     resolve_mention_error_action,
 )
 
@@ -173,6 +174,31 @@ def test_parse_admin_target_syntax_and_error_helpers() -> None:
         assert is_admin_parse_error(error=exc_info.value) is expected_admin_err
 
 
+def test_parse_who_character_name_cases() -> None:
+    assert parse_who_character_name(raw_args="Hero") == "Hero"
+    assert parse_who_character_name(raw_args="help") == "help"
+    assert parse_who_character_name(raw_args="Multi  Word  Name") == "Multi Word Name"
+    assert parse_who_character_name(raw_args="is Hero") == "Hero"
+    assert parse_who_character_name(raw_args="IS   Multi  Word  ") == "Multi Word"
+    assert parse_who_character_name(raw_args="\u200bis Hero") == "Hero"
+    assert parse_who_character_name(raw_args="isabel") == "isabel"
+    assert parse_who_character_name(raw_args="is is Hero") == "is Hero"
+
+    exact_max = "x" * 25
+    assert parse_who_character_name(raw_args=f"is {exact_max}") == exact_max
+
+    for missing_input in (None, "", "   ", "\u200b", "is", "is   ", "IS"):
+        with pytest.raises(UserCharactersError) as missing_exc:
+            parse_who_character_name(raw_args=missing_input)
+        assert missing_exc.value.code is UserCharactersErrorCode.NAME_MISSING
+        assert missing_exc.value.context.action == "who"
+
+    with pytest.raises(UserCharactersError) as long_exc:
+        parse_who_character_name(raw_args=f"is {'x' * 26}")
+    assert long_exc.value.code is UserCharactersErrorCode.NAME_TOO_LONG
+    assert long_exc.value.context.action == "who"
+
+
 def test_parse_who_subcommand_and_error_action() -> None:
     single = parse_user_characters_command_syntax(args="who Hero")
     assert single == ParsedUserCharactersSyntax(action="who", character_name="Hero")
@@ -180,11 +206,21 @@ def test_parse_who_subcommand_and_error_action() -> None:
     multi = parse_user_characters_command_syntax(args="WHO   Multi  Word Name  ")
     assert multi == ParsedUserCharactersSyntax(action="who", character_name="Multi Word Name")
 
-    with pytest.raises(UserCharactersError) as missing_exc:
-        parse_user_characters_command_syntax(args="who   ")
-    assert missing_exc.value.code is UserCharactersErrorCode.NAME_MISSING
-    assert missing_exc.value.context.action == "who"
-    assert resolve_mention_error_action(error=missing_exc.value) == "who"
+    with_is = parse_user_characters_command_syntax(args="who is Hero")
+    assert with_is == ParsedUserCharactersSyntax(action="who", character_name="Hero")
+
+    with_is_multi = parse_user_characters_command_syntax(args="WHO IS   Multi  Word")
+    assert with_is_multi == ParsedUserCharactersSyntax(action="who", character_name="Multi Word")
+
+    prefix_is = parse_user_characters_command_syntax(args="who isabel")
+    assert prefix_is == ParsedUserCharactersSyntax(action="who", character_name="isabel")
+
+    for missing_args in ("who   ", "who is"):
+        with pytest.raises(UserCharactersError) as missing_exc:
+            parse_user_characters_command_syntax(args=missing_args)
+        assert missing_exc.value.code is UserCharactersErrorCode.NAME_MISSING
+        assert missing_exc.value.context.action == "who"
+        assert resolve_mention_error_action(error=missing_exc.value) == "who"
 
     with pytest.raises(UserCharactersError) as long_exc:
         parse_user_characters_command_syntax(args=f"who {'x' * 26}")

@@ -11,6 +11,7 @@ from domain.user_characters.errors import UserCharactersError
 from domain.user_characters.parser import (
     is_admin_parse_error,
     parse_user_characters_command_syntax,
+    parse_who_character_name,
     resolve_mention_error_action,
 )
 from handlers.common import (
@@ -73,17 +74,17 @@ async def _send_mention_who_reply(
     *,
     bot: commands.Bot,
     context: commands.Context,
-    raw_name: str | None,
+    character_name: str,
 ) -> None:
     """Looks up a character's owner in the current server and sends a non-pinging plain-text reply."""
     ctx = GuildContext.from_command(context=context, bot=bot)
     try:
-        result = await lookup_server_character_owner(ctx=ctx, raw_name=raw_name)
+        result = await lookup_server_character_owner(ctx=ctx, raw_name=character_name)
     except discord.HTTPException:
         # Catch transient Discord member-fetch errors here so callers still get a generic error reply
         # instead of falling through silently to the default command error hook.
         set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
-        logger.exception("Failed to look up character owner for %r in server %s", raw_name, ctx.guild_id)
+        logger.exception("Failed to look up character owner for %r in server %s", character_name, ctx.guild_id)
         await send_non_pinging_reply(context=context, message=GENERIC_ERROR)
         return
     sent = await send_non_pinging_reply(
@@ -226,7 +227,7 @@ async def _dispatch_mention_characters_action(
     if action == "who":
         if command.character_name is None:
             raise ValueError("character_name is required for mention action 'who'")
-        await _send_mention_who_reply(bot=bot, context=context, raw_name=command.character_name)
+        await _send_mention_who_reply(bot=bot, context=context, character_name=command.character_name)
         return
 
     raise ValueError(f"Unsupported user characters mention action: {action!r}")
@@ -303,12 +304,13 @@ async def handle_mention_who(
     context: commands.Context,
     args: str | None = None,
 ) -> None:
-    """Handles top-level `@grouchibot who <character_name>` mention commands."""
+    """Handles top-level `@grouchibot who [is] <character_name>` mention commands."""
     if not await validate_mention_guild(context=context):
         return
 
     try:
-        await _send_mention_who_reply(bot=bot, context=context, raw_name=args)
+        character_name = parse_who_character_name(raw_args=args)
+        await _send_mention_who_reply(bot=bot, context=context, character_name=character_name)
     except UserCharactersError as err:
         set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
         await send_non_pinging_reply(

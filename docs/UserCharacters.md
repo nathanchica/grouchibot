@@ -79,6 +79,6 @@ The mention command group supports both `@grouchibot characters` and the short a
 | `@grouchibot characters remove <character_name>` | Removes one of your registered characters by name. |
 | `@grouchibot characters list [@user]` | Lists all registered characters in this server (paginated, sorted by cached level), or a specific member's characters in insert order when `@user` is provided. |
 | `@grouchibot characters view <character_name>` | Views a Windia character's photo, job, level, guild, and in-game fame from ClassicRank. |
-| `@grouchibot characters who <character_name>` / `@grouchibot who <character_name>` | Looks up which server member owns a registered character (non-pinging masked profile link). |
+| `@grouchibot characters who [is] <character_name>` / `@grouchibot who [is] <character_name>` | Looks up which server member owns a registered character (non-pinging masked profile link). |
 | `@grouchibot characters @user add\|remove <character_name>` | **Admin only.** Adds or removes a character on a server member's list (see [Admin Moderation](#admin-moderation)). |
 | `@grouchibot characters help` | Shows the characters command usage embed. |

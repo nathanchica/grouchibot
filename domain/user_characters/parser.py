@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from domain.user_characters.errors import UserCharactersError, UserCharactersErrorCode
-from domain.user_characters.rules import require_character_name
+from domain.user_characters.rules import normalize_character_name, require_character_name
 from utils.mentions import (
     UserMentionErrorReason,
     UserMentionParseError,
@@ -98,6 +98,23 @@ def is_admin_target_syntax(*, args: str | None) -> bool:
     return extract_leading_user_mention_id(text=args) is not None
 
 
+def parse_who_character_name(*, raw_args: str | None) -> str:
+    """Extracts and validates the character name for mention `who [is] <character_name>` commands."""
+    if raw_args is None:
+        return require_character_name(raw_name=None, action="who")
+
+    # Normalize first so invisible characters or extra whitespace do not hide a leading "is" token.
+    normalized = normalize_character_name(name=raw_args)
+    if normalized is None:
+        return require_character_name(raw_name="", action="who")
+
+    # Strip a single standalone leading "is" token before length validation so names like "isabel" stay intact
+    # and a 25-character name after "is " still passes.
+    first_token, rest = _split_head(text=normalized)
+    candidate = rest if first_token.lower() == "is" else normalized
+    return require_character_name(raw_name=candidate, action="who")
+
+
 def parse_user_characters_command_syntax(
     *,
     args: str | None,
@@ -133,7 +150,7 @@ def parse_user_characters_command_syntax(
         return ParsedUserCharactersSyntax(action="view", character_name=raw_name)
 
     if subcommand == "who":
-        name = require_character_name(raw_name=remaining_args, action="who")
+        name = parse_who_character_name(raw_args=remaining_args)
         return ParsedUserCharactersSyntax(action="who", character_name=name)
 
     if subcommand == "list":

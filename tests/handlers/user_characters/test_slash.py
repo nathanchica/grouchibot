@@ -1255,6 +1255,16 @@ async def test_handle_slash_characters_who_cases() -> None:
     assert pub_ix.followup.send.await_args.args == ("Grouchi is [Alice](<https://discord.com/users/333>)",)
     assert "allowed_mentions" in pub_kwargs
 
+    # Slash command does not strip a leading "is" token.
+    slash_is_ix = _make_interaction(guild_id=111, actor_id=222)
+    with patch(
+        "handlers.user_characters.slash.lookup_server_character_owner",
+        new=AsyncMock(return_value=found),
+    ) as mock_slash_is_lookup:
+        await handle_slash_characters_who(interaction=slash_is_ix, character_name="is Hero")
+    assert mock_slash_is_lookup.await_args is not None
+    assert mock_slash_is_lookup.await_args.kwargs["raw_name"] == "is Hero"
+
     # CHARACTER_NOT_REGISTERED and unexpected errors route properly for both ephemeral and public modes.
     for is_public in (False, True):
         miss_ix = _make_interaction(guild_id=111, actor_id=222)
