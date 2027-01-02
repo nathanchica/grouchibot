@@ -29,7 +29,7 @@ CHARACTERS_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
         ),
         CommandDoc(
             name="who",
-            args="<character_name>",
+            args="[is] <character_name>",
             summary="Look up which server member owns a registered character.",
         ),
         CommandDoc(
@@ -46,6 +46,6 @@ CHARACTERS_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
 
 WHO_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     name="who",
-    args="<character_name>",
+    args="[is] <character_name>",
     summary="Look up which server member owns a registered character.",
 )
