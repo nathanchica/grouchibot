@@ -1,6 +1,6 @@
 # Guild Applications: Implementation Milestones
 
-> **Note (Loose Guideline Only):** This roadmap is a flexible implementation guide for the **Guild Applications** feature defined in [GuildApplicationsRequirements.md](GuildApplicationsRequirements.md) (with rough technical direction in [GuildApplicationsTechDesign.md](GuildApplicationsTechDesign.md)). It is **not** a rigid plan: planners and implementers are encouraged to split, merge, reorder, or adjust milestone boundaries, file layouts, or internal designs whenever a cleaner or safer path makes sense during implementation (updating this doc if later milestones are affected).
+> **Note (Loose Guideline Only):** This roadmap is a flexible implementation guide for the **Guild Applications** feature defined in [GuildApplicationsRequirements.md](GuildApplicationsRequirements.md) (with rough technical direction in [GuildApplicationsTechDesign.md](GuildApplicationsTechDesign.md)). **Prerequisite before M4A / M4B:** [DomainLayerMigration.md](DomainLayerMigration.md) completes before resuming Guild Applications from M4A onward (M1, M2, M3, M3B, and `services/guild_applications/locks.py` are already landed). Remaining milestones build pure errors, DTOs, and business rules natively in `domain/guild_applications/` while keeping async DB/lock orchestration in `services/guild_applications/`. Planners and implementers are encouraged to split, merge, reorder, or adjust milestone boundaries, file layouts, or internal designs whenever a cleaner or safer path makes sense during implementation (updating this doc if later milestones are affected).
 
 Each milestone is intended to leave `main` green (`.venv/bin/pytest`, `.venv/bin/pyright`, `.venv/bin/ruff check .`, `.venv/bin/ruff format --check .`) and avoid exposing unfinished user-facing Discord commands or buttons until **Milestone 8 (Cutover)**.
 
@@ -10,57 +10,18 @@ Each milestone is intended to leave `main` green (`.venv/bin/pytest`, `.venv/bin
 
 Several early and mid-stage milestones touch disjoint packages and can be implemented **in complete isolation** (or in parallel on separate branches):
 
-```mermaid
-flowchart TD
-    M1["M1: Shared Helpers & ClassicRank Extensions (Isolated)"]
-    M2["M2: Pure Parsers, Templates & Waitlist Math (Isolated)"]
-    M3["M3: Data Layer, Migration & Startup Caches (Isolated)"]
-    M3B["M3B: Waitlist Redesign Schema & Cache Follow-Up"]
-
-    M4A["M4A: Config Domain Service (Parallel)"]
-    M4B["M4B: Application Lifecycle Service (Parallel)"]
-
-    M5A["M5A: Config Editor & Board Views (Parallel)"]
-    M5B["M5B: Thread & Admin Card Views (Parallel)"]
-
-    M6A["M6A: Delivery Runtime, Board Sync & Applicant Handlers"]
-    M6B["M6B: Admin Review, Bypass & Config Handlers"]
-    M7["M7: Gateway Listeners, Daily Maintenance & Recovery"]
-    M8["M8: Cog Cutover, Command Wiring & Public Docs"]
-
-    M3 --> M3B
-    M3B --> M4A
-    M1 --> M4B
-    M2 --> M4B
-    M3B --> M4B
-
-    M1 --> M5A
-    M4A --> M5A
-
-    M1 --> M5B
-    M2 --> M5B
-    M4B --> M5B
-
-    M4A --> M6A
-    M4B --> M6A
-    M5A --> M6A
-    M5B --> M6A
-
-    M6A --> M6B
-    M6B --> M7
-    M7 --> M8
-```
+![Guild Applications: Dependency Graph & Parallelization Map](images/guild-applications-dependency-graph.jpg)
 
 ### Quick Isolation Summary
 
 | Milestone | Depends On | Can Run In Isolation / Parallel With | Suggested Review Model |
 | :--- | :--- | :--- | :--- |
-| **M1** Shared Helpers & ClassicRank | None | **Fully isolated** (parallel with M2, M3) | Gemini Neon (High) |
-| **M2** Pure Parsers, Templates & Waitlist Math | None | **Fully isolated** (parallel with M1, M3) | Gemini Neon (High) |
-| **M3** Data Layer, Migration & Startup Caches | None | **Fully isolated** (parallel with M1, M2) | Gemini Neon (XHigh) |
-| **M3B** Waitlist Redesign Schema & Cache Follow-Up | M3 | Small follow-up before M4A / M4B | Gemini Neon (High) |
-| **M4A** Config Domain Service | M3B | Parallel with **M4B** (and M1/M2 if not merged yet) | Gemini Neon (XHigh) |
-| **M4B** Application Lifecycle Service | M1, M2, M3B | Parallel with **M4A** (and **M5A** once M4A lands) | Gemini Neon (XHigh) |
+| **M1** Shared Helpers & ClassicRank *(landed)* | None | **Fully isolated** (parallel with M2, M3) | Gemini Neon (High) |
+| **M2** Pure Parsers, Templates & Waitlist Math *(landed; migrates to `domain/guild_applications/` in Phase 2A)* | None | **Fully isolated** (parallel with M1, M3) | Gemini Neon (High) |
+| **M3** Data Layer, Migration & Startup Caches *(landed)* | None | **Fully isolated** (parallel with M1, M2) | Gemini Neon (XHigh) |
+| **M3B** Waitlist Redesign Schema & Cache Follow-Up *(landed as migration `0020`)* | M3 | Small follow-up before M4A / M4B | Gemini Neon (High) |
+| **M4A** Config Domain & Service (`domain/` + `services/`) | M3B, Domain Layer Migration | Parallel with **M4B** (`locks.py` already landed) | Gemini Neon (XHigh) |
+| **M4B** Application Lifecycle Domain & Service (`domain/` + `services/`) | M1, M2, M3B, Domain Layer Migration | Parallel with **M4A** (and **M5A** once M4A lands) | Gemini Neon (XHigh) |
 | **M5A** Config Editor & Persistent Board Views | M1, M4A | Parallel with **M4B**, **M5B** | Gemini Neon (High) |
 | **M5B** Thread & Admin Card Views | M1, M2, M4B | Parallel with **M5A** | Gemini Neon (High) |
 | **M6A** Delivery Runtime & Applicant Handlers | M4A, M4B, M5A, M5B | Sequential (core delivery spine) | Gemini Neon (XHigh) |
@@ -68,7 +29,7 @@ flowchart TD
 | **M7** Gateway Listeners & Daily Maintenance | M6B | Sequential | Gemini Neon (XHigh) |
 | **M8** Cog Cutover & Public Docs | M7 | Final integration PR | Gemini Neon (High) |
 
-> **Tip for parallel branches (M4A / M4B):** Keep shared error/DTO/lock modules cleanly separated by domain (`config_errors.py` / `config_dtos.py` / `config_service.py` vs. `application_errors.py` / `application_dtos.py` / `application_service.py`, with a tiny `locks.py` or separate lock registries) so M4A and M4B have near-zero merge overlap.
+> **Tip for parallel branches (M4A / M4B):** Keep shared error/DTO/rule modules cleanly separated by sub-domain (`domain/guild_applications/config_errors.py`, `config_models.py`, `config_rules.py` + `services/guild_applications/config_service.py` vs. `domain/guild_applications/application_errors.py`, `application_models.py`, `lifecycle_rules.py` + `services/guild_applications/application_service.py`, reusing the already-landed `services/guild_applications/locks.py`) so M4A and M4B have near-zero merge overlap.
 
 ---
 
@@ -185,37 +146,42 @@ flowchart TD
 
 ---
 
-## Milestone 4A: Guild Applications Configuration Domain Service
+## Milestone 4A: Guild Applications Configuration Domain & Service
 
-- **Dependencies:** M3B (can run **in parallel with M4B**).
-- **Goal:** Implement all server-level and per-guild configuration business logic, validation, locking, and guild-removal/reset DB transitions.
+- **Dependencies:** M3B, [DomainLayerMigration.md](DomainLayerMigration.md) (can run **in parallel with M4B**; `services/guild_applications/locks.py` is already landed).
+- **Goal:** Implement all server-level and per-guild configuration business rules (`domain/guild_applications/`) and async DB/lock/ClassicRank orchestration (`services/guild_applications/`).
 - **Scope & Key Files:**
-  - `services/guild_applications/locks.py`: per-server config `KeyedAsyncLock[int]`, per-guild lock `(server_id, world, normalized_guild_name)`, per-applicant `Apply` lock, per-application `delivery_lock`, per-user `(server_id, user_id)` Waitlist Role reconciliation lock, and deterministic multi-lock helper (`server_id` -> sorted guild locks; documenting that `delivery_lock` / `Apply` / `(server_id, user_id)` locks sit strictly outside `server_id` and `per-guild` locks).
-  - `services/guild_applications/config_errors.py`, `config_dtos.py`, `config_service.py`:
-    - Typed `GuildApplicationsConfigError` subclasses (`StrEnum` codes + frozen context DTOs + `@classmethod` constructors).
+  - **Pure domain (`domain/guild_applications/config_errors.py`, `config_models.py`, `config_rules.py`):**
+    - Typed `GuildApplicationsConfigError(DomainError)` subclasses (`StrEnum` codes + frozen context DTOs + `@classmethod` constructors).
+    - Pure frozen config input/spec DTOs and enums (such as `GuildActivationStatus` `StrEnum` for `ACTIVE`, `PAUSED`, `INCOMPLETE`, `DISABLED`).
+    - Pure derived per-guild activation status rule (taking `feature_enabled: bool` as an explicit parameter since `utils/experimentation.py` is disallowed in `domain/`), pure **Waitlist Enablement** check (`waitlist_channel_id`, server `waitlist_status_channel_id`, and server `waitlist_role_id` all set, reporting enablement flips so handlers can refresh existing `OPEN` cards), and any pure channel/role/prerequisite validation helpers.
+  - **Async orchestration (`services/guild_applications/config_dtos.py` for any ORM-wrapping results, `config_service.py`, consuming existing `services/guild_applications/locks.py`):**
     - Server **Landing Channel** and **Waitlist Status Channel** bindings (both immutable once set; reject collision with each other and with any guild Open/Waitlist/Archive/Threads Parent channel) plus reassignable/clearable server **Waitlist Role** binding (rejecting overlap with any guild's Accept/Reject role lists and returning confirmed `WAITLISTED` and `WAITLIST_PENDING` counts for Server Hub warning).
     - Two-step ClassicRank guild verification + registration (10-guild server cap, up to 5 close matches, upserts `ClassicRankGuildRecord`, locks `server_application_configs` row in DB transaction).
     - Per-guild settings mutations: pause/resume, launcher description (`<= 1,000` chars), `show_waitlist_position`, immutable stateful channel bindings (`open_channel_id`, `waitlist_channel_id`, `archive_channel_id`, `threads_parent_channel_id`) with cross-slot & per-guild uniqueness checks (including against server `waitlist_status_channel_id`), reassignable/clearable `welcome_channel_id`, prerequisite toggles (`require_timezone`, `require_character`, `min_character_level` cleared when character disabled, `require_preferred_name`), 0-50 question CRUD/bulk-add/reorder bumping `questions_revision`, Accept/Reject role lists (`<= 25` each, no add/remove overlap, rejecting server `waitlist_role_id`, Blocked Roles explicitly allowed), and Welcome/Rejection templates (`<= 1,000` chars).
-    - Derived per-guild activation status (`Active`, `Paused`, `Incomplete`, `Disabled`) and **Waitlist Enablement** check (`waitlist_channel_id`, server `waitlist_status_channel_id`, and server `waitlist_role_id` all set, reporting enablement flips so handlers can refresh existing `OPEN` cards).
     - `Remove Guild` and `Reset` atomic DB transitions: transition active rows to `GUILD_REMOVED`, clear `waitlist_position = NULL` and `thread_delete_after = NULL`, set `removal_card_cleanup_pending = (submitted_at IS NOT NULL OR is_manual_waitlist)`, `removal_thread_cleanup_pending = (thread_id IS NOT NULL)`, `removal_waitlist_role_id = assigned_waitlist_role_id` for confirmed `WAITLISTED` rows, `removal_waitlist_role_cleanup_pending = (previous_status == WAITLISTED and assigned_waitlist_role_id is not None)`, snapshot `removal_archive_channel_id` and persistent board/launcher/waitlist-status IDs, delete `server_application_guilds` (and `server_application_configs` on reset), and synchronously evict removed configs and `GUILD_REMOVED` rows from in-memory caches while keeping 7-day `ACCEPTED`/`REJECTED` rows indexed.
-  - Tests: `tests/services/guild_applications/test_config_service.py`.
+  - Tests: `tests/domain/guild_applications/` (pure config rules/errors) and `tests/services/guild_applications/test_config_service.py` (orchestration).
 - **Key Invariants:**
+  - `domain/guild_applications/` passes `tests/test_domain_boundaries.py` (zero `discord.py`, SQLAlchemy, Pydantic, `asyncio`, `io`, or `utils/experimentation.py` imports).
   - Authoritative pre-checks inside locks always re-read with `use_cache=False`.
-  - Feature availability checks respect `get_classicrank_api_key() is not None`.
+  - Feature availability checks in `services/` respect `get_classicrank_api_key() is not None`.
 - **Exit Criteria:**
   - Full unit test coverage for 10-guild cap, cross-slot collision matrix (including `waitlist_status_channel_id`), immutable channel rules vs. Welcome Channel / Waitlist Role reassignment, 3-part waitlist enablement check, question revision bumping, role overlap validation, and `Remove Guild` / `Reset` cache eviction + pending cleanup flags (including Waitlist Role cleanup).
   - Full verification suite passes.
 
 ---
 
-## Milestone 4B: Application Lifecycle, Prerequisites & Review Domain Service
+## Milestone 4B: Application Lifecycle, Prerequisites & Review Domain & Service
 
-- **Dependencies:** M1, M2, M3B (can run **in parallel with M4A** once `locks.py` is shared or defined cleanly; also parallel with M5A).
-- **Goal:** Implement all applicant workflow, prerequisite verification, admin review, waitlist status/leave, on-demand `Chat` thread, bypass/migration, cancellation, and maintenance-query domain services.
+- **Dependencies:** M1, M2, M3B, [DomainLayerMigration.md](DomainLayerMigration.md) (can run **in parallel with M4A**; also parallel with M5A).
+- **Goal:** Implement all applicant workflow, prerequisite verification, admin review, waitlist status/leave, on-demand `Chat` thread, bypass/migration, cancellation, and maintenance-query contracts (`domain/guild_applications/`) and async services (`services/guild_applications/`).
 - **Scope & Key Files:**
-  - `services/guild_applications/application_errors.py`, `application_dtos.py`, `application_service.py`:
-    - Typed `GuildApplicationsError` subclasses (`StrEnum` codes + frozen context DTOs + `@classmethod` constructors).
-    - Per-applicant `Apply` lock `(server_id, world, normalized_guild_name, applicant_user_id)` and per-application card delivery lock (`KeyedAsyncLock[int]`).
+  - **Pure domain (`domain/guild_applications/application_errors.py`, `application_models.py`, `lifecycle_rules.py`):**
+    - Typed `GuildApplicationsError(DomainError)` subclasses (`StrEnum` codes + frozen context DTOs + `@classmethod` constructors).
+    - Pure frozen input and snapshot DTOs (such as typed `CharacterSnapshot` with `is_verified`, `QuestionSnapshot`, `QuestionAnswerSnapshot`, and `UserWaitlistStatusEntry`).
+    - Pure lifecycle helpers (valid state-transition guards, prerequisite-completion / auto-submit checks, and deadline/grace-window calculations for `4d 18h`, `7d`, and 60s).
+  - **Async orchestration (`services/guild_applications/application_dtos.py` for any ORM-wrapping results, `application_service.py`, consuming existing `services/guild_applications/locks.py`):**
+    - Imports cross-feature errors, constants, and pure helpers from `domain/guild_applications/`, `domain/classicrank/`, `domain/user_characters/`, and `domain/user_settings/`, while calling async DB/API orchestrators in `services/classicrank/`, `services/user_characters/`, and `services/user_settings/`.
     - `Apply` reservation (`DRAFT` with snapshotted prereq requirements and username/display snapshots; duplicate active check distinguishing `WAITLISTED` redirect to `#waitlist-status` from `OPEN`/`WAITLIST_PENDING` thread recovery; prior 7-day `ACCEPTED`/`REJECTED` thread lookup for early cleanup; state-guarded `status == DRAFT AND thread_id IS NULL` `thread_id` attachment + 0-question/0-prereq promotion from `DRAFT` to `OPEN` initializing `last_keepalive_at = submitted_at`; compensating rollback on thread-creation failure).
     - Prerequisites confirmation:
       - Timezone via `services/user_settings/` (saves globally + invalidates availability cache).
@@ -227,13 +193,14 @@ flowchart TD
       - `Accept` (optional `Note`, 7-day `thread_delete_after` or immediate `thread_deleted_at = now` + `thread_delete_after = NULL` + `ActiveApplicantIndex` removal when threadless with Welcome Channel, snapshot-driven nickname + templates supporting both verified and manual `character_snapshot`, returning `assigned_waitlist_role_id` for post-commit `(server_id, user_id)` role reconciliation, plus follow-up decision-thread attach check rejecting if a newer active application already exists).
       - `Reject` (required internal `Reason` + optional message override, 7-day timer or departed cleanup removing from `ActiveApplicantIndex`, returning `assigned_waitlist_role_id` for post-commit reconciliation, plus follow-up decision-thread attach check rejecting if a newer active application already exists).
       - `Waitlist` (requires 3-part waitlist enablement + `< 100` cap, `WAITLIST_PENDING` -> `Join Waitlist` setting `thread_delete_after = now + 7d` and persisting `assigned_waitlist_role_id = config.waitlist_role_id` for post-commit reconciliation, or `Decline`).
-      - `Set Position` and waitlist removals/compaction (calling `WaitlistDiff.select_live_thread_updates(...)` filtered to `WAITLIST_PENDING` rows before the `<= 25` cap).
+      - `Set Position` and waitlist removals/compaction (filtering shifted rows via `domain/guild_applications/waitlist.py` to `WAITLIST_PENDING` rows before applying the `<= 25` live thread update cap).
       - Waitlist Status query (`get_user_waitlist_status` returning live `WAITLISTED` and `WAITLIST_PENDING` entries with guild `show_waitlist_position` flags) and `Leave Waitlist` cancellation (clearing `thread_delete_after = NULL`, compacting positions, returning affected `WAITLIST_PENDING` rows and `assigned_waitlist_role_id` for post-commit reconciliation).
       - On-demand Waitlist `Chat` thread attachment (`attach_waitlist_chat_thread` under per-guild lock re-verifying `status == WAITLISTED AND thread_id IS NULL`, setting `thread_id`, `last_activity_at`, and `thread_delete_after = now + 7d`, and bumping `card_revision`) and `detach_waitlist_thread` (under per-guild lock re-verifying `status == WAITLISTED AND thread_id == expected_thread_id`, clearing `thread_id` / `thread_delete_after` / `thread_status_message_id` / `edit_prompt_message_id`, and bumping `card_revision` when a `WAITLISTED` thread deletes at Day 7 or manually).
       - `/application accept` bypass (handling `OPEN`/`WAITLIST_*`, `DRAFT`, and no-active-app cases, populating username/display snapshots, clearing `thread_delete_after = NULL` on threadless accepts) and `/application waitlist` manual/migration command (requiring 3-part waitlist enablement + `< 100` cap; validating optional `character_name`, `preferred_name`, and `note`; populating username/display snapshots; preserving verified `character_snapshot` when `character_name` matches case-insensitively; snapshotting existing global timezone; setting `waitlist_offered_at = now` and `assigned_waitlist_role_id = config.waitlist_role_id`; skipping opt-in directly into `WAITLISTED`; transitioning existing `OPEN` apps with `edit_prompt_message_id = None` and 7-day thread deletion, or `DRAFT` apps, or creating a manual waitlisted record without a thread).
     - `Cancel Application` & `Left Server` departure transitions (clearing `thread_delete_after = NULL` on exit from `WAITLISTED`), state-guarded deleted-thread recovery DB updates (`status IN (OPEN, WAITLIST_PENDING) AND thread_id == expected_old_thread_id`), `card_revision`-guarded follow-up message ID / `card_resend_pending = False` persistence, authoritative `has_active_waitlist_with_role(server_id, user_id, role_id)` query for `(server_id, user_id)` role reconciliation, and idempotent daily-maintenance query/mutation helpers (60s `thread_id IS NULL` grace window, `OPEN`-only 5-day keepalive using `last_keepalive_at`, `WAITLISTED` / `ACCEPTED` / `REJECTED` 7-day thread deletion pairing `ActiveApplicantIndex.remove_application(...)` on terminal `thread_deleted_at`, `removal_*_cleanup_pending` fetch/clear including Waitlist Role cleanup).
-  - Tests: `tests/services/guild_applications/test_application_service.py` (plus `autouse` reset for lookup cooldown map and locks in `tests/conftest.py`).
+  - Tests: `tests/domain/guild_applications/` and `tests/services/guild_applications/test_application_service.py` (plus `autouse` reset for lookup cooldown map in `tests/conftest.py`).
 - **Key Invariants:**
+  - `domain/guild_applications/` passes `tests/test_domain_boundaries.py`.
   - Never holds a DB session across Discord HTTP calls; never imports `discord.py`, `cogs/`, `handlers/`, or `views/`.
   - All card rendering data, nicknames, and templates derive strictly from persisted snapshots.
   - Conditional Waitlist Role removal always checks whether the user still has any other confirmed `WAITLISTED` row in the same server before reporting removal.
@@ -248,7 +215,7 @@ flowchart TD
 - **Dependencies:** M1, M4A (can run **in parallel with M4B and M5B**).
 - **Goal:** Build all Components V2 configuration views, persistent board cards (Landing Launcher, Waitlist Status Card, Open Admin Dashboard, Waitlist Index Board), and config error formatters.
 - **Scope & Key Files:**
-  - `views/guild_applications/config_formatting.py`: exhaustive `match` + `assert_never` error formatter for `GuildApplicationsConfigError`, compact `@grouchibot config show` status line formatter, and `@grouchibot config applications show` summary card (including Waitlist Status Channel and Waitlist Role + warnings).
+  - `views/guild_applications/config_formatting.py`: exhaustive `match` + `assert_never` error formatter for `GuildApplicationsConfigError` (imported directly from `domain/guild_applications/`), compact `@grouchibot config show` status line formatter, and `@grouchibot config applications show` summary card (including Waitlist Status Channel and Waitlist Role + warnings; using `utils/discord_text.py` for Discord escaping/timestamps).
   - `views/guild_applications/boards.py`:
     - **Landing Channel Launcher Card:** guild name, optional custom description, enabled `Apply to <Guild>` / disabled `Applications Paused` `DynamicItem` button (decoupled from ClassicRank display data; minimal card valid).
     - **Waitlist Status Channel Card:** server-wide persistent card with **`Check Waitlist Status`** `DynamicItem` button, plus 5-minute ephemeral status response view listing each waitlisted/pending guild (respecting live `show_waitlist_position`, with `WAITLIST_PENDING` entries status-only + thread link and excluded from `Leave Waitlist`) and **`Leave Waitlist`** flow (single button or multi-guild select + 60s `Confirm` / `Cancel`).
@@ -273,7 +240,7 @@ flowchart TD
 - **Dependencies:** M1, M2, M4B (can run **in parallel with M5A**).
 - **Goal:** Build all applicant-facing thread cards/modals/previews and Admin Application Cards with dynamic truncation, `.txt` attachments, and Link/Action `Chat` button switching.
 - **Scope & Key Files:**
-  - `views/guild_applications/formatting.py`: exhaustive `match` + `assert_never` error formatter for `GuildApplicationsError`, dynamic 4,000-char Q&A preview truncation budget calculator (measuring header, applicant info + preferred name snapshot + unverified manual character name when present, verified ClassicRank character snapshot + attribution when present, optional `Waitlist Note`, and archived `Note` / `Reason`).
+  - `views/guild_applications/formatting.py`: exhaustive `match` + `assert_never` error formatter for `GuildApplicationsError`, `AnswerParseError`, `PreferredNameError`, and `WaitlistError` (imported directly from `domain/guild_applications/`, with ClassicRank constants/types from `domain/classicrank/` and Discord escaping/timestamps from `utils/discord_text.py`), dynamic 4,000-char Q&A preview truncation budget calculator (measuring header, applicant info + preferred name snapshot + unverified manual character name when present, verified ClassicRank character snapshot + attribution when present, optional `Waitlist Note`, and archived `Note` / `Reason`), and `io.BytesIO` `discord.File` builder wrapping `domain/guild_applications/templates.py` transcript bytes.
   - `views/guild_applications/thread_views.py`:
     - **Pre-Requisites Launcher Card:** `DynamicItem` buttons/selects encoding `applicant_user_id` (and bound character target on `Verify <CharName>`), zero-DB modals (`Set Timezone` / `Change Timezone`, `Set Character` / `Enter Different Character` / `Enter New Character`, `Set Preferred Name`), ephemeral confirmation previews (`Confirm` / `Try Again`, ClassicRank profile card + attribution with `Confirm Character` / `Try Another`), and `Cancel Application`.
     - **Questions Card:** numbered prompts (split across messages if needed) with formatting guidance (numbered answers, bullet sub-lists, attachments noted) + `Submit Application` and `Cancel Application` `DynamicItem` buttons.
@@ -332,7 +299,7 @@ flowchart TD
     - `Reject` modal submit handler (required internal `Reason`, Reject roles + `(server_id, user_id)` Waitlist Role reconciliation, thread unarchive or fresh private thread creation under normal parent **before** posting Archive Card + rejection message + 7-day deletion with failure/re-apply guard, or best-effort delete of existing thread + `ActiveApplicantIndex` removal if already departed, Archive move/delete, Dashboard + Waitlist refresh + pending-row refresh if `<= 25`).
     - `Waitlist` confirm handler (re-checks 3-part waitlist enablement, `< 100` cap, and live membership -> `User Cancelled (Left Server)` if departed, moves card, updates thread Status Card + posts pinging opt-in prompt, updates `last_keepalive_at`, Dashboard + Index Board).
     - On-demand Waitlist **`Chat`** Action button handler (verifies live membership, acquires delivery lock, returns existing link if already created concurrently, creates private thread under normal parent adding only clicking admin + applicant and posting brief intro message with compensating `thread.delete()` on `add_user`/intro failure, calls `attach_waitlist_chat_thread` with compensating `thread.delete()` if status changed mid-flight, delivers Waitlist Card update guarded by `card_revision` / `card_resend_pending` to swap `Chat` to Link button, replies ephemerally with `<#thread_id>`).
-    - `Set Position` modal handler (reorders waitlist, refreshes Index Board, spawns `<= 25` live thread update background loop for filtered `WAITLIST_PENDING` rows via `WaitlistDiff.select_live_thread_updates` with per-row live status re-check before each Discord edit).
+    - `Set Position` modal handler (reorders waitlist, refreshes Index Board, spawns `<= 25` live thread update background loop for filtered `WAITLIST_PENDING` rows via `domain/guild_applications/waitlist.py` with per-row live status re-check before each Discord edit).
     - `/application accept` and `/application waitlist` handlers (handling `404` missing thread on existing `Open`/`Draft` cleanly without recreating) + shared zero-DB preloaded-cache admin autocomplete (with `run_autocomplete_lookup` fallback).
     - Open Dashboard `Pause`/`Resume` and `Edit Description` handlers.
     - Self-healing fallback on orphaned `Apply` / Dashboard / Waitlist Index `DynamicItem` clicks after a `Remove Guild` / `Reset` crash (and Waitlist Status Card self-heal deleting only when `server_application_configs` or `waitlist_status_channel_id` is missing).
@@ -389,7 +356,7 @@ flowchart TD
   - `command_docs/server_config.py`: document `@grouchibot config applications` subcommands and aliases.
   - Docs:
     - Create `docs/GuildApplications.md` (user-facing setup, Waitlist Status Channel / Waitlist Role, `/application waitlist` migration, and applicant guide; run `humanizer` pass on prose; verify `scripts/build_public_docs.py`).
-    - Update `docs/ServerConfig.md` and `docs/Architecture.md`.
+    - Update `docs/ServerConfig.md` and `docs/Architecture.md` (adding Guild Applications across `domain/guild_applications/`, `data/`, `services/`, `views/`, `handlers/`, and `cogs/`).
   - Tests: `tests/cogs/test_guild_applications.py`, `tests/cogs/test_server_config.py`, `tests/scripts/test_build_public_docs.py` (if present).
 - **Post-Merge Deploy Reminders:**
   - Run Alembic migrations (`alembic upgrade head` against `DIRECT_DATABASE_URL` / `DATABASE_URL`).
