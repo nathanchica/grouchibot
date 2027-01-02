@@ -10,12 +10,9 @@ from sqlalchemy.exc import IntegrityError, NoResultFound
 
 from data import client
 from data.classicrank import executors as classicrank_executors
-from data.classicrank.constants import ClassicRankGuildSnapshotKind
 from data.classicrank.models import ClassicRankGuildRosterSnapshotRecord
-from data.classicrank.types import ClassicRankGuild, ClassicRankGuildRosterMember
 from data.common.errors import DuplicateRecordError, GuildRosterWatchCapacityError
 from data.guild_roster_watch import executors
-from data.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS
 from data.guild_roster_watch.models import (
     GuildRosterWatchPostRecord,
     ServerGuildRosterWatchConfig,
@@ -33,6 +30,9 @@ from data.guild_roster_watch.queries import (
     get_guild_roster_watch_config,
     get_guild_roster_watch_post_server_ids,
 )
+from domain.classicrank.constants import ClassicRankGuildSnapshotKind
+from domain.classicrank.models import ClassicRankGuild, ClassicRankGuildRosterMember
+from domain.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS
 from tests.data.helpers import FakePGError, await_kwargs
 from utils.types import UNSET
 

@@ -13,14 +13,14 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from data.classicrank.constants import (
+from data.classicrank.models import ClassicRankGuildRosterSnapshotRecord
+from data.common.models import Base, CreatedAtMixin, OptionalSnowflake, TimestampMixin, UTCDateTime
+from domain.classicrank.constants import (
     CLASSICRANK_GUILD_NAME_MAX_LENGTH,
     CLASSICRANK_GUILD_NORMALIZED_NAME_MAX_LENGTH,
     CLASSICRANK_WORLD_MAX_LENGTH,
     CLASSICRANK_WORLD_PATTERN,
 )
-from data.classicrank.models import ClassicRankGuildRosterSnapshotRecord
-from data.common.models import Base, CreatedAtMixin, OptionalSnowflake, TimestampMixin, UTCDateTime
 
 
 class ServerGuildRosterWatchConfig(TimestampMixin, Base):

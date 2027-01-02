@@ -1,10 +1,10 @@
 import logging
 from collections.abc import Mapping, Sequence
 
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.classicrank.models import ClassicRankCharacterRecord
 from data.classicrank.queries import get_classicrank_characters
-from data.classicrank.validators import (
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.classicrank.normalization import (
     normalize_bounded_classicrank_name,
     normalize_classicrank_character_name_key,
 )

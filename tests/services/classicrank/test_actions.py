@@ -14,6 +14,8 @@ from data.classicrank.cache import get_cached_classicrank_character, peek_cached
 from data.classicrank.models import ClassicRankCharacterRecord
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName
 from data.metrics.types import FlushUsageMetricsResult
+from domain.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from domain.classicrank.models import ClassicRankApiBatch, ClassicRankCharacter, ClassicRankLookupSource
 from services.classicrank import actions as cr_actions
 from services.classicrank.actions import (
     is_snapshot_fresh,
@@ -21,13 +23,7 @@ from services.classicrank.actions import (
     lookup_classicrank_characters,
 )
 from services.classicrank.client import ClassicRankClient
-from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 from services.classicrank.lookup_cache import clear_classicrank_caches, get_lookup_cache_state
-from services.classicrank.types import (
-    ClassicRankApiBatch,
-    ClassicRankCharacter,
-    ClassicRankLookupSource,
-)
 from utils.metrics import MetricsCollector, set_metrics_collector
 
 

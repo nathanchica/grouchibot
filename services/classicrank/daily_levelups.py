@@ -8,10 +8,6 @@ from typing import Final, Literal
 
 import discord
 
-from data.classicrank.constants import (
-    CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH,
-    CLASSICRANK_DEFAULT_WORLD,
-)
 from data.classicrank.models import ClassicRankDailyHistoryRecord, DailyLevelupPostRecord
 from data.classicrank.mutations import create_classicrank_daily_histories, create_daily_levelup_post
 from data.classicrank.queries import (
@@ -20,45 +16,38 @@ from data.classicrank.queries import (
     get_daily_levelup_post_server_ids,
     get_latest_prior_classicrank_history,
 )
-from data.classicrank.validators import (
+from data.daily_levelup.models import ServerDailyLevelupConfig
+from data.user_characters.models import UserCharacter
+from data.user_characters.queries import get_all_user_characters
+from domain.classicrank.constants import (
+    CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH,
+    CLASSICRANK_DEFAULT_WORLD,
+)
+from domain.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from domain.classicrank.normalization import (
     normalize_classicrank_character_name,
     normalize_classicrank_character_name_key,
     normalize_classicrank_world,
 )
-from data.daily_levelup.constants import (
+from domain.daily_levelup.constants import (
     DEFAULT_DAILY_LEVELUP_MESSAGE,
     DEFAULT_DAILY_LEVELUP_SHOW_STREAKS,
 )
-from data.daily_levelup.models import ServerDailyLevelupConfig
-from data.user_characters.models import UserCharacter
-from data.user_characters.queries import get_all_user_characters
+from domain.daily_levelup.models import (
+    DailyHistoryCaptureResult,
+    DailyLevelupPostStatus,
+    DailyLevelUpRow,
+    GuildDailyLevelups,
+    RegisteredCharacterEntry,
+)
 from services.classicrank.actions import lookup_classicrank_characters
 from services.classicrank.client import ClassicRankClient
 from services.classicrank.daily_levelup_types import (
     DAILY_LEVELUP_MAX_EMBEDS_PER_MESSAGE,
+    DailyLevelupPostResult,
+    DailyLevelupPreview,
+    RenderedLevelupPage,
 )
-from services.classicrank.daily_levelup_types import (
-    DailyHistoryCaptureResult as DailyHistoryCaptureResult,
-)
-from services.classicrank.daily_levelup_types import (
-    DailyLevelupPostResult as DailyLevelupPostResult,
-)
-from services.classicrank.daily_levelup_types import (
-    DailyLevelupPostStatus as DailyLevelupPostStatus,
-)
-from services.classicrank.daily_levelup_types import (
-    DailyLevelupPreview as DailyLevelupPreview,
-)
-from services.classicrank.daily_levelup_types import (
-    GuildDailyLevelups as GuildDailyLevelups,
-)
-from services.classicrank.daily_levelup_types import (
-    RegisteredCharacterEntry as RegisteredCharacterEntry,
-)
-from services.classicrank.daily_levelup_types import (
-    RenderedLevelupPage as RenderedLevelupPage,
-)
-from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 from services.common import get_embed_color, resolve_now
 from utils.discord import (
     GuildChannelResolution,
@@ -76,7 +65,6 @@ from views.classicrank.levelup_image import (
     DAILY_LEVELUP_MAX_STREAK_DISPLAY,
     DAILY_LEVELUP_PAGE_SIZE,
     DAILY_LEVELUP_SINGLE_COL_MAX_ROWS,
-    DailyLevelUpRow,
     build_daily_levelup_filename,
     build_daily_levelup_image_file,
     resolve_levelup_accent_edge,

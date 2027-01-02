@@ -34,7 +34,7 @@ from data.classicrank.queries import (
     get_daily_levelup_post_server_ids,
     get_latest_prior_classicrank_history,
 )
-from data.classicrank.types import ClassicRankCharacter
+from domain.classicrank.models import ClassicRankCharacter
 from tests.data.helpers import await_args, await_kwargs
 
 
@@ -291,8 +291,8 @@ async def test_classicrank_data_validators_and_metrics(monkeypatch: pytest.Monke
         )
 
     # guild_name trims whitespace, normalizes blanks to None, and enforces max length.
-    from data.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
     from data.classicrank.validators import ValidatedClassicRankCharacterUpsert
+    from domain.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
 
     trimmed_guild = ValidatedClassicRankCharacterUpsert.from_character(
         item=ClassicRankCharacter(
@@ -768,7 +768,6 @@ async def test_daily_history_and_post_mutations_validate_dedupe_and_normalize_tz
 async def test_classicrank_guild_handlers_and_validation(monkeypatch: pytest.MonkeyPatch):
     from sqlalchemy.exc import NoResultFound
 
-    from data.classicrank.constants import ClassicRankGuildSnapshotKind
     from data.classicrank.models import (
         ClassicRankGuildRecord,
         ClassicRankGuildRosterSnapshotRecord,
@@ -783,11 +782,8 @@ async def test_classicrank_guild_handlers_and_validation(monkeypatch: pytest.Mon
         get_classicrank_guild_roster_snapshots_by_ids,
         get_latest_prior_classicrank_guild_daily_snapshots,
     )
-    from data.classicrank.types import (
-        ClassicRankGuild,
-        ClassicRankGuildPower,
-        ClassicRankGuildRosterMember,
-    )
+    from domain.classicrank.constants import ClassicRankGuildSnapshotKind
+    from domain.classicrank.models import ClassicRankGuild, ClassicRankGuildPower, ClassicRankGuildRosterMember
 
     t0 = datetime(2026, 12, 22, 0, 5, 0, tzinfo=UTC)
     today = date(2026, 12, 22)

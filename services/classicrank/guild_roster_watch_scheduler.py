@@ -6,19 +6,11 @@ from typing import Final
 
 import discord
 
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.classicrank.models import ClassicRankGuildRosterSnapshotRecord
 from data.classicrank.queries import (
     get_classicrank_guild_daily_snapshots_for_day,
     get_classicrank_guild_roster_snapshots_by_ids,
     get_latest_prior_classicrank_guild_daily_snapshots,
-)
-from data.classicrank.validators import (
-    ClassicRankGuildPathNameError,
-    normalize_classicrank_guild_name,
-    normalize_classicrank_guild_name_key,
-    normalize_classicrank_guild_path_name,
-    normalize_classicrank_world,
 )
 from data.client import is_client_initialized
 from data.guild_roster_watch.models import ServerGuildRosterWatchConfig
@@ -29,6 +21,21 @@ from data.guild_roster_watch.queries import (
 )
 from data.user_characters.models import UserCharacter
 from data.user_characters.queries import get_all_user_characters
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.classicrank.normalization import (
+    ClassicRankGuildPathNameError,
+    normalize_classicrank_guild_name,
+    normalize_classicrank_guild_name_key,
+    normalize_classicrank_guild_path_name,
+    normalize_classicrank_world,
+)
+from domain.guild_roster_watch.models import (
+    GuildRosterCaptureResult,
+    GuildRosterWatchPassStatus,
+    GuildRosterWatchPostStatus,
+    UnrecordedGuildRosterWatchPost,
+    WatchedGuildTarget,
+)
 from services.classicrank.client import ClassicRankClient
 from services.classicrank.guild_roster_watch import (
     capture_daily_guild_rosters,
@@ -36,15 +43,7 @@ from services.classicrank.guild_roster_watch import (
     normalize_missing_guild_keys,
 )
 from services.classicrank.guild_roster_watch_delivery import post_guild_roster_watch_update
-from services.classicrank.guild_roster_watch_types import (
-    GuildRosterCaptureResult,
-    GuildRosterWatchPassResult,
-    GuildRosterWatchPassStatus,
-    GuildRosterWatchPostResult,
-    GuildRosterWatchPostStatus,
-    UnrecordedGuildRosterWatchPost,
-    WatchedGuildTarget,
-)
+from services.classicrank.guild_roster_watch_types import GuildRosterWatchPassResult, GuildRosterWatchPostResult
 from services.classicrank.scheduler_common import (
     DAILY_UTC_GRACE_WINDOW,
     DAILY_UTC_RETRY_BACKOFF_SECONDS,

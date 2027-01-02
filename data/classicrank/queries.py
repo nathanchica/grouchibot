@@ -1,7 +1,6 @@
 from collections.abc import Sequence
 from datetime import date
 
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.classicrank.models import (
     ClassicRankCharacterRecord,
     ClassicRankDailyHistoryRecord,
@@ -20,6 +19,7 @@ from data.classicrank.query_handlers import (
     handle_get_latest_prior_classicrank_guild_daily_snapshots,
     handle_get_latest_prior_classicrank_history,
 )
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 
 
 async def get_classicrank_character(

@@ -7,10 +7,6 @@ from sqlalchemy.exc import IntegrityError
 
 from data.guild_applications import executors, mutation_executors
 from data.guild_applications.cache.active_applicants import get_active_applicant_index
-from data.guild_applications.constants import (
-    GUILD_APPLICATIONS_MAX_WAITLIST_SIZE,
-    GuildApplicationStatus,
-)
 from data.guild_applications.errors import (
     ActiveGuildApplicationExistsError,
     GuildApplicationGuildConfigNotFoundError,
@@ -25,7 +21,8 @@ from data.guild_applications.mutations import (
     reorder_guild_waitlist,
     transition_application_to_manual_waitlist,
 )
-from data.guild_applications.types import WaitlistPositionRow
+from domain.guild_applications.constants import GUILD_APPLICATIONS_MAX_WAITLIST_SIZE, GuildApplicationStatus
+from domain.guild_applications.models import WaitlistPositionRow
 from tests.data.guild_applications.application_mutations.helpers import (
     LATER,
     NOW,

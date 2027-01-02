@@ -9,8 +9,8 @@ import discord
 
 from data.rotation_v2.constants import RotationAccess, RotationStatus
 from data.rotation_v2.types import RotationRecord
-from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
 from services.rotation_v2.queries import RotationAvailabilityResult, RotationAvailableMemberEntry
+from views.classicrank.formatting import CLASSICRANK_LIST_SOURCE_FOOTER
 from views.context import ViewContext
 from views.rotation_v2 import availability_view as availability_view_mod
 from views.rotation_v2.availability_view import RotationAvailabilityView

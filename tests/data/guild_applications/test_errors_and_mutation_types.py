@@ -5,11 +5,6 @@ from datetime import UTC, datetime
 import pytest
 
 from data.common.errors import DuplicateRecordError, RoleOverlapError
-from data.guild_applications.constants import (
-    GUILD_APPLICATIONS_MAX_WAITLIST_SIZE,
-    GuildApplicationRoleAction,
-    GuildApplicationStatus,
-)
 from data.guild_applications.errors import (
     ActiveGuildApplicationExistsError,
     GuildApplicationChannelConflictError,
@@ -35,9 +30,13 @@ from data.guild_applications.types import (
     ReorderWaitlistResult,
     ResetServerApplicationConfigResult,
     ResolveApplicationResult,
-    WaitlistPositionRow,
-    WaitlistPositionShift,
 )
+from domain.guild_applications.constants import (
+    GUILD_APPLICATIONS_MAX_WAITLIST_SIZE,
+    GuildApplicationRoleAction,
+    GuildApplicationStatus,
+)
+from domain.guild_applications.models import WaitlistPositionShift
 from tests.data.guild_applications.cache.helpers import make_config, make_guild
 
 
@@ -188,22 +187,6 @@ def test_application_mutation_result_dataclasses_validate_invariants():
     )
     assert shift.old_position == 3 and shift.new_position == 2
 
-    with pytest.raises(ValueError, match="waitlist status"):
-        WaitlistPositionShift(
-            application_id=11,
-            status=GuildApplicationStatus.OPEN,
-            old_position=2,
-            new_position=1,
-        )
-
-    with pytest.raises(ValueError, match="must differ"):
-        WaitlistPositionShift(
-            application_id=11,
-            status=GuildApplicationStatus.WAITLISTED,
-            old_position=2,
-            new_position=2,
-        )
-
     pending_app = _make_app(
         status=GuildApplicationStatus.WAITLIST_PENDING,
         waitlist_position=GUILD_APPLICATIONS_MAX_WAITLIST_SIZE,
@@ -329,64 +312,6 @@ def test_application_mutation_result_dataclasses_validate_invariants():
 
     with pytest.raises(ValueError, match="cannot both be True"):
         AttachDecisionThreadResult(application=accepted_app, attached=True, blocked_by_reapply=True)
-
-
-def test_waitlist_position_row_validation():
-    row = WaitlistPositionRow(
-        application_id=1,
-        status=GuildApplicationStatus.WAITLISTED,
-        waitlist_position=1,
-        thread_id=10,
-        thread_status_message_id=20,
-        waitlist_prompt_message_id=30,
-    )
-    assert row.application_id == 1 and row.waitlist_position == 1
-
-    with pytest.raises(ValueError, match="waitlist status"):
-        WaitlistPositionRow(
-            application_id=1,
-            status=GuildApplicationStatus.OPEN,
-            waitlist_position=1,
-        )
-
-    for bad_pos in (0, GUILD_APPLICATIONS_MAX_WAITLIST_SIZE + 1):
-        with pytest.raises(ValueError):
-            WaitlistPositionRow(
-                application_id=1,
-                status=GuildApplicationStatus.WAITLISTED,
-                waitlist_position=bad_pos,
-            )
-
-    with pytest.raises(ValueError, match="application_id"):
-        WaitlistPositionRow(
-            application_id=0,
-            status=GuildApplicationStatus.WAITLISTED,
-            waitlist_position=1,
-        )
-
-    with pytest.raises(ValueError, match="thread_id"):
-        WaitlistPositionRow(
-            application_id=1,
-            status=GuildApplicationStatus.WAITLISTED,
-            waitlist_position=1,
-            thread_id=0,
-        )
-
-    with pytest.raises(ValueError, match="thread_status_message_id"):
-        WaitlistPositionRow(
-            application_id=1,
-            status=GuildApplicationStatus.WAITLISTED,
-            waitlist_position=1,
-            thread_status_message_id=-1,
-        )
-
-    with pytest.raises(ValueError, match="waitlist_prompt_message_id"):
-        WaitlistPositionRow(
-            application_id=1,
-            status=GuildApplicationStatus.WAITLISTED,
-            waitlist_position=1,
-            waitlist_prompt_message_id=True,
-        )
 
 
 def test_result_dataclasses_reject_transient_none_status_with_value_error():

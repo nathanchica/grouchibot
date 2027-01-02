@@ -35,11 +35,12 @@ from data.user_characters.validators import (
     normalize_character_name,
     normalize_character_name_key,
 )
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from domain.classicrank.models import ClassicRankBatchLookupResult, ClassicRankCharacter, ClassicRankLookupResult
 from services.classicrank.actions import is_snapshot_fresh, lookup_classicrank_character, lookup_classicrank_characters
-from services.classicrank.constants import CLASSICRANK_DEFAULT_WORLD, CLASSICRANK_SNAPSHOT_TTL_SECONDS
-from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from services.classicrank.constants import CLASSICRANK_SNAPSHOT_TTL_SECONDS
 from services.classicrank.snapshots import load_cached_classicrank_characters, lookup_cached_classicrank_record
-from services.classicrank.types import ClassicRankBatchLookupResult, ClassicRankCharacter, ClassicRankLookupResult
 from services.common import (
     authorize_server_admin,
     extract_int_ctx,

@@ -6,7 +6,6 @@ from enum import StrEnum
 
 import discord
 
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.classicrank.models import ClassicRankGuildRosterSnapshotRecord
 from data.classicrank.mutations import record_classicrank_guild_daily_snapshot
 from data.classicrank.queries import (
@@ -14,8 +13,14 @@ from data.classicrank.queries import (
     get_classicrank_guild_roster_snapshots_by_ids,
     get_latest_prior_classicrank_guild_daily_snapshots,
 )
-from data.classicrank.types import ClassicRankGuild
-from data.classicrank.validators import (
+from data.guild_roster_watch.models import ServerGuildRosterWatchConfig, ServerGuildRosterWatchGuild
+from data.guild_roster_watch.queries import get_active_guild_roster_watch_configs
+from data.user_characters.models import UserCharacter
+from data.user_characters.queries import get_all_user_characters
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from domain.classicrank.models import ClassicRankGuild
+from domain.classicrank.normalization import (
     ClassicRankGuildPathNameError,
     normalize_classicrank_character_name,
     normalize_classicrank_character_name_key,
@@ -24,18 +29,14 @@ from data.classicrank.validators import (
     normalize_classicrank_guild_path_name,
     normalize_classicrank_world,
 )
-from data.guild_roster_watch.models import ServerGuildRosterWatchConfig, ServerGuildRosterWatchGuild
-from data.guild_roster_watch.queries import get_active_guild_roster_watch_configs
-from data.user_characters.models import UserCharacter
-from data.user_characters.queries import get_all_user_characters
-from services.classicrank.client import ClassicRankClient, get_classicrank_client
-from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
-from services.classicrank.guild_roster_watch_types import (
+from domain.guild_roster_watch.models import (
     DepartedGuildMember,
     GuildRosterCaptureResult,
+    GuildRosterWatchContext,
     GuildRosterWatchDiff,
     WatchedGuildTarget,
 )
+from services.classicrank.client import ClassicRankClient, get_classicrank_client
 from services.common import resolve_now
 from utils.user import resolve_display_names
 from utils.validation import ensure_utc_datetime, require_plain_date
@@ -57,15 +58,6 @@ class _PriorSnapshotSelection:
 
     outcome: _PriorSnapshotOutcome
     snapshot: ClassicRankGuildRosterSnapshotRecord | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class GuildRosterWatchContext:
-    """Validated UTC timestamp, target UTC day, and normalized ClassicRank world."""
-
-    curr_time: datetime
-    utc_day: date
-    world: str
 
 
 def _resolve_target_day(*, curr_time: datetime, utc_day: date | None) -> date:

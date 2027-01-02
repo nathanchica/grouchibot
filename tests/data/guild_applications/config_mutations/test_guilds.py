@@ -6,11 +6,9 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from data.classicrank import executors as classicrank_executors
-from data.classicrank.types import ClassicRankGuildRosterMember
 from data.common.errors import DuplicateRecordError
 from data.guild_applications import executors, mutation_executors
 from data.guild_applications.cache.config import clone_server_application_guild
-from data.guild_applications.constants import GUILD_APPLICATIONS_MAX_GUILDS
 from data.guild_applications.errors import (
     GuildApplicationChannelConflictError,
     GuildApplicationChannelImmutableError,
@@ -20,6 +18,8 @@ from data.guild_applications.mutations import (
     register_application_guild,
     update_application_guild,
 )
+from domain.classicrank.models import ClassicRankGuildRosterMember
+from domain.guild_applications.constants import GUILD_APPLICATIONS_MAX_GUILDS
 from tests.data.guild_applications.cache.helpers import make_config, make_guild
 from tests.data.guild_applications.config_mutations.helpers import NOW, make_cr_guild
 from tests.data.helpers import FakePGError, await_kwargs

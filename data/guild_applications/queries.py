@@ -3,12 +3,10 @@
 from collections.abc import Sequence
 from datetime import datetime
 
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.guild_applications.cache.index_common import (
     TrackedApplicationIndexRow,
     TrackedApplicationThread,
 )
-from data.guild_applications.constants import GuildApplicationStatus
 from data.guild_applications.models import (
     GuildApplication,
     ServerApplicationConfig,
@@ -43,7 +41,9 @@ from data.guild_applications.query_handlers import (
     handle_get_waitlist_pending_applications_needing_reminder,
     handle_has_active_waitlist_with_role,
 )
-from data.guild_applications.types import (
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.guild_applications.constants import GuildApplicationStatus
+from domain.guild_applications.models import (
     GuildApplicationStatusCounts,
     MaintenanceApplicationTarget,
     ServerActiveApplicationCounts,

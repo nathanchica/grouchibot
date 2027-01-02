@@ -8,7 +8,6 @@ from datetime import datetime, timedelta
 from typing import Final
 from uuid import UUID
 
-from data.classicrank.validators import normalize_bounded_classicrank_name
 from data.rotation_v2.constants import (
     RotationBlockSource,
     RotationBlockState,
@@ -31,6 +30,7 @@ from data.rotation_v2.types import (
 from data.rotation_v2.uow import run_uow_with_retry
 from data.rotation_v2.validators import GetBlocksInput, GetRotationInput
 from data.user_characters.queries import get_first_user_characters
+from domain.classicrank.normalization import normalize_bounded_classicrank_name
 from services.classicrank.actions import is_snapshot_fresh
 from services.classicrank.constants import CLASSICRANK_SNAPSHOT_TTL_SECONDS
 from services.classicrank.snapshots import load_cached_classicrank_characters, lookup_cached_classicrank_record

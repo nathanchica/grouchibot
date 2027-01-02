@@ -10,17 +10,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
-from data.classicrank.constants import ClassicRankGuildSnapshotKind
 from data.classicrank.models import ClassicRankGuildRosterSnapshotRecord
-from data.classicrank.validators import normalize_classicrank_guild_name_key
 from data.guild_roster_watch.models import GuildRosterWatchPostRecord
 from data.user_characters.models import UserCharacter
+from domain.classicrank.constants import ClassicRankGuildSnapshotKind
+from domain.classicrank.normalization import normalize_classicrank_guild_name_key
+from domain.guild_roster_watch.models import GuildRosterWatchPostStatus
 from services.classicrank import guild_roster_watch_delivery as service
 from services.classicrank.guild_roster_watch_delivery import post_guild_roster_watch_update
-from services.classicrank.guild_roster_watch_types import (
-    GuildRosterWatchPostResult,
-    GuildRosterWatchPostStatus,
-)
+from services.classicrank.guild_roster_watch_types import GuildRosterWatchPostResult
 from tests.factories import make_guild_roster_watch_config, make_watched_guild
 from utils.discord import GuildChannelResolution, GuildChannelStatus
 from utils.lock import KeyedAsyncLock

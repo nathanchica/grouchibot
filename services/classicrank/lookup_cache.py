@@ -5,11 +5,11 @@ from dataclasses import dataclass, field
 from cachetools import TTLCache
 
 from data.classicrank.cache import clear_classicrank_character_cache
+from domain.classicrank.models import ClassicRankLookupResult
 from services.classicrank.constants import (
     CLASSICRANK_NEGATIVE_CACHE_MAXSIZE,
     CLASSICRANK_NEGATIVE_CACHE_TTL_SECONDS,
 )
-from services.classicrank.types import ClassicRankLookupResult
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

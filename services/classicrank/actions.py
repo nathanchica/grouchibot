@@ -16,36 +16,32 @@ from data.classicrank.mutations import (
     upsert_classicrank_characters,
 )
 from data.classicrank.queries import get_classicrank_character, get_classicrank_characters
-from data.classicrank.validators import (
-    normalize_classicrank_character_name_key,
-    normalize_classicrank_world,
-)
 from data.common.errors import is_database_error
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
-from services.classicrank.client import (
-    ClassicRankClient,
-    get_classicrank_client,
-    normalize_classicrank_lookup_name,
-    split_classicrank_batch_chunks,
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from domain.classicrank.models import (
+    ClassicRankBatchLookupResult,
+    ClassicRankCharacter,
+    ClassicRankLookupResult,
+    ClassicRankLookupSource,
 )
+from domain.classicrank.normalization import (
+    normalize_classicrank_character_name_key,
+    normalize_classicrank_lookup_name,
+    normalize_classicrank_world,
+)
+from services.classicrank.client import ClassicRankClient, get_classicrank_client, split_classicrank_batch_chunks
 from services.classicrank.constants import (
     CLASSICRANK_BATCH_QUERY_MAX_BYTES,
-    CLASSICRANK_DEFAULT_WORLD,
     CLASSICRANK_FREE_BATCH_LIMIT,
     CLASSICRANK_SNAPSHOT_TTL_SECONDS,
 )
-from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 from services.classicrank.lookup_cache import (
     InflightLookupKey,
     LookupCacheState,
     get_lookup_cache_state,
     is_lookup_cache_state_active,
-)
-from services.classicrank.types import (
-    ClassicRankBatchLookupResult,
-    ClassicRankCharacter,
-    ClassicRankLookupResult,
-    ClassicRankLookupSource,
 )
 from services.common import resolve_now
 from utils.metrics import increment_metric

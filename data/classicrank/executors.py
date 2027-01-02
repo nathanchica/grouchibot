@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.sql.selectable import TypedReturnsRows
 
-from data.classicrank.constants import CLASSICRANK_UPSERT_BATCH_SIZE, ClassicRankGuildSnapshotKind
 from data.classicrank.models import (
     ClassicRankCharacterRecord,
     ClassicRankDailyHistoryRecord,
@@ -24,6 +23,9 @@ from data.classicrank.validators import (
     ValidatedClassicRankGuildRosterMemberUpsert,
     ValidatedClassicRankGuildUpsert,
 )
+from domain.classicrank.constants import ClassicRankGuildSnapshotKind
+
+CLASSICRANK_UPSERT_BATCH_SIZE: Final[int] = 500
 
 _UPSERT_UPDATE_COLUMNS: Final[tuple[str, ...]] = (
     "name",

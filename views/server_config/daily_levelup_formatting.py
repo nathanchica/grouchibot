@@ -3,14 +3,10 @@ from typing import Final, assert_never
 
 import discord
 
-from data.daily_levelup.constants import DEFAULT_DAILY_LEVELUP_MESSAGE
 from data.daily_levelup.models import ServerDailyLevelupConfig
+from domain.daily_levelup.constants import DEFAULT_DAILY_LEVELUP_MESSAGE, DailyLevelupConfigStatus
 from services.classicrank.daily_levelup_types import DailyLevelupPreview
-from services.server_config.daily_levelup import (
-    DailyLevelupConfigStatus,
-    resolve_daily_levelup_show_streaks,
-    resolve_daily_levelup_status,
-)
+from services.server_config.daily_levelup import resolve_daily_levelup_show_streaks, resolve_daily_levelup_status
 from views.server_config.formatting import format_channel_permission_names, format_role_ids_display
 
 DAILY_LEVELUP_SAVE_ERROR: Final[str] = "Failed to save daily level-up configuration. Please try again later."

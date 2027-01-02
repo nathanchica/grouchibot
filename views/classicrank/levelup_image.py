@@ -13,6 +13,7 @@ import discord
 from PIL import Image, ImageDraw, ImageOps
 
 from data.server_config.constants import DEFAULT_EMBED_COLOR
+from domain.daily_levelup.models import DailyLevelUpRow
 from utils.avatars import fetch_circular_avatars
 from utils.text import normalize_single_line
 from utils.validation import require_non_negative_int, require_positive_int
@@ -106,23 +107,6 @@ class DailyLevelUpAccentEdge(StrEnum):
     TOP = "top"
     BOTTOM = "bottom"
     NONE = "none"
-
-
-@dataclass(frozen=True, slots=True)
-class DailyLevelUpRow:
-    """Single character level-up entry rendered in a daily reset announcement card."""
-
-    user_id: int
-    display_name: str
-    char_name: str
-    old_level: int
-    new_level: int
-    avatar_urls: tuple[str, ...] = ()
-    fallback_name: str | None = None
-    streak_days: int = 0
-
-    def __post_init__(self) -> None:
-        require_non_negative_int(value=self.streak_days, name="streak_days")
 
 
 @dataclass(frozen=True, slots=True)

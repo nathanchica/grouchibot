@@ -1,26 +1,10 @@
 import logging
 from dataclasses import dataclass
-from datetime import datetime
-from enum import StrEnum
 from typing import Final
 
 import discord
 
-from data.classicrank.constants import (
-    CLASSICRANK_DEFAULT_WORLD,
-    CLASSICRANK_GUILD_NAME_MAX_LENGTH,
-    CLASSICRANK_GUILD_NORMALIZED_NAME_MAX_LENGTH,
-)
-from data.classicrank.types import ClassicRankGuild
-from data.classicrank.validators import (
-    ClassicRankGuildPathNameError,
-    normalize_classicrank_guild_name,
-    normalize_classicrank_guild_name_key,
-    normalize_classicrank_guild_path_name,
-    normalize_classicrank_world,
-)
 from data.common.errors import DuplicateRecordError, GuildRosterWatchCapacityError
-from data.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS
 from data.guild_roster_watch.models import ServerGuildRosterWatchConfig, ServerGuildRosterWatchGuild
 from data.guild_roster_watch.mutations import (
     delete_guild_roster_watch_config,
@@ -33,13 +17,36 @@ from data.guild_roster_watch.mutations import (
     remove_watched_guild as delete_watched_guild,
 )
 from data.guild_roster_watch.queries import get_guild_roster_watch_config
+from domain.classicrank.constants import (
+    CLASSICRANK_GUILD_CLOSE_MATCHES_MAX,
+    CLASSICRANK_GUILD_NAME_MAX_LENGTH,
+    CLASSICRANK_GUILD_NORMALIZED_NAME_MAX_LENGTH,
+)
+from domain.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from domain.classicrank.models import ClassicRankGuild
+from domain.classicrank.normalization import (
+    ClassicRankGuildPathNameError,
+    normalize_classicrank_guild_name,
+    normalize_classicrank_guild_name_key,
+    normalize_classicrank_guild_path_name,
+    normalize_classicrank_world,
+)
+from domain.guild_roster_watch.constants import (
+    GUILD_ROSTER_WATCH_MAX_GUILDS,
+    GUILD_ROSTER_WATCH_WORLD,
+    GuildRosterWatchConfigStatus,
+)
+from domain.guild_roster_watch.models import (
+    FoundWatchedGuildRegistration,
+    NotFoundWatchedGuildRegistration,
+    PrepareRegisterWatchedGuildResult,
+    UnavailableWatchedGuildRegistration,
+)
 from services.classicrank.client import (
     ClassicRankClient,
     get_classicrank_api_key,
     get_classicrank_client,
 )
-from services.classicrank.constants import CLASSICRANK_GUILD_CLOSE_MATCHES_MAX
-from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 from services.common import resolve_now
 from services.context import GuildContext
 from services.server_config.common import (
@@ -54,7 +61,6 @@ from utils.lock import KeyedAsyncLock
 
 logger = logging.getLogger(__name__)
 
-GUILD_ROSTER_WATCH_WORLD: Final[str] = CLASSICRANK_DEFAULT_WORLD
 # utils.perms.get_missing_channel_permissions maps send_messages to send_messages_in_threads for threads.
 GUILD_ROSTER_WATCH_REQUIRED_PERMISSIONS: Final[tuple[str, ...]] = (
     "view_channel",
@@ -65,50 +71,12 @@ GUILD_ROSTER_WATCH_REQUIRED_PERMISSIONS: Final[tuple[str, ...]] = (
 DEFAULT_GUILD_ROSTER_WATCH_LOCKS: Final[KeyedAsyncLock[int]] = KeyedAsyncLock()
 
 
-class GuildRosterWatchConfigStatus(StrEnum):
-    """Activation state for a server's guild roster watch configuration."""
-
-    ACTIVE = "active"
-    MISSING_GUILDS = "missing_guilds"
-    MISSING_CHANNEL = "missing_channel"
-    DISABLED = "disabled"
-
-
 @dataclass(frozen=True, slots=True)
 class GuildRosterWatchChannelUpdateResult:
     """Updated guild roster watch config paired with any missing bot permissions on the channel."""
 
     config: ServerGuildRosterWatchConfig
     missing_permissions: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class FoundWatchedGuildRegistration:
-    """Pre-validated guild registration matching a verified Windia guild on ClassicRank."""
-
-    guild: ClassicRankGuild
-    fetched_at: datetime
-
-
-@dataclass(frozen=True, slots=True)
-class NotFoundWatchedGuildRegistration:
-    """Pre-validated guild registration where ClassicRank returned 404, with optional spelling suggestions."""
-
-    query_name: str
-    close_matches: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class UnavailableWatchedGuildRegistration:
-    """Pre-validated guild registration where ClassicRank could not verify the guild right now."""
-
-    query_name: str
-    error_code: ClassicRankErrorCode
-
-
-type PrepareRegisterWatchedGuildResult = (
-    FoundWatchedGuildRegistration | NotFoundWatchedGuildRegistration | UnavailableWatchedGuildRegistration
-)
 
 
 @dataclass(frozen=True, slots=True)

@@ -2,8 +2,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from services.classicrank.constants import CLASSICRANK_SITE_URL
-from services.classicrank.guild_roster_watch_types import DepartedGuildMember
+from domain.classicrank.constants import CLASSICRANK_SITE_URL
+from domain.guild_roster_watch.models import DepartedGuildMember
 from utils.constants import UNICODE_BULLET, UNICODE_ELLIPSIS, UNICODE_EM_DASH, UNICODE_ZERO_WIDTH_SPACE
 from views.classicrank.guild_roster_watch_formatting import (
     GUILD_ROSTER_WATCH_DEPARTURES_INTRO,

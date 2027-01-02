@@ -9,13 +9,10 @@ from sqlalchemy.exc import NoResultFound
 
 from data import client
 from data.daily_levelup import executors
-from data.daily_levelup.constants import (
-    DAILY_LEVELUP_MAX_ALLOWED_ROLES,
-    DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
-)
 from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevelupRole
 from data.daily_levelup.mutations import delete_daily_levelup_config, update_daily_levelup_config
 from data.daily_levelup.queries import get_active_daily_levelup_configs, get_daily_levelup_config
+from domain.daily_levelup.constants import DAILY_LEVELUP_MAX_ALLOWED_ROLES, DAILY_LEVELUP_MESSAGE_MAX_LENGTH
 from tests.data.helpers import await_kwargs
 from utils.types import UNSET
 

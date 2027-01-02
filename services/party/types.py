@@ -6,7 +6,6 @@ from uuid import UUID
 import discord
 from pydantic import ValidationInfo, field_validator
 
-from data.classicrank.types import ClassicRankCharacter
 from data.party.constants import PartyAccess, PartyMembershipType
 from data.party.models import Party, PartyMember
 from data.party.types import PartyListPage, PartyMembersPage, PartySummary
@@ -26,6 +25,7 @@ from data.party.validators import (
     UnsetOrPartyName,
     coerce_party_temp_duration,
 )
+from domain.classicrank.models import ClassicRankCharacter
 from services.availability.types import AVAILABILITY_FIND_LOOKAHEAD_DAYS
 from services.common import ServiceInputModel
 from services.context import GuildContext

@@ -1,30 +1,31 @@
-import io
 import re
 from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 
-from services.guild_applications.template_errors import (
+from domain.guild_applications.constants import (
+    DISCORD_THREAD_NAME_MAX_LENGTH,
+    GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH,
+    GUILD_APPLICATION_TEMPLATE_MAX_LENGTH,
+    GUILD_APPLICATION_TRANSCRIPT_FILENAME_MAX_LENGTH,
+)
+from domain.guild_applications.template_errors import (
     PreferredNameError,
     PreferredNameErrorCode,
     PreferredNameErrorContext,
 )
-from services.guild_applications.templates import (
+from domain.guild_applications.templates import (
     DEFAULT_REJECTION_TEMPLATE,
     DEFAULT_WELCOME_TEMPLATE,
     DISCORD_NICKNAME_MAX_LENGTH,
-    DISCORD_THREAD_NAME_MAX_LENGTH,
-    MAX_TEMPLATE_LENGTH,
-    MAX_TRANSCRIPT_FILENAME_LENGTH,
-    PREFERRED_NAME_MAX_LENGTH,
     PREFERRED_NAME_MIN_LENGTH,
     TemplateContext,
     TranscriptMetadata,
     TranscriptQuestionAnswer,
     build_application_thread_name,
     build_server_nickname,
-    build_transcript_buffer,
     build_transcript_filename,
+    encode_transcript_bytes,
     normalize_preferred_name,
     render_application_template,
     render_rejection_message,
@@ -117,7 +118,7 @@ class TestTemplateRendering:
             context=context,
         )
         assert result == "<@10> | {preferred_name} | {user} | {character}"
-        assert MAX_TEMPLATE_LENGTH == 1_000
+        assert GUILD_APPLICATION_TEMPLATE_MAX_LENGTH == 1_000
 
         # A literal absent placeholder inside a present value must remain verbatim and not collapse.
         literal_absent_ctx = _ctx(user_id=10, guild_name="Foo {character}", character_name=None)
@@ -197,7 +198,10 @@ class TestPreferredNameAndNickname:
     def test_normalize_preferred_name_trims_collapses_and_keeps_zwj_emoji(self) -> None:
         assert normalize_preferred_name(raw_name="  Alice\t\nSmith \x00\u200b ") == "Alice Smith"
         assert normalize_preferred_name(raw_name="A") == "A"
-        assert normalize_preferred_name(raw_name="x" * PREFERRED_NAME_MAX_LENGTH) == "x" * PREFERRED_NAME_MAX_LENGTH
+        assert (
+            normalize_preferred_name(raw_name="x" * GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH)
+            == "x" * GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH
+        )
         zwj_emoji = "\U0001f469\u200d\U0001f4bb"
         assert normalize_preferred_name(raw_name=f" {zwj_emoji} Dev ") == f"{zwj_emoji} Dev"
 
@@ -208,16 +212,16 @@ class TestPreferredNameAndNickname:
             assert exc_info.value.code is PreferredNameErrorCode.EMPTY
             assert exc_info.value.context == PreferredNameErrorContext(
                 min_length=PREFERRED_NAME_MIN_LENGTH,
-                max_length=PREFERRED_NAME_MAX_LENGTH,
+                max_length=GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH,
             )
 
         with pytest.raises(PreferredNameError) as too_long_exc:
-            normalize_preferred_name(raw_name="x" * (PREFERRED_NAME_MAX_LENGTH + 1))
+            normalize_preferred_name(raw_name="x" * (GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH + 1))
         assert too_long_exc.value.code is PreferredNameErrorCode.TOO_LONG
         assert too_long_exc.value.context == PreferredNameErrorContext(
             min_length=PREFERRED_NAME_MIN_LENGTH,
-            max_length=PREFERRED_NAME_MAX_LENGTH,
-            actual_length=PREFERRED_NAME_MAX_LENGTH + 1,
+            max_length=GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH,
+            actual_length=GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH + 1,
         )
 
     def test_build_server_nickname_handles_preferred_only_and_exact_boundary(self) -> None:
@@ -265,7 +269,9 @@ class TestPreferredNameAndNickname:
 
         # Preferred name validation errors propagate through build_server_nickname.
         with pytest.raises(PreferredNameError) as exc_info:
-            build_server_nickname(preferred_name="x" * (PREFERRED_NAME_MAX_LENGTH + 1), character_name="Hero")
+            build_server_nickname(
+                preferred_name="x" * (GUILD_APPLICATION_PREFERRED_NAME_MAX_LENGTH + 1), character_name="Hero"
+            )
         assert exc_info.value.code is PreferredNameErrorCode.TOO_LONG
 
 
@@ -426,7 +432,7 @@ class TestTranscriptFilenameAndBuilder:
             guild_name="g" * 90,
             submitted_at=submitted_at,
         )
-        assert len(capped) <= MAX_TRANSCRIPT_FILENAME_LENGTH
+        assert len(capped) <= GUILD_APPLICATION_TRANSCRIPT_FILENAME_MAX_LENGTH
         assert capped.endswith("-application-2026-12-31.txt")
         assert _TRANSCRIPT_FILENAME_RE.fullmatch(capped)
 
@@ -437,7 +443,7 @@ class TestTranscriptFilenameAndBuilder:
             guild_name=f"{'g' * 35}_{'h' * 30}",
             submitted_at=submitted_at,
         )
-        assert len(dot_cut) <= MAX_TRANSCRIPT_FILENAME_LENGTH
+        assert len(dot_cut) <= GUILD_APPLICATION_TRANSCRIPT_FILENAME_MAX_LENGTH
         assert dot_cut.endswith("-application-2026-12-31.txt")
         assert ".." not in dot_cut
         assert "--" not in dot_cut
@@ -557,13 +563,12 @@ class TestTranscriptFilenameAndBuilder:
         )
         assert "Character:" not in text_no_char_name
 
-    def test_build_transcript_buffer_returns_rewound_utf8_bytesio(self) -> None:
+    def test_encode_transcript_bytes_returns_utf8_bytes(self) -> None:
         metadata = _metadata(preferred_name="Alice")
         entries = [TranscriptQuestionAnswer(question_number=1, prompt="Q?", answer="Ans ✨")]
-        buffer = build_transcript_buffer(metadata=metadata, entries=entries)
-        assert isinstance(buffer, io.BytesIO)
-        assert buffer.tell() == 0
-        assert buffer.read().decode("utf-8") == render_transcript_text(metadata=metadata, entries=entries)
+        encoded = encode_transcript_bytes(metadata=metadata, entries=entries)
+        assert isinstance(encoded, bytes)
+        assert encoded.decode("utf-8") == render_transcript_text(metadata=metadata, entries=entries)
 
     def test_defensive_validation_on_transcript_helpers(self) -> None:
         entries = [TranscriptQuestionAnswer(question_number=1, prompt="Q?", answer="A")]

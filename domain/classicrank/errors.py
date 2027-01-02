@@ -1,9 +1,11 @@
+"""Domain error codes, contexts, and exception class for ClassicRank lookups."""
+
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final, Self
 
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from domain.errors import DomainError
-from services.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 
 
 class ClassicRankErrorCode(StrEnum):

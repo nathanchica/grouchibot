@@ -3,7 +3,7 @@ from typing import Any, cast
 
 import pytest
 
-from data.guild_applications.types import GuildApplicationKey
+from domain.guild_applications.models import GuildApplicationKey
 from services.guild_applications.locks import (
     GuildApplicationApplyLockKey,
     GuildApplicationsGuildLockKey,

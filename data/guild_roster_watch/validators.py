@@ -1,10 +1,4 @@
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
-from data.classicrank.validators import (
-    ClassicRankGuildName,
-    ClassicRankWorld,
-    ValidatedClassicRankGuild,
-    normalize_classicrank_guild_name_key,
-)
+from data.classicrank.validators import ClassicRankGuildName, ClassicRankWorld, ValidatedClassicRankGuild
 from data.common.validators import (
     DataInputModel,
     NonNegativeBigInt,
@@ -13,6 +7,8 @@ from data.common.validators import (
     UnsetOrNullableSnowflakeId,
     UtcDatetime,
 )
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.classicrank.normalization import normalize_classicrank_guild_name_key
 from utils.types import UNSET
 
 

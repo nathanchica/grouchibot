@@ -9,7 +9,6 @@ from data.guild_applications.application_mutations.common import (
     lock_guild_and_application,
     run_application_transaction,
 )
-from data.guild_applications.constants import GuildApplicationStatus
 from data.guild_applications.models import GuildApplication
 from data.guild_applications.mutation_validators import (
     ClearRemovalCardCleanupInput,
@@ -21,6 +20,7 @@ from data.guild_applications.mutation_validators import (
     UpdateApplicationCardDeliveryInput,
     UpdateApplicationThreadMessagesInput,
 )
+from domain.guild_applications.constants import GuildApplicationStatus
 from utils.types import UNSET, UnsetType
 
 

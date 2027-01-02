@@ -4,19 +4,17 @@ from typing import Final, assert_never
 
 import discord
 
-from data.classicrank.constants import CLASSICRANK_URL_MAX_LENGTH
-from data.classicrank.types import ClassicRankCharacter
 from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
-from domain.errors import CommonErrorCode
-from services.classicrank.constants import (
+from domain.classicrank.constants import (
     CLASSICRANK_CHARACTER_NAME_MAX_LENGTH,
     CLASSICRANK_DEFAULT_WORLD,
-    CLASSICRANK_LIST_SOURCE_FOOTER,
+    CLASSICRANK_URL_MAX_LENGTH,
 )
-from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
-from services.classicrank.types import ClassicRankLookupResult
+from domain.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from domain.classicrank.models import ClassicRankCharacter, ClassicRankLookupResult
+from domain.errors import CommonErrorCode
 from services.user_characters.errors import (
     UserCharactersError,
     UserCharactersErrorCode,
@@ -36,7 +34,7 @@ from utils.constants import GUILD_ONLY_ERROR
 from utils.discord_text import escape_discord_text, format_bounded_discord_text, format_code_preview
 from utils.text import normalize_http_url, normalize_single_line
 from utils.validation import require_positive_int
-from views.classicrank.formatting import format_classicrank_source_footer
+from views.classicrank.formatting import CLASSICRANK_LIST_SOURCE_FOOTER, format_classicrank_source_footer
 from views.formatting import format_user_profile_link
 from views.roster import (
     DEFAULT_ROSTER_PAGE_SIZE,

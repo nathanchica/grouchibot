@@ -4,7 +4,6 @@ from typing import Annotated
 
 from pydantic import AfterValidator, BeforeValidator
 
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.classicrank.validators import (
     ClassicRankGuildNormalizedName,
     ClassicRankWorld,
@@ -17,7 +16,8 @@ from data.common.validators import (
     coerce_non_string_iterable,
     str_enum_validator,
 )
-from data.guild_applications.constants import GuildApplicationStatus
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.guild_applications.constants import GuildApplicationStatus
 
 
 def _coerce_statuses_iterable(value: object) -> tuple[object, ...]:

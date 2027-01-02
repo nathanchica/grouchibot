@@ -6,11 +6,11 @@ from typing import Final
 
 import discord
 
-from data.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
-from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
+from domain.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
 from utils.discord_text import escape_discord_text, format_bounded_discord_text
 from utils.text import normalize_single_line
 from utils.validation import is_strict_int, require_positive_int
+from views.classicrank.formatting import CLASSICRANK_LIST_SOURCE_FOOTER
 from views.components import (
     MAX_DISCORD_SELECT_OPTIONS,
     build_paginated_card_items,

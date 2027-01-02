@@ -3,10 +3,10 @@ import logging
 from collections.abc import Sequence
 from datetime import datetime
 
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
-from data.classicrank.validators import normalize_classicrank_character_name_key
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from domain.classicrank.normalization import normalize_classicrank_character_name_key
 from services.classicrank.actions import lookup_classicrank_characters
-from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 
 logger = logging.getLogger(__name__)
 

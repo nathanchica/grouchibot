@@ -1,20 +1,21 @@
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import Final, assert_never
 
 import discord
 from pydantic import TypeAdapter, ValidationError
 
-from data.daily_levelup.constants import (
-    DAILY_LEVELUP_MAX_ALLOWED_ROLES,
-    DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
-    DEFAULT_DAILY_LEVELUP_SHOW_STREAKS,
-)
 from data.daily_levelup.models import ServerDailyLevelupConfig
 from data.daily_levelup.mutations import delete_daily_levelup_config, update_daily_levelup_config
 from data.daily_levelup.queries import get_daily_levelup_config
-from data.daily_levelup.validators import ClearableDailyLevelupMessage, DailyLevelupFieldErrorType
+from data.daily_levelup.validators import ClearableDailyLevelupMessage
+from domain.daily_levelup.constants import (
+    DAILY_LEVELUP_MAX_ALLOWED_ROLES,
+    DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
+    DEFAULT_DAILY_LEVELUP_SHOW_STREAKS,
+    DailyLevelupConfigStatus,
+    DailyLevelupFieldErrorType,
+)
 from services.classicrank.daily_levelup_types import DailyLevelupPreview
 from services.classicrank.daily_levelups import (
     DAILY_LEVELUP_REQUIRED_PERMISSIONS,
@@ -39,15 +40,6 @@ from utils.discord import validate_guild_channel_selection
 from utils.types import UNSET, UnsetType
 
 _DAILY_LEVELUP_MESSAGE_ADAPTER: Final[TypeAdapter[str | None]] = TypeAdapter(ClearableDailyLevelupMessage)
-
-
-class DailyLevelupConfigStatus(StrEnum):
-    """Activation state for a server's daily level-up announcement configuration."""
-
-    ACTIVE = "active"
-    MISSING_ROLES = "missing_roles"
-    MISSING_CHANNEL = "missing_channel"
-    DISABLED = "disabled"
 
 
 @dataclass(frozen=True, slots=True)

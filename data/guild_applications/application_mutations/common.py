@@ -13,11 +13,11 @@ from data.guild_applications.cache.active_applicants import get_active_applicant
 from data.guild_applications.cache.index_common import TrackedApplicationThread
 from data.guild_applications.cache.lifecycle import get_guild_applications_index_lock
 from data.guild_applications.cache.tracked_threads import get_tracked_thread_index
-from data.guild_applications.constants import (
+from data.guild_applications.models import GuildApplication
+from domain.guild_applications.constants import (
     ACTIVE_GUILD_APPLICATION_STATUSES,
     RESOLVED_DECISION_GUILD_APPLICATION_STATUSES,
 )
-from data.guild_applications.models import GuildApplication
 from utils.types import UnsetType
 
 

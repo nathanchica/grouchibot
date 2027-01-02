@@ -8,7 +8,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.classicrank import executors as classicrank_executors
-from data.classicrank.types import ClassicRankGuild
 from data.common.errors import DuplicateRecordError, is_unique_violation
 from data.guild_applications import executors, mutation_executors
 from data.guild_applications.cache.config import (
@@ -23,7 +22,6 @@ from data.guild_applications.config_mutations.common import (
     reload_config_and_guild,
     require_immutable_channel_transition,
 )
-from data.guild_applications.constants import GUILD_APPLICATIONS_MAX_GUILDS
 from data.guild_applications.errors import (
     GuildApplicationChannelConflictError,
     GuildApplicationsGuildCapacityError,
@@ -34,6 +32,8 @@ from data.guild_applications.mutation_validators import (
     UpdateApplicationGuildInput,
 )
 from data.guild_applications.types import RegisterApplicationGuildResult
+from domain.classicrank.models import ClassicRankGuild
+from domain.guild_applications.constants import GUILD_APPLICATIONS_MAX_GUILDS
 from utils.types import UNSET, UnsetType
 
 _UNIQUE_CHANNEL_CONSTRAINT_SLOTS: Final[Mapping[str, str]] = {

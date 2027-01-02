@@ -1,4 +1,3 @@
-from enum import StrEnum
 from typing import Annotated
 
 from pydantic import BeforeValidator, Field
@@ -11,18 +10,13 @@ from data.common.validators import (
     build_field_error,
     unset_aware_before_validator,
 )
-from data.daily_levelup.constants import (
+from domain.daily_levelup.constants import (
     DAILY_LEVELUP_MAX_ALLOWED_ROLES,
     DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
+    DailyLevelupFieldErrorType,
 )
 from utils.text import normalize_multiline
 from utils.types import UNSET, UnsetType
-
-
-class DailyLevelupFieldErrorType(StrEnum):
-    """Structured `PydanticCustomError` error types for daily level-up configuration fields."""
-
-    MESSAGE_TOO_LONG = "daily_levelup_message_too_long"
 
 
 def _coerce_daily_levelup_message_value(value: object, *, clear_on_blank: bool) -> str | None:

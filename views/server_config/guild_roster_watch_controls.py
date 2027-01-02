@@ -8,16 +8,18 @@ from typing import TYPE_CHECKING, assert_never
 
 import discord
 
-from data.classicrank.constants import CLASSICRANK_GUILD_NAME_MAX_LENGTH
-from data.classicrank.types import ClassicRankGuild
-from data.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS
+from domain.classicrank.constants import CLASSICRANK_GUILD_NAME_MAX_LENGTH
+from domain.classicrank.models import ClassicRankGuild
+from domain.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS
+from domain.guild_roster_watch.models import (
+    FoundWatchedGuildRegistration,
+    NotFoundWatchedGuildRegistration,
+    UnavailableWatchedGuildRegistration,
+)
 from services.server_config.common import ALLOWED_ANNOUNCEMENT_CHANNEL_TYPES
 from services.server_config.errors import ServerConfigError
 from services.server_config.guild_roster_watch import (
-    FoundWatchedGuildRegistration,
-    NotFoundWatchedGuildRegistration,
     RegisterWatchedGuildResult,
-    UnavailableWatchedGuildRegistration,
     confirm_register_watched_guild,
     get_server_guild_roster_watch_config,
     is_guild_roster_watch_enabled,

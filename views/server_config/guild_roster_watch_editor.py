@@ -4,8 +4,8 @@ from dataclasses import replace
 
 import discord
 
-from data.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS
 from data.guild_roster_watch.models import ServerGuildRosterWatchConfig
+from domain.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS
 from services.server_config.guild_roster_watch import (
     RegisterWatchedGuildResult,
     get_guild_roster_watch_missing_channel_permissions,

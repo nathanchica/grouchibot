@@ -21,17 +21,6 @@ from data.availability.types import (
     UserAvailabilitySnapshot,
     WeeklyAvailabilityWindow,
 )
-from data.classicrank.types import (
-    ClassicRankCharacter,
-    ClassicRankGuild,
-    ClassicRankGuildPower,
-    ClassicRankGuildRosterMember,
-)
-from data.daily_levelup.constants import (
-    DAILY_LEVELUP_MAX_ALLOWED_ROLES,
-    DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
-    DEFAULT_DAILY_LEVELUP_MESSAGE,
-)
 from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
 from data.fame.types import FameMessageReactionResult, UserFameTotalEntry, UserFameTotalsPage
 from data.metrics.constants import MetricActorType, MetricUserType
@@ -71,6 +60,17 @@ from data.party.types import (
     TemporaryMembership,
     UpdatePartyMemberResult,
     UpdatePartyResult,
+)
+from domain.classicrank.models import (
+    ClassicRankCharacter,
+    ClassicRankGuild,
+    ClassicRankGuildPower,
+    ClassicRankGuildRosterMember,
+)
+from domain.daily_levelup.constants import (
+    DAILY_LEVELUP_MAX_ALLOWED_ROLES,
+    DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
+    DEFAULT_DAILY_LEVELUP_MESSAGE,
 )
 
 EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {

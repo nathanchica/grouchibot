@@ -6,11 +6,6 @@ import pytest
 
 from data.guild_applications import executors, mutation_executors
 from data.guild_applications.cache.config import clone_server_application_guild
-from data.guild_applications.constants import (
-    GUILD_APPLICATIONS_MAX_QUESTIONS,
-    GUILD_APPLICATIONS_MAX_ROLES_PER_ACTION,
-    GuildApplicationRoleAction,
-)
 from data.guild_applications.errors import (
     GuildApplicationQuestionCapacityError,
     GuildApplicationRoleCapacityError,
@@ -20,6 +15,11 @@ from data.guild_applications.errors import (
 from data.guild_applications.mutations import (
     replace_application_guild_questions,
     update_application_guild_roles,
+)
+from domain.guild_applications.constants import (
+    GUILD_APPLICATIONS_MAX_QUESTIONS,
+    GUILD_APPLICATIONS_MAX_ROLES_PER_ACTION,
+    GuildApplicationRoleAction,
 )
 from tests.data.guild_applications.cache.helpers import make_config, make_guild
 from tests.data.guild_applications.config_mutations.helpers import NOW

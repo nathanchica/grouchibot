@@ -6,14 +6,14 @@ from uuid import uuid4
 import discord
 import pytest
 
-from data.classicrank.types import ClassicRankCharacter
 from data.party.constants import PartyAccess, PartyCategory
 from data.party.types import PartySummary
-from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
+from domain.classicrank.models import ClassicRankCharacter
 from services.common import BlockedRoleRestriction, TimeoutRestriction
 from services.party.types import AvailablePartyMemberEntry, PartyAvailabilityResult
 from utils.constants import BOT_ACCESS_DENIED_ERROR
 from views import interaction_auth
+from views.classicrank.formatting import CLASSICRANK_LIST_SOURCE_FOOTER
 from views.context import ViewContext
 from views.formatting import format_timeout_notice
 from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR

@@ -10,7 +10,6 @@ import discord
 
 from data.rotation_v2.constants import RotationStatus
 from data.rotation_v2.types import RotationSummary, RotationTeamSummary
-from services.classicrank.constants import CLASSICRANK_LIST_SOURCE_FOOTER
 from services.context import GuildContext
 from services.party.types import PartyRoleWarningCode
 from services.rotation_v2.common import RotationRef, TeamRef
@@ -34,6 +33,7 @@ from utils.interactions import (
 )
 from utils.user import resolve_display_names
 from utils.validation import require_positive_int
+from views.classicrank.formatting import CLASSICRANK_LIST_SOURCE_FOOTER
 from views.components import build_paginated_card_items, edit_view_from_interaction, safe_edit_layout_view
 from views.context import ViewContext, ViewContextMixin
 from views.formatting import format_select_option_text, sanitize_db_error_message

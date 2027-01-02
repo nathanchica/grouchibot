@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta, timezone
 
-from services.classicrank.constants import CLASSICRANK_SITE_URL
+from domain.classicrank.constants import CLASSICRANK_SITE_URL
 from views.classicrank.formatting import format_classicrank_source_footer
 
 

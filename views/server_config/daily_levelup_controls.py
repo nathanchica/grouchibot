@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import discord
 
-from data.daily_levelup.constants import (
+from domain.daily_levelup.constants import (
     DAILY_LEVELUP_MAX_ALLOWED_ROLES,
     DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
     DEFAULT_DAILY_LEVELUP_MESSAGE,

@@ -5,12 +5,15 @@ import discord
 import pytest
 from pydantic import ValidationError
 
-from data.daily_levelup.constants import DAILY_LEVELUP_MAX_ALLOWED_ROLES, DAILY_LEVELUP_MESSAGE_MAX_LENGTH
+from domain.daily_levelup.constants import (
+    DAILY_LEVELUP_MAX_ALLOWED_ROLES,
+    DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
+    DailyLevelupConfigStatus,
+)
 from services.context import GuildContext
 from services.server_config import common as common_service
 from services.server_config import daily_levelup as service
 from services.server_config.daily_levelup import (
-    DailyLevelupConfigStatus,
     get_daily_levelup_missing_channel_permissions,
     get_server_daily_levelup_config,
     is_daily_levelup_channel_cached,

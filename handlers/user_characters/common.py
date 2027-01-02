@@ -5,8 +5,8 @@ import discord
 from discord.ext import commands
 
 from data.metrics.constants import MetricOutcome
+from domain.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 from handlers.common import set_command_metric_outcome
-from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 
 logger = logging.getLogger(__name__)
 

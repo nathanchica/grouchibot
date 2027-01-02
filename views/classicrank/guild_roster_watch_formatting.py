@@ -4,11 +4,8 @@ from typing import Final
 
 import discord
 
-from data.classicrank.validators import (
-    normalize_classicrank_guild_name,
-    normalize_classicrank_guild_name_key,
-)
-from services.classicrank.guild_roster_watch_types import DepartedGuildMember
+from domain.classicrank.normalization import normalize_classicrank_guild_name, normalize_classicrank_guild_name_key
+from domain.guild_roster_watch.models import DepartedGuildMember
 from utils.constants import UNICODE_BULLET, UNICODE_ELLIPSIS
 from utils.discord_text import escape_discord_text, format_bounded_discord_text
 from utils.text import normalize_single_line

@@ -10,10 +10,6 @@ from data.guild_applications import executors
 from data.guild_applications.application_mutations import common as application_mutations_common
 from data.guild_applications.cache.active_applicants import get_active_applicant_index
 from data.guild_applications.cache.tracked_threads import get_tracked_thread_index
-from data.guild_applications.constants import (
-    GuildApplicationResolutionReason,
-    GuildApplicationStatus,
-)
 from data.guild_applications.mutations import (
     attach_decision_thread,
     attach_draft_thread,
@@ -28,6 +24,7 @@ from data.guild_applications.mutations import (
     update_application_card_delivery,
     update_application_thread_messages,
 )
+from domain.guild_applications.constants import GuildApplicationResolutionReason, GuildApplicationStatus
 from tests.data.guild_applications.application_mutations.helpers import (
     LATER,
     NOW,

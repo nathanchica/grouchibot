@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from services.guild_applications.parser_errors import AnswerLengthViolation, AnswerParseError
+from domain.guild_applications.parser_errors import AnswerLengthViolation, AnswerParseError
 from utils.text import clean_multiline, has_visible_chars, normalize_multiline, normalize_single_line
 from utils.validation import is_strict_int, require_positive_int, require_strict_int
 

@@ -6,7 +6,6 @@ from typing import Final
 
 import discord
 
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.classicrank.models import ClassicRankDailyHistoryRecord
 from data.classicrank.mutations import create_daily_levelup_post
 from data.classicrank.queries import (
@@ -14,26 +13,23 @@ from data.classicrank.queries import (
     get_daily_levelup_post_server_ids,
     get_latest_prior_classicrank_history,
 )
-from data.classicrank.validators import normalize_classicrank_world
 from data.client import is_client_initialized
 from data.daily_levelup.models import ServerDailyLevelupConfig
 from data.daily_levelup.queries import get_active_daily_levelup_configs
 from data.user_characters.models import UserCharacter
 from data.user_characters.queries import get_all_user_characters
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.classicrank.normalization import normalize_classicrank_world
+from domain.daily_levelup.models import (
+    DailyHistoryCaptureResult,
+    DailyLevelupPassStatus,
+    DailyLevelupPostStatus,
+    UnrecordedDailyLevelupPost,
+)
 from services.classicrank.client import ClassicRankClient
 from services.classicrank.daily_levelup_types import (
-    DailyHistoryCaptureResult,
+    DailyLevelupPassResult,
     DailyLevelupPostResult,
-    DailyLevelupPostStatus,
-)
-from services.classicrank.daily_levelup_types import (
-    DailyLevelupPassResult as DailyLevelupPassResult,
-)
-from services.classicrank.daily_levelup_types import (
-    DailyLevelupPassStatus as DailyLevelupPassStatus,
-)
-from services.classicrank.daily_levelup_types import (
-    UnrecordedDailyLevelupPost as UnrecordedDailyLevelupPost,
 )
 from services.classicrank.daily_levelups import (
     capture_daily_character_history,

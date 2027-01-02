@@ -7,10 +7,6 @@ from typing import Annotated, Any, Final, cast
 
 from pydantic import AfterValidator, BeforeValidator, model_validator
 
-from data.classicrank.constants import (
-    CLASSICRANK_DEFAULT_WORLD,
-    CLASSICRANK_GUILD_NAME_MAX_LENGTH,
-)
 from data.classicrank.validators import (
     ClassicRankGuildNormalizedName,
     ClassicRankWorld,
@@ -28,7 +24,10 @@ from data.common.validators import (
     str_enum_validator,
     unset_aware_before_validator,
 )
-from data.guild_applications.constants import (
+from data.guild_applications.validators import GuildApplicationStatusField
+from data.user_settings.constants import USER_TIMEZONE_MAX_LENGTH, USER_TIMEZONE_PATTERN
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD, CLASSICRANK_GUILD_NAME_MAX_LENGTH
+from domain.guild_applications.constants import (
     ACTIVE_GUILD_APPLICATION_STATUSES,
     GUILD_APPLICATION_ADMIN_NOTE_MAX_LENGTH,
     GUILD_APPLICATION_DESCRIPTION_MAX_LENGTH,
@@ -45,8 +44,6 @@ from data.guild_applications.constants import (
     GuildApplicationResolutionReason,
     GuildApplicationStatus,
 )
-from data.guild_applications.validators import GuildApplicationStatusField
-from data.user_settings.constants import USER_TIMEZONE_MAX_LENGTH, USER_TIMEZONE_PATTERN
 from utils.constants import MAX_BIGINT
 from utils.text import normalize_multiline, normalize_single_line
 from utils.types import UNSET, UnsetType

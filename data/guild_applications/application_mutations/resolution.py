@@ -6,7 +6,6 @@ from datetime import datetime
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.client import DbLifecycleState
 from data.common.errors import is_foreign_key_violation
 from data.guild_applications import executors, mutation_executors
@@ -16,13 +15,6 @@ from data.guild_applications.application_mutations.common import (
     lock_guild_and_application,
     run_application_transaction,
     sync_indexes_for_application,
-)
-from data.guild_applications.constants import (
-    ACTIVE_GUILD_APPLICATION_STATUSES,
-    SUBMITTED_ACTIVE_GUILD_APPLICATION_STATUSES,
-    WAITLIST_GUILD_APPLICATION_STATUSES,
-    GuildApplicationResolutionReason,
-    GuildApplicationStatus,
 )
 from data.guild_applications.errors import (
     ActiveGuildApplicationExistsError,
@@ -35,7 +27,16 @@ from data.guild_applications.mutation_validators import (
     CreateBypassedAcceptedApplicationInput,
     RejectGuildApplicationInput,
 )
-from data.guild_applications.types import ResolveApplicationResult, WaitlistPositionShift
+from data.guild_applications.types import ResolveApplicationResult
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.guild_applications.constants import (
+    ACTIVE_GUILD_APPLICATION_STATUSES,
+    SUBMITTED_ACTIVE_GUILD_APPLICATION_STATUSES,
+    WAITLIST_GUILD_APPLICATION_STATUSES,
+    GuildApplicationResolutionReason,
+    GuildApplicationStatus,
+)
+from domain.guild_applications.models import WaitlistPositionShift
 from utils.types import UNSET, UnsetType
 
 

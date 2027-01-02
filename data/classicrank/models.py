@@ -20,7 +20,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from data.classicrank.constants import (
+from data.common.models import Base, TimestampMixin, UTCDateTime, str_enum_column
+from domain.classicrank.constants import (
     CLASSICRANK_CHARACTER_NAME_MAX_LENGTH,
     CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH,
     CLASSICRANK_GUILD_NAME_MAX_LENGTH,
@@ -30,13 +31,12 @@ from data.classicrank.constants import (
     CLASSICRANK_WORLD_PATTERN,
     ClassicRankGuildSnapshotKind,
 )
-from data.classicrank.types import (
+from domain.classicrank.models import (
     ClassicRankCharacter,
     ClassicRankGuild,
     ClassicRankGuildPower,
     ClassicRankGuildRosterMember,
 )
-from data.common.models import Base, TimestampMixin, UTCDateTime, str_enum_column
 
 
 class ClassicRankCharacterRecord(TimestampMixin, Base):

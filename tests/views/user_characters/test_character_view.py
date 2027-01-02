@@ -2,9 +2,8 @@ from datetime import UTC, datetime
 
 import discord
 
-from data.classicrank.types import ClassicRankCharacter
-from services.classicrank.constants import CLASSICRANK_SITE_URL
-from services.classicrank.types import ClassicRankLookupResult, ClassicRankLookupSource
+from domain.classicrank.constants import CLASSICRANK_SITE_URL
+from domain.classicrank.models import ClassicRankCharacter, ClassicRankLookupResult, ClassicRankLookupSource
 from views.user_characters.character_view import (
     CharacterProfileItems,
     CharacterView,

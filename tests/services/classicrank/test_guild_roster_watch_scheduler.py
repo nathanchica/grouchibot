@@ -6,12 +6,18 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from data.classicrank.constants import ClassicRankGuildSnapshotKind
 from data.classicrank.models import ClassicRankGuildRosterSnapshotRecord
 from data.guild_roster_watch.models import ServerGuildRosterWatchConfig, ServerGuildRosterWatchGuild
 from data.user_characters.models import UserCharacter
+from domain.classicrank.constants import ClassicRankGuildSnapshotKind
+from domain.classicrank.errors import ClassicRankError
+from domain.guild_roster_watch.models import (
+    GuildRosterCaptureResult,
+    GuildRosterWatchPassStatus,
+    GuildRosterWatchPostStatus,
+    UnrecordedGuildRosterWatchPost,
+)
 from services.classicrank import guild_roster_watch_scheduler as scheduler
-from services.classicrank.errors import ClassicRankError
 from services.classicrank.guild_roster_watch_scheduler import (
     GUILD_ROSTER_WATCH_GRACE_WINDOW,
     GUILD_ROSTER_WATCH_RETRY_BACKOFF_SECONDS,
@@ -20,13 +26,7 @@ from services.classicrank.guild_roster_watch_scheduler import (
     run_guild_roster_watch_loop,
     run_guild_roster_watch_pass,
 )
-from services.classicrank.guild_roster_watch_types import (
-    GuildRosterCaptureResult,
-    GuildRosterWatchPassStatus,
-    GuildRosterWatchPostResult,
-    GuildRosterWatchPostStatus,
-    UnrecordedGuildRosterWatchPost,
-)
+from services.classicrank.guild_roster_watch_types import GuildRosterWatchPostResult
 
 
 def _make_config(

@@ -22,8 +22,8 @@ from data.guild_applications.models import (
     ServerApplicationGuildQuestion,
     ServerApplicationGuildRole,
 )
-from data.guild_applications.types import GuildApplicationKey
 from data.metrics.constants import MetricName, MetricUserType
+from domain.guild_applications.models import GuildApplicationKey
 from utils.metrics import increment_metric
 from utils.validation import require_positive_int
 

@@ -6,7 +6,6 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError, NoResultFound
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.client import DbLifecycleState
 from data.common.errors import is_foreign_key_violation, is_unique_violation
 from data.guild_applications import executors, mutation_executors
@@ -17,10 +16,6 @@ from data.guild_applications.application_mutations.common import (
     sync_indexes_for_application,
 )
 from data.guild_applications.cache.active_applicants import get_active_applicant_index
-from data.guild_applications.constants import (
-    GUILD_APPLICATIONS_MAX_WAITLIST_SIZE,
-    GuildApplicationStatus,
-)
 from data.guild_applications.errors import (
     ActiveGuildApplicationExistsError,
     GuildApplicationGuildConfigNotFoundError,
@@ -36,12 +31,10 @@ from data.guild_applications.mutation_validators import (
     ReorderGuildWaitlistInput,
     TransitionApplicationToManualWaitlistInput,
 )
-from data.guild_applications.types import (
-    ManualWaitlistResult,
-    OfferWaitlistResult,
-    ReorderWaitlistResult,
-    WaitlistPositionShift,
-)
+from data.guild_applications.types import ManualWaitlistResult, OfferWaitlistResult, ReorderWaitlistResult
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
+from domain.guild_applications.constants import GUILD_APPLICATIONS_MAX_WAITLIST_SIZE, GuildApplicationStatus
+from domain.guild_applications.models import WaitlistPositionShift
 from utils.types import UNSET, UnsetType
 
 
@@ -501,7 +494,7 @@ async def handle_reorder_guild_waitlist(
             if row.waitlist_position == position:
                 continue
             positions_by_app_id[row.application_id] = position
-            # Include every row whose rank changed (matching services.guild_applications.waitlist.reorder_waitlist).
+            # Include every row whose rank changed (matching domain.guild_applications.waitlist.reorder_waitlist).
             shifts.append(
                 WaitlistPositionShift(
                     application_id=row.application_id,

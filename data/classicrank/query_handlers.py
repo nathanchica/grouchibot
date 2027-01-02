@@ -8,7 +8,6 @@ from data.classicrank.cache import (
     get_cached_classicrank_character,
     get_cached_classicrank_characters,
 )
-from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.classicrank.models import (
     ClassicRankCharacterRecord,
     ClassicRankDailyHistoryRecord,
@@ -28,6 +27,7 @@ from data.classicrank.validators import (
     GetLatestPriorClassicRankHistoryInput,
 )
 from data.common.retry import run_read
+from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 
 
 async def handle_get_classicrank_character(

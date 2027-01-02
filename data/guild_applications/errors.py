@@ -3,7 +3,7 @@
 from typing import Literal
 
 from data.common.errors import DuplicateRecordError, RoleOverlapError
-from data.guild_applications.constants import GuildApplicationRoleAction
+from domain.guild_applications.constants import GuildApplicationRoleAction
 
 
 class GuildApplicationsDataError(Exception):
