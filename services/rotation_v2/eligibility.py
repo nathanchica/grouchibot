@@ -17,11 +17,11 @@ from data.server_config.queries import get_server_config
 from data.timeout.queries import get_user_timeouts
 from data.user_characters.models import UserCharacter
 from data.user_characters.queries import get_first_user_characters
+from domain.timezone import try_parse_zoneinfo
 from services.availability.projection import has_active_overrides, project_user_availability_in_utc
 from services.classicrank.snapshots import load_cached_classicrank_characters, lookup_cached_classicrank_record
 from services.rotation_v2.engine import EngineCandidateSpec
 from services.rotation_v2.grid import index_opt_out_blocks_by_user, project_full_30m_blocks
-from utils.timezone import try_parse_zoneinfo
 from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 _OVERRIDE_DATE_BUFFER_DAYS: Final[int] = 2

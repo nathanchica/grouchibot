@@ -56,6 +56,7 @@ ALLOWED_PURE_LEAF_UTILS: frozenset[str] = frozenset(
         "utils.constants",
         "utils.duration",
         "utils.emoji",
+        "utils.mentions",
         "utils.pagination",
         "utils.text",
         "utils.types",

@@ -14,7 +14,6 @@ from data import client
 from data.common import retry
 from data.common.errors import is_database_error
 from data.fame import executors as fame_executors
-from data.fame.constants import FameSource
 from data.fame.mutation_handlers import handle_adjust_users_fame, handle_create_fame_message
 from data.party import executors as party_executors
 from data.party.constants import PartyCategory
@@ -26,7 +25,6 @@ from data.party.mutation_handlers import (
 )
 from data.server_config import executors as config_executors
 from data.server_config.cache import clear_server_config_cache
-from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.server_config.models import ServerConfig
 from data.server_config.mutation_handlers import handle_delete_server_config, handle_update_server_config
 from data.server_config.query_handlers import handle_get_server_config
@@ -39,6 +37,8 @@ from data.timeout.mutation_handlers import (
     handle_update_user_timeout,
 )
 from data.timeout.query_handlers import handle_get_user_timeout
+from domain.fame.constants import FameSource
+from domain.server_config.constants import DEFAULT_EMBED_COLOR
 from tests.data.helpers import await_args
 
 

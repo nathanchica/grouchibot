@@ -4,7 +4,6 @@ from typing import Any
 
 import pytest
 
-from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
 from domain.classicrank.constants import CLASSICRANK_CHARACTER_NAME_MAX_LENGTH, CLASSICRANK_SITE_URL
 from domain.classicrank.errors import ClassicRankError, ClassicRankErrorCode, ClassicRankErrorContext
@@ -14,20 +13,23 @@ from domain.classicrank.models import (
     ClassicRankLookupResult,
     ClassicRankLookupSource,
 )
-from services.user_characters.errors import (
+from domain.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
+from domain.user_characters.errors import (
     UserCharactersError,
     UserCharactersErrorCode,
     UserCharactersErrorContext,
 )
-from services.user_characters.types import (
-    CharacterOwnerLookupResult,
+from domain.user_characters.models import (
     FoundCharacterRegistration,
     MissingCharacterRegistration,
+    UnavailableCharacterRegistration,
+    UnregisteredServerMemberEntry,
+)
+from services.user_characters.types import (
+    CharacterOwnerLookupResult,
     RemoveUserCharacterResult,
     ServerCharacterEntry,
     ServerCharactersSnapshot,
-    UnavailableCharacterRegistration,
-    UnregisteredServerMemberEntry,
     UserCharactersSnapshot,
 )
 from utils.constants import GUILD_ONLY_ERROR

@@ -5,6 +5,9 @@ import discord
 from discord import app_commands
 
 from data.metrics.constants import MetricOutcome
+from domain.timezone import MAX_TIMEZONE_AUTOCOMPLETE_RESULTS
+from domain.user_settings.errors import UserSettingsError
+from domain.user_settings.models import TimezoneClearImpact
 from handlers.common import (
     mark_command_error_outcome,
     set_command_metric_outcome,
@@ -19,11 +22,9 @@ from services.user_settings.actions import (
     search_timezone_candidates,
     set_user_timezone,
 )
-from services.user_settings.errors import UserSettingsError
-from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResult
+from services.user_settings.types import UpdateTimezoneResult
 from utils.constants import GENERIC_ERROR
 from utils.interactions import edit_ephemeral_deferred_error, edit_original_view, ensure_interaction_deferred
-from utils.timezone import MAX_TIMEZONE_AUTOCOMPLETE_RESULTS
 from views.context import ViewContext
 from views.user_settings.clear_timezone_view import TimezoneClearConfirmView
 from views.user_settings.formatting import (

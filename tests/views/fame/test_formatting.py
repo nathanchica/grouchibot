@@ -4,10 +4,10 @@ from unittest.mock import MagicMock
 import discord
 import pytest
 
-from data.fame.constants import FameSource
-from data.fame.types import UserFameTotalEntry
 from domain.errors import CommonErrorCode
-from services.fame.errors import FameCode, FameError, FameErrorCode, FameErrorContext
+from domain.fame.constants import FameSource
+from domain.fame.errors import FameCode, FameError, FameErrorCode, FameErrorContext
+from domain.fame.models import UserFameTotalEntry
 from utils.constants import GUILD_ONLY_ERROR
 from views.fame.formatting import (
     MAX_EMBED_FIELD_VALUE_LENGTH,

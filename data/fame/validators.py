@@ -16,35 +16,18 @@ from data.common.validators import (
     UtcDatetime,
     str_enum_validator,
 )
-from data.fame.constants import (
+from domain.fame.constants import (
     DEFAULT_FAME_BOARD_LOOKBACK,
     DEFAULT_FAME_BOARD_PAGE_SIZE,
-    MENTION_COMMAND_FAME_SOURCES,
     FameSource,
     FameTransactionType,
 )
+from domain.fame.rules import resolve_fame_idempotency_key
 
 FameSourceField = Annotated[FameSource, str_enum_validator(FameSource)]
 FameTransactionTypeField = Annotated[FameTransactionType, str_enum_validator(FameTransactionType)]
 
 _SNOWFLAKE_ADAPTER: Final[TypeAdapter[int]] = TypeAdapter(SnowflakeId)
-
-
-def build_mention_idempotency_key(*, message_id: int) -> str:
-    """Returns the action-independent idempotency key shared by mention commands for a message."""
-    normalized_message_id = _SNOWFLAKE_ADAPTER.validate_python(message_id)
-    return f"mention_command:{normalized_message_id}"
-
-
-def _resolve_idempotency_key(
-    *,
-    source: FameSource,
-    source_id: str | None,
-    idempotency_key: str | None,
-) -> str | None:
-    if idempotency_key is None and source_id is not None and source in MENTION_COMMAND_FAME_SOURCES:
-        return f"mention_command:{source_id}"
-    return idempotency_key
 
 
 def _coerce_fame_by_user_map(value: object) -> dict[int, object]:
@@ -121,7 +104,7 @@ class AdjustUsersFameInput(DataInputModel):
     @property
     def resolved_idempotency_key(self) -> str | None:
         """Explicit idempotency key or derived mention-command key when applicable."""
-        return _resolve_idempotency_key(
+        return resolve_fame_idempotency_key(
             source=self.source,
             source_id=self.source_id,
             idempotency_key=self.idempotency_key,
@@ -149,7 +132,7 @@ class SetUsersFameInput(DataInputModel):
     @property
     def resolved_idempotency_key(self) -> str | None:
         """Explicit idempotency key or derived mention-command key when applicable."""
-        return _resolve_idempotency_key(
+        return resolve_fame_idempotency_key(
             source=self.source,
             source_id=self.source_id,
             idempotency_key=self.idempotency_key,

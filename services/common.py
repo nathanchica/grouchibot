@@ -10,12 +10,12 @@ import discord
 from pydantic import TypeAdapter, ValidationError
 
 from data.common.validators import DataInputModel
-from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.server_config.models import ServerConfig
 from data.server_config.queries import get_server_config
 from data.timeout.models import UserTimeout
 from data.timeout.queries import get_user_timeout
 from domain.errors import AdminPermissionError, DomainError
+from domain.server_config.constants import DEFAULT_EMBED_COLOR
 from services.context import GuildContext
 from services.errors import RestrictionVerificationError, ServerConfigLookupError, TimeoutLookupError
 from utils.perms import has_member_role_data, is_role_blocked, is_server_admin

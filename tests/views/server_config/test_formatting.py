@@ -1,8 +1,8 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from data.server_config.constants import EmbedColor
-from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
+from domain.server_config.constants import EmbedColor
+from domain.server_config.errors import ServerConfigError, ServerConfigErrorCode
 from tests.factories import make_server_config
 from views.server_config.formatting import (
     SELF_LOCKOUT_ERROR,

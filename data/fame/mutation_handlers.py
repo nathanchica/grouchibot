@@ -8,18 +8,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data.common.errors import DuplicateRecordError, is_unique_violation
 from data.common.retry import run_transaction
 from data.fame import executors
-from data.fame.constants import (
-    FameSource,
-    FameTransactionType,
-)
 from data.fame.models import FameMessage, FameMessageTarget, FameTransaction
-from data.fame.types import FameMessageReactionResult
 from data.fame.validators import (
     AdjustUsersFameInput,
     CreateFameMessageInput,
     RecordFameMessageReactionInput,
     SetUsersFameInput,
 )
+from domain.fame.constants import FameSource, FameTransactionType
+from domain.fame.models import FameMessageReactionResult
 from utils.constants import MAX_BIGINT, MIN_BIGINT
 
 

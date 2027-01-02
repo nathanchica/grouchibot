@@ -7,14 +7,8 @@ from discord.ext import commands
 
 from cogs.fame import FameCog, setup
 from command_docs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
+from domain.fame.models import MENTION_DROP_FAME, MENTION_RAISE_FAME, SLASH_DROP_FAME, SLASH_RAISE_FAME, FameActionSpec
 from handlers.fame.reactions import FameMessageEditDebouncer
-from services.fame.common import (
-    MENTION_DROP_FAME,
-    MENTION_RAISE_FAME,
-    SLASH_DROP_FAME,
-    SLASH_RAISE_FAME,
-    FameActionSpec,
-)
 from tests.cogs.helpers import invoke_cog_command
 from utils.lock import KeyedAsyncLock
 

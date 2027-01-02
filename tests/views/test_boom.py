@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 from utils.avatars import AVATAR_MAX_ASSET_SIZE
-from utils.user import UserMentionErrorReason
+from utils.mentions import UserMentionErrorReason
 from views.boom import (
     BOOM_AVATAR_SIZE,
     BOOM_IMAGE_FILENAME,

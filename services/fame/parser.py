@@ -1,35 +1,16 @@
 from dataclasses import dataclass
-from typing import Final
 
 import discord
 from discord.ext import commands
 
-from services.fame.common import FameAction
-from services.fame.errors import FameError, FameErrorCode
-from utils.user import (
-    UserMentionErrorReason,
-    UserMentionParseError,
-    extract_user_mentions,
-    is_bot_or_system_user,
-    resolve_guild_member_by_id,
+from domain.fame.constants import FameAction
+from domain.fame.errors import FameError
+from domain.fame.parser import (
+    extract_fame_check_target_id,
+    extract_leading_fame_targets,
+    require_fame_action,
 )
-
-MAX_FAME_TARGETS: Final[int] = 50
-
-_VALID_ACTIONS: Final[frozenset[str]] = frozenset({"raise", "drop"})
-_FAME_TARGET_ERROR_CODES: Final[dict[UserMentionErrorReason, FameErrorCode]] = {
-    "missing": FameErrorCode.PARSE_MISSING_TARGETS,
-    "role": FameErrorCode.PARSE_ROLE_TARGET,
-    "mass_mention": FameErrorCode.PARSE_MASS_MENTION_TARGET,
-    "too_many": FameErrorCode.PARSE_TOO_MANY_TARGETS,
-}
-_FAME_CHECK_ERROR_CODES: Final[dict[UserMentionErrorReason, FameErrorCode]] = {
-    "missing": FameErrorCode.PARSE_MISSING_CHECK_TARGET,
-    "role": FameErrorCode.PARSE_ROLE_TARGET,
-    "mass_mention": FameErrorCode.PARSE_MASS_MENTION_TARGET,
-    "multiple": FameErrorCode.PARSE_MULTIPLE_CHECK_TARGETS,
-    "invalid_trailing": FameErrorCode.PARSE_INVALID_CHECK_USAGE,
-}
+from utils.user import is_bot_or_system_user, resolve_guild_member_by_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,58 +41,6 @@ class FameCheckParseResult:
         return self.error is None and self.target is not None
 
 
-def _validate_action(*, action: str) -> None:
-    if action not in _VALID_ACTIONS:
-        raise ValueError(f"Unsupported fame action: {action!r}")
-
-
-def extract_leading_fame_targets(
-    *,
-    args: str | None,
-    action: FameAction = "raise",
-) -> list[int]:
-    """Greedily extracts leading `<@id>` / `<@!id>` target IDs, discarding any trailing text.
-
-    Raises `FameError` when no valid leading user mentions exist, a role or
-    `@everyone`/`@here` mention appears before plain text, or more than `MAX_FAME_TARGETS`
-    unique targets are provided.
-    """
-    _validate_action(action=action)
-    try:
-        extracted = extract_user_mentions(
-            text=args,
-            max_targets=MAX_FAME_TARGETS,
-            allow_trailing=True,
-        )
-    except UserMentionParseError as err:
-        raise FameError.parse(
-            code=_FAME_TARGET_ERROR_CODES[err.reason],
-            action=action,
-            max_targets=err.max_targets,
-        ) from err
-    return list(extracted.user_ids)
-
-
-def extract_fame_check_target_id(*, args: str | None) -> int:
-    """Extracts a single explicit `<@id>` / `<@!id>` target user ID for `@bot fame check @user`.
-
-    Raises `FameError` when the mention is missing/non-mention, targets a role or
-    `@everyone`/`@here`, mentions multiple users, or includes extra trailing arguments.
-    """
-    try:
-        extracted = extract_user_mentions(
-            text=args,
-            max_targets=1,
-            allow_trailing=False,
-        )
-    except UserMentionParseError as err:
-        raise FameError.parse(
-            code=_FAME_CHECK_ERROR_CODES[err.reason],
-            action="check",
-        ) from err
-    return extracted.user_ids[0]
-
-
 async def parse_fame_mention_args(
     *,
     context: commands.Context,
@@ -119,7 +48,7 @@ async def parse_fame_mention_args(
     action: FameAction = "raise",
 ) -> FameMentionParseResult:
     """Parses and validates leading target user mentions for `@bot fame` / `@bot defame`."""
-    _validate_action(action=action)
+    require_fame_action(action=action)
 
     guild = getattr(context, "guild", None)
     if guild is None:

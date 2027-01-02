@@ -1,7 +1,7 @@
 import pytest
 
-from services.profile.errors import ProfileError, ProfileErrorCode
-from services.profile.validation import MAX_BIO_LENGTH, MAX_IMAGE_BYTES, MAX_NICKNAME_LENGTH
+from domain.profile.constants import MAX_BIO_LENGTH, MAX_IMAGE_BYTES, MAX_NICKNAME_LENGTH
+from domain.profile.errors import ProfileError, ProfileErrorCode
 from views.profile.formatting import format_profile_error_message
 
 _PROFILE_ERROR_FORMAT_CASES: list[tuple[ProfileError, str]] = [

@@ -11,7 +11,6 @@ from sqlalchemy.exc import IntegrityError
 from data import client
 from data.common.errors import DuplicateRecordError
 from data.fame import executors
-from data.fame.constants import FameSource, FameTransactionType
 from data.fame.models import FameMessage, FameMessageTarget, UserFameTotal
 from data.fame.mutations import (
     create_fame_message,
@@ -27,6 +26,7 @@ from data.fame.queries import (
     has_fame_transaction,
 )
 from data.fame.validators import AdjustUsersFameInput
+from domain.fame.constants import FameSource, FameTransactionType
 from tests.data.helpers import FakePGError, await_kwargs
 from utils.constants import MAX_BIGINT, MIN_BIGINT
 

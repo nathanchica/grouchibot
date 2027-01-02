@@ -5,13 +5,8 @@ import discord
 from discord.ext import commands
 
 from services.availability.errors import AvailabilityError, AvailabilityErrorCode
-from utils.user import (
-    UserMentionErrorReason,
-    UserMentionParseError,
-    extract_user_mentions,
-    is_bot_or_system_user,
-    resolve_guild_member_by_id,
-)
+from utils.mentions import UserMentionErrorReason, UserMentionParseError, extract_user_mentions
+from utils.user import is_bot_or_system_user, resolve_guild_member_by_id
 
 AvailabilityMentionAction = Literal["help", "view", "edit", "special", "clear", "pause", "unpause"]
 

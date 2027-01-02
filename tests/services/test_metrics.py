@@ -9,8 +9,8 @@ from data.metrics.constants import MetricActorType, MetricName, MetricUserType
 from data.metrics.models import UsageDailySnapshot
 from data.metrics.types import ActorDayRecord, DomainUsageTotals, GuildSnapshotInput
 from data.server_config.cache import clear_server_config_cache, get_cached_server_config, peek_cached_server_config
-from data.server_config.constants import EmbedColor, ServerConfigRoleType
 from data.server_config.models import ServerConfig, ServerConfigRole
+from domain.server_config.constants import EmbedColor, ServerConfigRoleType
 from services.metrics import (
     ReportUserTypeFilter,
     build_usage_report,

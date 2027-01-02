@@ -4,11 +4,11 @@ from typing import Final, assert_never
 
 import discord
 
-from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
-from data.fame.types import UserFameTotalEntry
-from data.server_config.constants import DEFAULT_EMBED_COLOR
 from domain.errors import CommonErrorCode
-from services.fame.errors import FameError, FameErrorCode
+from domain.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
+from domain.fame.errors import FameError, FameErrorCode
+from domain.fame.models import UserFameTotalEntry
+from domain.server_config.constants import DEFAULT_EMBED_COLOR
 from utils.constants import GUILD_ONLY_ERROR
 from utils.discord_text import escape_discord_text
 from utils.text import format_english_list, normalize_single_line

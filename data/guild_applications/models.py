@@ -31,7 +31,6 @@ from data.common.models import (
     UTCDateTime,
     str_enum_column,
 )
-from data.user_settings.constants import USER_TIMEZONE_MAX_LENGTH, USER_TIMEZONE_PATTERN
 from domain.classicrank.constants import (
     CLASSICRANK_GUILD_NAME_MAX_LENGTH,
     CLASSICRANK_GUILD_NORMALIZED_NAME_MAX_LENGTH,
@@ -60,6 +59,7 @@ from domain.guild_applications.constants import (
     GuildApplicationRoleAction,
     GuildApplicationStatus,
 )
+from domain.user_settings.constants import USER_TIMEZONE_MAX_LENGTH, USER_TIMEZONE_PATTERN
 
 
 def _sql_enum_values(values: tuple[GuildApplicationStatus, ...]) -> str:

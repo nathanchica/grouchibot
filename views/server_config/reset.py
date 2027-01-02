@@ -5,10 +5,10 @@ from typing import Any
 import discord
 
 from data.server_config.models import ServerConfig
+from domain.server_config.errors import ServerConfigError
 from services.context import GuildContext
 from services.server_config.actions import reset_server_config
 from services.server_config.daily_levelup import reset_daily_levelup_config
-from services.server_config.errors import ServerConfigError
 from services.server_config.guild_roster_watch import reset_guild_roster_watch_config
 from utils.interactions import send_ephemeral_notice
 from views.context import ViewContext, ViewContextMixin

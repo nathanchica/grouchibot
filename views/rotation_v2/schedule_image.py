@@ -15,9 +15,9 @@ from PIL import Image, ImageDraw
 from data.rotation_v2.constants import RotationBlockState, RotationStatus
 from data.rotation_v2.grid import BLOCK_STEP
 from data.user_characters.queries import get_first_user_characters
+from domain.timezone import try_parse_zoneinfo
 from services.rotation_v2.queries import RotationScheduleSlotRow, RotationScheduleViewResult
 from utils.text import normalize_single_line
-from utils.timezone import try_parse_zoneinfo
 from utils.user import resolve_display_names
 from views.card_image import (
     COLOR_CARD_HEADER_BG,

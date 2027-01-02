@@ -1,10 +1,12 @@
+"""Domain error types and codes for fame commands and reactions."""
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final, Literal, Self
 
-from data.fame.constants import FameSource
 from domain.errors import CommonErrorCode, DomainError
+from domain.fame.constants import FameSource
 
 
 class FameErrorCode(StrEnum):

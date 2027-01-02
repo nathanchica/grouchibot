@@ -6,22 +6,20 @@ import discord
 from discord.ext import commands
 
 from data.common.errors import DuplicateRecordError, is_database_error
-from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
 from data.fame.mutations import decrement_users_fame, increment_users_fame
 from data.fame.queries import has_fame_transaction
-from data.fame.types import UserFameTotalsPage
-from data.fame.validators import build_mention_idempotency_key
+from domain.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
+from domain.fame.errors import FameError, FameErrorCode
+from domain.fame.models import FameActionSpec, FameProfileSummary, UserFameTotalsPage
+from domain.fame.rules import build_mention_idempotency_key
 from services.common import resolve_now
 from services.context import GuildContext
 from services.fame.common import (
-    FameActionSpec,
-    FameProfileSummary,
     ResolvedFameReactionEmoji,
     get_user_fame_summary,
     load_server_fame_board,
     resolve_fame_join_emoji,
 )
-from services.fame.errors import FameError, FameErrorCode
 from services.fame.parser import (
     FameMentionParseResult,
     parse_fame_check_args,

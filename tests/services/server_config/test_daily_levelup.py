@@ -10,6 +10,7 @@ from domain.daily_levelup.constants import (
     DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
     DailyLevelupConfigStatus,
 )
+from domain.server_config.errors import ServerConfigError, ServerConfigErrorCode
 from services.context import GuildContext
 from services.server_config import common as common_service
 from services.server_config import daily_levelup as service
@@ -30,7 +31,6 @@ from services.server_config.daily_levelup import (
     validate_daily_levelup_channel,
     validate_daily_levelup_message,
 )
-from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
 from tests.factories import make_daily_levelup_config
 from utils.discord import GuildChannelResolution, GuildChannelStatus
 from utils.types import UNSET

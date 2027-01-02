@@ -1,37 +1,13 @@
 import logging
 from collections.abc import Sequence
-from typing import Final
 
 import discord
 
-from services.profile.errors import ProfileError, ProfileImageField
-from utils.text import normalize_multiline, normalize_single_line
+from domain.profile.constants import ALLOWED_IMAGE_CONTENT_TYPES, MAX_IMAGE_BYTES, ProfileImageField
+from domain.profile.errors import ProfileError
+from domain.profile.validation import is_supported_image_bytes
 
 logger = logging.getLogger(__name__)
-
-MAX_IMAGE_BYTES: Final[int] = 10 * 1024 * 1024
-MAX_NICKNAME_LENGTH: Final[int] = 32
-MAX_BIO_LENGTH: Final[int] = 190
-ALLOWED_IMAGE_CONTENT_TYPES: Final[frozenset[str]] = frozenset(
-    {
-        "image/png",
-        "image/jpeg",
-        "image/jpg",
-        "image/gif",
-        "image/webp",
-    }
-)
-
-
-def is_supported_image_bytes(*, data: bytes) -> bool:
-    """Returns True if data starts with PNG, JPEG, GIF, or WEBP magic bytes."""
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return True
-    if data.startswith(b"\xff\xd8\xff"):
-        return True
-    if data.startswith((b"GIF87a", b"GIF89a")):
-        return True
-    return data.startswith(b"RIFF") and data[8:12] == b"WEBP"
 
 
 async def resolve_image_update(
@@ -79,27 +55,3 @@ async def resolve_image_update(
         raise ProfileError.image_invalid_data()
 
     return image_bytes
-
-
-def resolve_nickname_update(*, nickname: str | None) -> str:
-    """Validates and normalizes `profile set nick` input, raising `ProfileError` when invalid."""
-    normalized_nick = normalize_single_line(text=nickname) if nickname is not None else None
-    if normalized_nick is None:
-        raise ProfileError.nickname_missing(max_length=MAX_NICKNAME_LENGTH)
-
-    if len(normalized_nick) > MAX_NICKNAME_LENGTH:
-        raise ProfileError.nickname_too_long(max_length=MAX_NICKNAME_LENGTH)
-
-    return normalized_nick
-
-
-def resolve_bio_update(*, bio: str | None) -> str:
-    """Validates and normalizes `profile set bio` input, raising `ProfileError` when invalid."""
-    normalized_bio = normalize_multiline(text=bio) if bio is not None else None
-    if normalized_bio is None:
-        raise ProfileError.bio_missing(max_length=MAX_BIO_LENGTH)
-
-    if len(normalized_bio) > MAX_BIO_LENGTH:
-        raise ProfileError.bio_too_long(max_length=MAX_BIO_LENGTH)
-
-    return normalized_bio

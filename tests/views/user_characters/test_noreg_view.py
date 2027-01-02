@@ -7,11 +7,11 @@ import discord
 import pytest
 
 from domain.errors import AdminPermissionError
-from services.common import BlockedRoleRestriction, TimeoutRestriction
-from services.user_characters.types import (
+from domain.user_characters.models import (
     UnregisteredServerMemberEntry,
     UnregisteredServerMembersSnapshot,
 )
+from services.common import BlockedRoleRestriction, TimeoutRestriction
 from utils.constants import ADMIN_PERMISSION_ERROR, BOT_ACCESS_DENIED_ERROR
 from views import interaction_auth
 from views.context import ViewContext

@@ -10,11 +10,11 @@ from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevel
 from data.guild_roster_watch.models import ServerGuildRosterWatchConfig, ServerGuildRosterWatchGuild
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party, PartyLeader, PartyMember
-from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 from data.server_config.models import ServerConfig, ServerConfigRole
 from data.timeout.models import UserTimeout
 from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from domain.classicrank.normalization import normalize_classicrank_guild_name_key
+from domain.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 
 _DEFAULT_CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 

@@ -10,15 +10,15 @@ from data.user_characters.models import UserCharacter
 from domain.classicrank.constants import CLASSICRANK_SITE_URL
 from domain.classicrank.models import ClassicRankCharacter, ClassicRankLookupResult, ClassicRankLookupSource
 from domain.errors import AdminPermissionError
-from services.context import GuildContext
-from services.user_characters.errors import UserCharactersError
-from services.user_characters.types import (
-    AddUserCharacterResult,
+from domain.user_characters.errors import UserCharactersError
+from domain.user_characters.models import (
     FoundCharacterRegistration,
     MissingCharacterRegistration,
     PrepareAddUserCharacterResult,
     UnavailableCharacterRegistration,
 )
+from services.context import GuildContext
+from services.user_characters.types import AddUserCharacterResult
 from tests.views.helpers import (
     assert_non_pinging_view_edit,
     defer_auth_ok,

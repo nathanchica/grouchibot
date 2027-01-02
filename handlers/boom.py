@@ -7,11 +7,8 @@ from handlers.common import (
     validate_mention_guild,
 )
 from utils.interactions import send_non_pinging_reply
-from utils.user import (
-    UserMentionParseError,
-    extract_user_mentions,
-    resolve_guild_member_by_id,
-)
+from utils.mentions import UserMentionParseError, extract_user_mentions
+from utils.user import resolve_guild_member_by_id
 from views.boom import (
     BOOM_RENDER_ERROR,
     build_boom_avatar_file,

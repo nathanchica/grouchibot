@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from data.server_config.constants import DEFAULT_EMBED_COLOR
+from domain.server_config.constants import DEFAULT_EMBED_COLOR
 from views.context import ViewContext, ViewContextMixin
 
 

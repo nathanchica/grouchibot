@@ -21,8 +21,6 @@ from data.availability.types import (
     UserAvailabilitySnapshot,
     WeeklyAvailabilityWindow,
 )
-from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
-from data.fame.types import FameMessageReactionResult, UserFameTotalEntry, UserFameTotalsPage
 from data.metrics.constants import MetricActorType, MetricUserType
 from data.metrics.types import (
     ActorActivityInput,
@@ -72,6 +70,8 @@ from domain.daily_levelup.constants import (
     DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
     DEFAULT_DAILY_LEVELUP_MESSAGE,
 )
+from domain.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
+from domain.fame.models import FameMessageReactionResult, UserFameTotalEntry, UserFameTotalsPage
 
 EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
     "data.availability.queries": {

@@ -6,12 +6,12 @@ import pytest
 from discord.ext import commands
 from sqlalchemy.exc import OperationalError
 
-from data.server_config.constants import EmbedColor
+from domain.server_config.constants import EmbedColor
+from domain.timeout.errors import TimeoutDomainError
 from handlers.common import is_mention_command_succeeded
 from handlers.timeout import handle_cancel_timeout, handle_list_timeouts, handle_timeout
 from services.context import GuildContext
 from services.timeout.actions import ApplyTimeoutResult, CancelTimeoutResult
-from services.timeout.errors import TimeoutServiceError
 from tests.factories import make_server_config, make_user_timeout
 from tests.handlers.helpers import assert_non_pinging_reply
 from utils.duration import DurationErrorCode
@@ -108,14 +108,14 @@ async def test_handle_timeout_success_formats_applied_message():
 @pytest.mark.parametrize(
     "service_error",
     [
-        TimeoutServiceError.invalid_quotes(),
-        TimeoutServiceError.duration(code=DurationErrorCode.TOO_SHORT),
-        TimeoutServiceError.member_not_found(token="lsit", has_duration=False),
-        TimeoutServiceError.bot_target(),
-        TimeoutServiceError.self_timeout(),
+        TimeoutDomainError.invalid_quotes(),
+        TimeoutDomainError.duration(code=DurationErrorCode.TOO_SHORT),
+        TimeoutDomainError.member_not_found(token="lsit", has_duration=False),
+        TimeoutDomainError.bot_target(),
+        TimeoutDomainError.self_timeout(),
     ],
 )
-async def test_handle_timeout_formats_service_errors(service_error: TimeoutServiceError):
+async def test_handle_timeout_formats_service_errors(service_error: TimeoutDomainError):
     bot = _make_bot()
     context = _make_context()
     config = make_server_config(server_id=111, admin_role_ids=[999])
@@ -197,13 +197,13 @@ async def test_handle_cancel_timeout_success_and_not_active(canceled: bool, expe
 @pytest.mark.parametrize(
     "service_error",
     [
-        TimeoutServiceError.missing_cancel_target(),
-        TimeoutServiceError.user_not_found(),
-        TimeoutServiceError.self_cancel(),
-        TimeoutServiceError.invalid_usage(subcommand="cancel"),
+        TimeoutDomainError.missing_cancel_target(),
+        TimeoutDomainError.user_not_found(),
+        TimeoutDomainError.self_cancel(),
+        TimeoutDomainError.invalid_usage(subcommand="cancel"),
     ],
 )
-async def test_handle_cancel_timeout_formats_service_errors(service_error: TimeoutServiceError):
+async def test_handle_cancel_timeout_formats_service_errors(service_error: TimeoutDomainError):
     context = _make_context()
 
     with (
@@ -255,7 +255,7 @@ async def test_handle_list_timeouts_formats_service_error_and_propagates_unexpec
         patch("handlers.timeout.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)),
         patch(
             "handlers.timeout.list_server_timeouts",
-            new=AsyncMock(side_effect=TimeoutServiceError.invalid_usage(subcommand="list")),
+            new=AsyncMock(side_effect=TimeoutDomainError.invalid_usage(subcommand="list")),
         ) as mock_list,
     ):
         await handle_list_timeouts(context=context, extra="unexpected")

@@ -12,12 +12,12 @@ from data.common.validators import (
     UtcDatetime,
     str_enum_validator,
 )
-from data.server_config.constants import (
+from domain.server_config.constants import (
     SERVER_CONFIG_MAX_ADMIN_ROLES,
     SERVER_CONFIG_MAX_BLOCKED_ROLES,
     EmbedColor,
 )
-from utils.emoji import emoji_comparison_key
+from domain.server_config.rules import ensure_distinct_fame_emojis
 from utils.types import UNSET, UnsetType
 
 
@@ -63,12 +63,9 @@ class UpdateServerConfigInput(DataInputModel):
 
     @model_validator(mode="after")
     def _validate_distinct_fame_emojis(self) -> Self:
-        if (
-            not isinstance(self.fame_emoji_id, UnsetType)
-            and not isinstance(self.defame_emoji_id, UnsetType)
-            and self.fame_emoji_id is not None
-            and self.defame_emoji_id is not None
-            and emoji_comparison_key(self.fame_emoji_id) == emoji_comparison_key(self.defame_emoji_id)
-        ):
-            raise ValueError("fame_emoji_id and defame_emoji_id must be different")
+        if not isinstance(self.fame_emoji_id, UnsetType) and not isinstance(self.defame_emoji_id, UnsetType):
+            ensure_distinct_fame_emojis(
+                fame_emoji_id=self.fame_emoji_id,
+                defame_emoji_id=self.defame_emoji_id,
+            )
         return self

@@ -21,6 +21,7 @@ from data.common.errors import (
 )
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from data.user_settings.queries import get_user_settings
+from domain.timezone import TimezoneInfo, get_timezone_info
 from services.availability.errors import (
     AvailabilityError,
     AvailabilityParseIssue,
@@ -58,7 +59,6 @@ from services.metrics import record_user_scoped_metric
 from services.rotation_hooks import notify_rotation_user_updated
 from utils.lock import KeyedAsyncLock
 from utils.metrics import increment_metric
-from utils.timezone import TimezoneInfo, get_timezone_info
 from utils.user import is_bot_or_system_user, is_guild_chunked
 from utils.validation import is_strict_int, require_positive_int
 

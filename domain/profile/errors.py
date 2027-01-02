@@ -1,10 +1,11 @@
+"""Domain error types and codes for bot profile validation."""
+
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Self
 
 from domain.errors import DomainError
-
-ProfileImageField = Literal["avatar", "banner"]
+from domain.profile.constants import ProfileImageField
 
 
 class ProfileErrorCode(StrEnum):

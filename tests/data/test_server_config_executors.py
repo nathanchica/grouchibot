@@ -3,7 +3,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 from data.server_config.executors import (
     delete_server_config_row,
     select_all_server_configs,
@@ -12,6 +11,7 @@ from data.server_config.executors import (
     upsert_server_config_row,
 )
 from data.server_config.models import ServerConfig, ServerConfigRole
+from domain.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 from tests.data.helpers import compile_pg
 from utils.types import UNSET
 

@@ -8,8 +8,8 @@ from data.common.cache_mutations import delete_through_cache, save_through_cache
 from data.common.retry import run_read
 from data.metrics.constants import MetricName, MetricUserType
 from data.server_config import executors
-from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.server_config.models import ServerConfig, ServerConfigRole
+from domain.server_config.constants import DEFAULT_EMBED_COLOR
 from utils.metrics import increment_metric
 
 

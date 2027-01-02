@@ -3,7 +3,7 @@ import math
 
 import discord
 
-from services.user_characters.types import UnregisteredServerMemberEntry, UnregisteredServerMembersSnapshot
+from domain.user_characters.models import UnregisteredServerMemberEntry, UnregisteredServerMembersSnapshot
 from utils.validation import require_positive_int
 from views.components import build_paginated_card_items, edit_view_from_interaction, safe_edit_layout_view
 from views.context import ViewContext, ViewContextMixin

@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from data.server_config.constants import EmbedColor
+from domain.server_config.constants import EmbedColor
+from domain.server_config.errors import ServerConfigError
 from services.common import BlockedRoleRestriction, TimeoutRestriction
 from services.server_config.actions import EmojiPickerReactionOutcome
-from services.server_config.errors import ServerConfigError
 from tests.factories import make_server_config
 from tests.views.helpers import make_mock_message, make_view_interaction
 from utils.constants import ADMIN_PERMISSION_ERROR, BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR, SERVER_CONFIG_LOAD_ERROR

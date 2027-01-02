@@ -2,7 +2,7 @@ from sqlalchemy import BigInteger, CheckConstraint, Identity, Index, String, Uni
 from sqlalchemy.orm import Mapped, mapped_column
 
 from data.common.models import Base, CreatedAtMixin, Snowflake
-from data.user_characters.constants import (
+from domain.user_characters.constants import (
     USER_CHARACTER_NAME_MAX_LENGTH,
     USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH,
 )

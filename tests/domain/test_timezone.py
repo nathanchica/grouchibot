@@ -3,8 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from data.user_settings.constants import EXCLUDED_IANA_TIMEZONES
-from utils.timezone import (
+from domain.timezone import (
     _AMBIGUOUS_ABBREVIATIONS,
     _CUSTOM_TIMEZONE_ALIASES,
     _POSIX_IANA_OVERRIDES,
@@ -19,6 +18,7 @@ from utils.timezone import (
     resolve_timezone,
     search_timezones,
 )
+from domain.user_settings.constants import EXCLUDED_IANA_TIMEZONES
 
 
 def test_format_utc_offset_handles_positive_negative_fractional_zero_and_none() -> None:
@@ -299,7 +299,7 @@ def test_deprecated_iana_links_excluded_from_catalog_and_offset_suggestions() ->
 
 
 def test_catalog_keeps_available_side_canonical_when_alias_target_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    import utils.timezone as tz_mod
+    import domain.timezone as tz_mod
 
     def _fake_get_global(name: str) -> dict[str, object]:
         if name == "zone_aliases":

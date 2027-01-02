@@ -4,9 +4,9 @@ import discord
 import pytest
 from sqlalchemy.exc import OperationalError
 
-from data.server_config.constants import EmbedColor
+from domain.server_config.constants import EmbedColor
+from domain.server_config.errors import ServerConfigError
 from services.context import GuildContext
-from services.server_config.errors import ServerConfigError
 from tests.factories import make_server_config
 from tests.views.helpers import defer_auth_ok, make_mock_message, make_view_interaction
 from utils.constants import GENERIC_ERROR

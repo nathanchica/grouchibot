@@ -11,14 +11,15 @@ from command_docs.profile import (
     PROFILE_SET_COMMAND_DOCS,
 )
 from data.metrics.constants import MetricOutcome
+from domain.profile.errors import ProfileError
+from domain.profile.validation import resolve_bio_update, resolve_nickname_update
 from handlers.common import (
     is_authorized_admin,
     mark_mention_command_succeeded,
     reply_admin_group_usage,
     set_command_metric_outcome,
 )
-from services.profile.errors import ProfileError
-from services.profile.validation import resolve_bio_update, resolve_image_update, resolve_nickname_update
+from services.profile.validation import resolve_image_update
 from utils.constants import GUILD_ONLY_ERROR, RATE_LIMITED_ERROR
 from utils.discord_text import escape_discord_text
 from utils.interactions import send_non_pinging_reply

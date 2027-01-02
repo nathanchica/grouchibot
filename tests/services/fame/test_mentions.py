@@ -8,19 +8,19 @@ from discord.ext import commands
 from sqlalchemy.exc import OperationalError
 
 from data.common.errors import DuplicateRecordError
-from data.fame.constants import FameSource
-from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
-from data.server_config.constants import EmbedColor
 from domain.errors import CommonErrorCode
-from services.context import GuildContext
-from services.fame.common import (
+from domain.fame.constants import FameSource
+from domain.fame.errors import FameError, FameErrorCode
+from domain.fame.models import (
     MENTION_DROP_FAME,
     MENTION_RAISE_FAME,
-    FameBoardLoadResult,
     FameProfileSummary,
-    ResolvedFameReactionEmoji,
+    UserFameTotalEntry,
+    UserFameTotalsPage,
 )
-from services.fame.errors import FameError, FameErrorCode
+from domain.server_config.constants import EmbedColor
+from services.context import GuildContext
+from services.fame.common import FameBoardLoadResult, ResolvedFameReactionEmoji
 from services.fame.mentions import (
     MentionFameBoardResult,
     MentionFameCheckResult,

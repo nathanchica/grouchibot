@@ -7,19 +7,16 @@ import discord
 import pytest
 
 from data.common.errors import DuplicateRecordError
-from data.fame.constants import FameSource
-from data.fame.types import FameMessageReactionResult
+from domain.fame.constants import REACTION_FAME_MAX_AGE, FameSource
+from domain.fame.errors import FameError
+from domain.fame.models import FameJoinReactionCheck, FameMessageReactionResult, FameReplyReactionUpdate
 from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     BlockedRoleRestriction,
     TimeoutRestriction,
 )
 from services.errors import RestrictionVerificationError, TimeoutLookupError
-from services.fame.errors import FameError
 from services.fame.reactions import (
-    REACTION_FAME_MAX_AGE,
-    FameJoinReactionCheck,
-    FameReplyReactionUpdate,
     get_reaction_fame_delta,
     load_reaction_server_config,
     matches_fame_join_emoji,

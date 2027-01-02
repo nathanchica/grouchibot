@@ -6,28 +6,30 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
-from data.fame.constants import FameSource
-from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
-from data.server_config.constants import EmbedColor
 from domain.errors import CommonErrorCode
-from services.context import GuildContext
-from services.fame.common import (
-    DEFAULT_FAME_JOIN_EMOJI,
+from domain.fame.constants import DEFAULT_FAME_JOIN_EMOJI, FameSource
+from domain.fame.errors import FameError, FameErrorCode, FameErrorContext
+from domain.fame.models import (
     MENTION_DROP_FAME,
     MENTION_RAISE_FAME,
     SLASH_DROP_FAME,
     SLASH_RAISE_FAME,
-    FameBoardLoadResult,
     FameProfileSummary,
+    UserFameTotalEntry,
+    UserFameTotalsPage,
+)
+from domain.fame.rules import validate_fame_target
+from domain.server_config.constants import EmbedColor
+from services.context import GuildContext
+from services.fame.common import (
+    FameBoardLoadResult,
     ResolvedFameReactionEmoji,
     get_user_fame_summary,
     load_server_fame_board,
     load_server_fame_board_page,
     persist_fame_message_safely,
     resolve_fame_join_emoji,
-    validate_fame_target,
 )
-from services.fame.errors import FameError, FameErrorCode, FameErrorContext
 from utils.user import ResolvedUserProfile
 
 

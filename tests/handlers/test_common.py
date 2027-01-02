@@ -14,9 +14,9 @@ from command_docs.server_config import SERVER_CONFIG_COMMAND_DOCS
 from data.common.errors import DatabaseUnavailableError
 from data.metrics.constants import MetricOutcome
 from data.party.constants import PartyAccess
-from data.server_config.constants import EmbedColor
 from data.server_config.models import ServerConfig
 from domain.errors import AdminPermissionError
+from domain.server_config.constants import EmbedColor
 from handlers.common import (
     AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS,
     MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH,

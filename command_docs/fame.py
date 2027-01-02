@@ -1,6 +1,6 @@
 from typing import Final
 
-from services.fame.parser import MAX_FAME_TARGETS
+from domain.fame.constants import MAX_FAME_TARGETS
 from utils.documentation import CommandDoc
 
 FAME_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(

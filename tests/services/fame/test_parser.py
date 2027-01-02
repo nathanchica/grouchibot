@@ -5,14 +5,12 @@ import pytest
 from discord.ext import commands
 
 from domain.errors import CommonErrorCode
-from services.fame.errors import FameError, FameErrorCode
+from domain.fame.constants import MAX_FAME_TARGETS, FameAction
+from domain.fame.errors import FameError, FameErrorCode
+from domain.fame.parser import extract_fame_check_target_id, extract_leading_fame_targets
 from services.fame.parser import (
-    MAX_FAME_TARGETS,
-    FameAction,
     FameCheckParseResult,
     FameMentionParseResult,
-    extract_fame_check_target_id,
-    extract_leading_fame_targets,
     parse_fame_check_args,
     parse_fame_mention_args,
 )

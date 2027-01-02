@@ -9,9 +9,9 @@ from cachetools import LRUCache
 
 from data.metrics.constants import MetricName, MetricUserType
 from data.server_config.models import ServerConfig
+from domain.fame.constants import REACTION_FAME_MAX_AGE
+from domain.fame.models import FameReplyReactionUpdate
 from services.fame.reactions import (
-    REACTION_FAME_MAX_AGE,
-    FameReplyReactionUpdate,
     get_reaction_fame_delta,
     load_reaction_server_config,
     matches_fame_join_emoji,

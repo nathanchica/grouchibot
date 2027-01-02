@@ -6,8 +6,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 from data.server_config.models import ServerConfig, ServerConfigRole
+from domain.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 from utils.types import UNSET, UnsetType
 
 

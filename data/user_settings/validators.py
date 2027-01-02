@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 from pydantic import BeforeValidator
 
 from data.common.validators import DataInputModel, SnowflakeId, UtcDatetime
-from data.user_settings.constants import (
+from domain.user_settings.constants import (
     EXCLUDED_IANA_TIMEZONES,
     USER_TIMEZONE_MAX_LENGTH,
     USER_TIMEZONE_PATTERN,

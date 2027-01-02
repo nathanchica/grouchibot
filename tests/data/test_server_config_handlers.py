@@ -13,10 +13,10 @@ from data.common.errors import RoleOverlapError, mark_commit_ambiguous
 from data.server_config import cache as config_cache
 from data.server_config import executors
 from data.server_config.cache import clear_server_config_cache, load_server_config_cache
-from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 from data.server_config.models import ServerConfig, ServerConfigRole
 from data.server_config.mutations import delete_server_config, update_server_config
 from data.server_config.queries import get_server_config
+from domain.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 from tests.data.helpers import FakePGError, await_args, await_kwargs
 
 

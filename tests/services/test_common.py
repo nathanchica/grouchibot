@@ -12,8 +12,8 @@ from pydantic import BeforeValidator, TypeAdapter, ValidationError
 from pydantic_core import PydanticCustomError
 
 from data.common.validators import DataInputModel
-from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from domain.errors import AdminPermissionError, DomainError
+from domain.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from services.common import (
     AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS,
     COLD_START_RESTRICTION_LOOKUP_SECONDS,

@@ -1,6 +1,5 @@
 from datetime import datetime, timedelta
 
-from data.fame.constants import DEFAULT_FAME_BOARD_LOOKBACK, DEFAULT_FAME_BOARD_PAGE_SIZE
 from data.fame.models import FameMessage, UserFameTotal
 from data.fame.query_handlers import (
     handle_get_fame_message,
@@ -8,7 +7,8 @@ from data.fame.query_handlers import (
     handle_get_user_fame_totals,
     handle_has_fame_transaction,
 )
-from data.fame.types import UserFameTotalsPage
+from domain.fame.constants import DEFAULT_FAME_BOARD_LOOKBACK, DEFAULT_FAME_BOARD_PAGE_SIZE
+from domain.fame.models import UserFameTotalsPage
 
 
 async def get_user_fame_total(

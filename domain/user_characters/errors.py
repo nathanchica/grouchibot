@@ -1,9 +1,11 @@
+"""Domain error types and codes for user characters commands."""
+
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final, Literal, Self
 
-from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from domain.errors import CommonErrorCode, DomainError
+from domain.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 
 
 class UserCharactersErrorCode(StrEnum):

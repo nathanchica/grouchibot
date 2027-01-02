@@ -5,8 +5,9 @@ import discord
 
 from data.common.errors import DatabaseUnavailableError
 from data.metrics.constants import MetricOutcome
-from data.server_config.constants import EmbedColor
 from domain.errors import AdminPermissionError
+from domain.server_config.constants import EmbedColor
+from domain.timezone import get_timezone_info
 from handlers.availability.slash import handle_slash_availability
 from handlers.common import get_command_metric_outcome
 from services.availability.errors import AvailabilityError
@@ -17,7 +18,6 @@ from services.availability.types import (
 )
 from tests.handlers.helpers import assert_allowed_mentions_none
 from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
-from utils.timezone import get_timezone_info
 from views.availability.availability_view import AvailabilityView
 from views.availability.formatting import format_availability_error_message
 

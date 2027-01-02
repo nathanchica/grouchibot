@@ -1,9 +1,16 @@
+"""Pure constants, limits, and enums for server fame."""
+
 from datetime import timedelta
 from enum import StrEnum
-from typing import Final
+from typing import Final, Literal
 
 DEFAULT_FAME_BOARD_LOOKBACK: Final[timedelta] = timedelta(days=7)
 DEFAULT_FAME_BOARD_PAGE_SIZE: Final[int] = 10
+DEFAULT_FAME_JOIN_EMOJI: Final[str] = "👍"
+REACTION_FAME_MAX_AGE: Final[timedelta] = timedelta(hours=24)
+MAX_FAME_TARGETS: Final[int] = 50
+
+FameAction = Literal["raise", "drop"]
 
 
 class FameTransactionType(StrEnum):

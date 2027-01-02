@@ -10,13 +10,13 @@ from data.server_config.cache import (
     delete_server_config_through_cache,
     save_server_config_through_cache,
 )
-from data.server_config.constants import EmbedColor
 from data.server_config.models import ServerConfig
 from data.server_config.validators import (
     DeleteServerConfigInput,
     UpdateServerConfigInput,
     ensure_disjoint_roles,
 )
+from domain.server_config.constants import EmbedColor
 from utils.types import UNSET, UnsetType
 
 

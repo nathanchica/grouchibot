@@ -7,6 +7,12 @@ from command_docs.user_characters import CHARACTERS_COMMAND_DOCS
 from data.metrics.constants import MetricOutcome
 from domain.classicrank.errors import ClassicRankError
 from domain.errors import AdminPermissionError
+from domain.user_characters.errors import UserCharactersError
+from domain.user_characters.parser import (
+    is_admin_parse_error,
+    parse_user_characters_command_syntax,
+    resolve_mention_error_action,
+)
 from handlers.common import (
     is_authorized_admin,
     mark_mention_command_succeeded,
@@ -26,12 +32,8 @@ from services.user_characters.actions import (
     prepare_add_user_character,
     remove_user_character,
 )
-from services.user_characters.errors import UserCharactersError
 from services.user_characters.parser import (
     ParsedUserCharactersMentionCommand,
-    is_admin_parse_error,
-    parse_user_characters_command_syntax,
-    resolve_mention_error_action,
     resolve_user_characters_mention_command,
 )
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR

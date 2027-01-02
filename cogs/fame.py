@@ -3,6 +3,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from command_docs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
+from domain.fame.models import MENTION_DROP_FAME, MENTION_RAISE_FAME, SLASH_DROP_FAME, SLASH_RAISE_FAME
 from handlers.fame.mention import (
     handle_mention_fame,
     handle_mention_fame_board,
@@ -14,12 +15,6 @@ from handlers.fame.slash import (
     handle_slash_check_fame,
     handle_slash_fame_board,
     handle_slash_set_fame,
-)
-from services.fame.common import (
-    MENTION_DROP_FAME,
-    MENTION_RAISE_FAME,
-    SLASH_DROP_FAME,
-    SLASH_RAISE_FAME,
 )
 from utils.interactions import SlashDeferPolicy, slash_defer_extras
 from utils.lock import KeyedAsyncLock

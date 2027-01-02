@@ -13,7 +13,7 @@ from data.rotation_v2.constants import (
     RotationAccess,
     RotationStatus,
 )
-from data.server_config.constants import DEFAULT_EMBED_COLOR
+from domain.server_config.constants import DEFAULT_EMBED_COLOR
 from services.rotation_v2.constants import MAX_TEAM_SLOTS
 from utils.discord_text import escape_discord_text, format_bounded_discord_text, format_discord_timestamp
 from utils.validation import require_non_negative_int, require_positive_int

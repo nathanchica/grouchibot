@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 from sqlalchemy.exc import OperationalError
 
-from data.server_config.constants import EmbedColor
 from domain.classicrank.constants import CLASSICRANK_SITE_URL
 from domain.classicrank.errors import ClassicRankErrorCode
 from domain.classicrank.models import ClassicRankGuild, ClassicRankGuildRosterMember
@@ -14,7 +13,8 @@ from domain.guild_roster_watch.models import (
     NotFoundWatchedGuildRegistration,
     UnavailableWatchedGuildRegistration,
 )
-from services.server_config.errors import ServerConfigError
+from domain.server_config.constants import EmbedColor
+from domain.server_config.errors import ServerConfigError
 from services.server_config.guild_roster_watch import (
     GuildRosterWatchChannelUpdateResult,
     RegisterWatchedGuildResult,
