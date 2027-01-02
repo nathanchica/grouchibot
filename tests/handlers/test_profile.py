@@ -12,6 +12,7 @@ from command_docs.profile import (
     PROFILE_SET_COMMAND_DOCS,
 )
 from data.metrics.constants import MetricOutcome
+from domain.profile.errors import ProfileError
 from handlers.common import get_command_metric_outcome, is_mention_command_succeeded
 from handlers.profile import (
     MISSING_MEMBER_ERROR,
@@ -25,7 +26,6 @@ from handlers.profile import (
     handle_profile_set_usage,
     handle_profile_usage,
 )
-from services.profile.errors import ProfileError
 from tests.handlers.helpers import assert_non_pinging_reply_text
 from utils.constants import GUILD_ONLY_ERROR, RATE_LIMITED_ERROR
 from views.profile.formatting import format_profile_error_message

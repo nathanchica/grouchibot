@@ -6,7 +6,7 @@ import discord
 import pytest
 
 from data.common.errors import DatabaseUnavailableError
-from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
+from domain.fame.models import UserFameTotalEntry, UserFameTotalsPage
 from tests.views.helpers import defer_auth_ok, make_mock_message, make_view_interaction
 from utils.constants import GENERIC_ERROR
 from utils.user import ResolvedUserProfile

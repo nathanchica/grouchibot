@@ -17,8 +17,8 @@ from data.metrics.types import (
     GuildSnapshotInput,
 )
 from data.party.models import Party, PartyMember
-from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.server_config.models import ServerConfig, ServerConfigRole
+from domain.server_config.constants import DEFAULT_EMBED_COLOR
 
 UPSERT_BATCH_SIZE: Final[int] = 1000
 

@@ -12,8 +12,8 @@ from typing import Final, Literal
 import discord
 from PIL import Image, ImageDraw, ImageOps
 
-from data.server_config.constants import DEFAULT_EMBED_COLOR
 from domain.daily_levelup.models import DailyLevelUpRow
+from domain.server_config.constants import DEFAULT_EMBED_COLOR
 from utils.avatars import fetch_circular_avatars
 from utils.text import normalize_single_line
 from utils.validation import require_non_negative_int, require_positive_int

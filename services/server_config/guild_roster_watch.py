@@ -42,6 +42,7 @@ from domain.guild_roster_watch.models import (
     PrepareRegisterWatchedGuildResult,
     UnavailableWatchedGuildRegistration,
 )
+from domain.server_config.errors import ServerConfigError
 from services.classicrank.client import (
     ClassicRankClient,
     get_classicrank_api_key,
@@ -55,7 +56,6 @@ from services.server_config.common import (
     resolve_cached_permission_channel,
     resolve_missing_channel_permissions,
 )
-from services.server_config.errors import ServerConfigError
 from utils.discord import validate_guild_channel_selection
 from utils.lock import KeyedAsyncLock
 

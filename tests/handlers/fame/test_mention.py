@@ -6,21 +6,22 @@ import pytest
 from discord.ext import commands
 
 from command_docs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
-from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
-from data.server_config.constants import EmbedColor
+from domain.fame.errors import FameError, FameErrorCode
+from domain.fame.models import (
+    MENTION_DROP_FAME,
+    MENTION_RAISE_FAME,
+    FameProfileSummary,
+    UserFameTotalEntry,
+    UserFameTotalsPage,
+)
+from domain.server_config.constants import EmbedColor
 from handlers.common import is_mention_command_succeeded
 from handlers.fame.mention import (
     handle_mention_fame,
     handle_mention_fame_board,
     handle_mention_fame_check,
 )
-from services.fame.common import (
-    MENTION_DROP_FAME,
-    MENTION_RAISE_FAME,
-    FameProfileSummary,
-    ResolvedFameReactionEmoji,
-)
-from services.fame.errors import FameError, FameErrorCode
+from services.fame.common import ResolvedFameReactionEmoji
 from services.fame.mentions import (
     MentionFameBoardResult,
     MentionFameCheckResult,

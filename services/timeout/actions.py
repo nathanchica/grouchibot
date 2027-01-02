@@ -7,12 +7,13 @@ from data.metrics.constants import MetricName
 from data.timeout.models import UserTimeout
 from data.timeout.mutations import delete_user_timeout, update_user_timeout
 from data.timeout.queries import get_user_timeouts
+from domain.timeout.errors import TimeoutDomainError
+from domain.timeout.parser import parse_timeout_duration
 from services.common import resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.metrics import resolve_metric_user_type
 from services.rotation_hooks import notify_rotation_user_updated
-from services.timeout.errors import TimeoutServiceError
-from services.timeout.parser import parse_timeout_duration, split_first_token
+from services.timeout.parser import split_first_token
 from utils.metrics import increment_metric
 from utils.user import is_bot_or_system_user, resolve_guild_member, resolve_user_id
 
@@ -62,10 +63,10 @@ async def apply_user_timeout(
         resolved_is_bot = target_is_bot
         resolved_is_system = target_is_system
     if resolved_is_bot or resolved_is_system:
-        raise TimeoutServiceError.bot_target(is_system=resolved_is_system and not resolved_is_bot)
+        raise TimeoutDomainError.bot_target(is_system=resolved_is_system and not resolved_is_bot)
 
     if target_id == moderator_id:
-        raise TimeoutServiceError.self_timeout()
+        raise TimeoutDomainError.self_timeout()
 
     duration = parse_timeout_duration(raw_duration=raw_duration)
     expires_at = get_expires_at(duration=duration, curr_time=ctx.curr_time)
@@ -97,7 +98,7 @@ async def apply_mention_timeout(
     target_token, duration_str = split_first_token(raw_text=args)
     target_member = await resolve_guild_member(context=context, token=target_token)
     if target_member is None:
-        raise TimeoutServiceError.member_not_found(token=target_token, has_duration=bool(duration_str))
+        raise TimeoutDomainError.member_not_found(token=target_token, has_duration=bool(duration_str))
 
     ctx = GuildContext.from_command(context=context)
     return await apply_user_timeout(
@@ -118,7 +119,7 @@ async def cancel_timeout_for_user(
     moderator_id = resolve_user_target_id(target=moderator)
     target_user_id = resolve_user_target_id(target=target)
     if target_user_id == moderator_id:
-        raise TimeoutServiceError.self_cancel()
+        raise TimeoutDomainError.self_cancel()
 
     removed = await delete_user_timeout(
         server_id=ctx.guild_id,
@@ -149,15 +150,15 @@ async def cancel_mention_timeout(
         raise ValueError("context.guild is required")
 
     if target is None or not target.strip():
-        raise TimeoutServiceError.missing_cancel_target()
+        raise TimeoutDomainError.missing_cancel_target()
 
     target_token, remainder = split_first_token(raw_text=target)
     if remainder:
-        raise TimeoutServiceError.invalid_usage(subcommand="cancel")
+        raise TimeoutDomainError.invalid_usage(subcommand="cancel")
 
     resolved_user_id = await resolve_user_id(context=context, token=target_token)
     if resolved_user_id is None:
-        raise TimeoutServiceError.user_not_found()
+        raise TimeoutDomainError.user_not_found()
 
     ctx = GuildContext.from_command(context=context)
     return await cancel_timeout_for_user(
@@ -174,7 +175,7 @@ async def list_server_timeouts(
 ) -> list[UserTimeout]:
     """Validates `timeout list` arguments and returns active server timeouts ordered by expiration."""
     if extra is not None and extra.strip():
-        raise TimeoutServiceError.invalid_usage(subcommand="list")
+        raise TimeoutDomainError.invalid_usage(subcommand="list")
 
     return await get_user_timeouts(
         server_id=ctx.guild_id,

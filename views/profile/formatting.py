@@ -1,7 +1,7 @@
 from typing import assert_never
 
-from services.profile.errors import ProfileError, ProfileErrorCode
-from services.profile.validation import MAX_BIO_LENGTH, MAX_IMAGE_BYTES, MAX_NICKNAME_LENGTH
+from domain.profile.constants import MAX_BIO_LENGTH, MAX_IMAGE_BYTES, MAX_NICKNAME_LENGTH
+from domain.profile.errors import ProfileError, ProfileErrorCode
 
 
 def _format_byte_limit(*, max_bytes: int) -> str:

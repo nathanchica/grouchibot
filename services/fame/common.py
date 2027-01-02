@@ -3,74 +3,23 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Final, Literal
 
 import discord
 
-from data.fame.constants import DEFAULT_FAME_BOARD_LOOKBACK, DEFAULT_FAME_BOARD_PAGE_SIZE, FameSource
 from data.fame.mutations import create_fame_message
 from data.fame.queries import get_user_fame_total, get_user_fame_totals
-from data.fame.types import UserFameTotalsPage
 from data.server_config.queries import get_server_config
+from domain.fame.constants import (
+    DEFAULT_FAME_BOARD_LOOKBACK,
+    DEFAULT_FAME_BOARD_PAGE_SIZE,
+    DEFAULT_FAME_JOIN_EMOJI,
+)
+from domain.fame.models import FameProfileSummary, UserFameTotalsPage
 from services.common import get_embed_color, resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
-from services.fame.errors import FameError
 from utils.user import ResolvedUserProfile, resolve_user_profiles
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_FAME_JOIN_EMOJI: Final[str] = "👍"
-
-FameAction = Literal["raise", "drop"]
-
-
-@dataclass(frozen=True, slots=True)
-class FameActionSpec:
-    """Immutable configuration bundling the action verb, past tense, delta, and audit source."""
-
-    action: FameAction
-    action_past: str
-    delta: int
-    source: FameSource
-    include_join_in_reaction: bool = False
-
-
-SLASH_RAISE_FAME: Final[FameActionSpec] = FameActionSpec(
-    action="raise",
-    action_past="raised",
-    delta=1,
-    source=FameSource.FAME_RAISE_COMMAND,
-    include_join_in_reaction=False,
-)
-SLASH_DROP_FAME: Final[FameActionSpec] = FameActionSpec(
-    action="drop",
-    action_past="dropped",
-    delta=-1,
-    source=FameSource.FAME_DROP_COMMAND,
-    include_join_in_reaction=False,
-)
-MENTION_RAISE_FAME: Final[FameActionSpec] = FameActionSpec(
-    action="raise",
-    action_past="raised",
-    delta=1,
-    source=FameSource.FAME_MENTION_COMMAND,
-    include_join_in_reaction=True,
-)
-MENTION_DROP_FAME: Final[FameActionSpec] = FameActionSpec(
-    action="drop",
-    action_past="dropped",
-    delta=-1,
-    source=FameSource.DEFAME_MENTION_COMMAND,
-    include_join_in_reaction=False,
-)
-
-
-@dataclass(frozen=True, slots=True)
-class FameProfileSummary:
-    """Resolved fame total and server embed color for `/fame check`."""
-
-    total_fame: int
-    embed_color: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,26 +52,6 @@ def get_available_guild_emoji(
     if guild_emoji is not None and getattr(guild_emoji, "available", True) is not False:
         return guild_emoji
     return None
-
-
-def validate_fame_target(
-    *,
-    actor_id: int,
-    target_id: int,
-    target_is_bot: bool,
-    allow_self: bool = False,
-    action: str = "raise",
-    target_is_system: bool = False,
-) -> None:
-    """Validates single-target fame rules, raising a `FameError` when disallowed."""
-    if not allow_self and target_id == actor_id:
-        raise FameError.self_fame(action=action)
-
-    if target_is_bot or target_is_system:
-        raise FameError.bot_target(
-            action=action,
-            is_system=target_is_system and not target_is_bot,
-        )
 
 
 def _default_join_emoji() -> ResolvedFameReactionEmoji:

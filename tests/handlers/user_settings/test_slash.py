@@ -7,8 +7,11 @@ from discord import app_commands
 
 from data.common.errors import DatabaseUnavailableError
 from data.metrics.constants import MetricOutcome
-from data.server_config.constants import EmbedColor
 from data.user_settings.models import UserSettings
+from domain.server_config.constants import EmbedColor
+from domain.timezone import MAX_TIMEZONE_AUTOCOMPLETE_RESULTS, TimezoneErrorCode, get_timezone_info
+from domain.user_settings.errors import UserSettingsError
+from domain.user_settings.models import TimezoneClearImpact
 from handlers.common import get_command_metric_outcome
 from handlers.user_settings.slash import (
     CLEAR_TIMEZONE_CHOICE_NAME,
@@ -18,11 +21,9 @@ from handlers.user_settings.slash import (
     handle_slash_settings_view,
 )
 from services.context import GuildContext
-from services.user_settings.errors import UserSettingsError
-from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResult, UserSettingsSnapshot
+from services.user_settings.types import UpdateTimezoneResult, UserSettingsSnapshot
 from tests.handlers.helpers import assert_allowed_mentions_none
 from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
-from utils.timezone import MAX_TIMEZONE_AUTOCOMPLETE_RESULTS, TimezoneErrorCode, get_timezone_info
 from views.user_settings.clear_timezone_view import TimezoneClearConfirmView
 from views.user_settings.formatting import (
     format_timezone_autocomplete_label,

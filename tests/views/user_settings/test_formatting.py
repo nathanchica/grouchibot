@@ -2,9 +2,10 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from data.user_settings.models import UserSettings
-from services.user_settings.errors import UserSettingsError
-from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResult
-from utils.timezone import TimezoneErrorCode, TimezoneInfo, get_timezone_info
+from domain.timezone import TimezoneErrorCode, TimezoneInfo, get_timezone_info
+from domain.user_settings.errors import UserSettingsError
+from domain.user_settings.models import TimezoneClearImpact
+from services.user_settings.types import UpdateTimezoneResult
 from views.user_settings.formatting import (
     MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH,
     format_local_clock_time,

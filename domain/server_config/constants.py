@@ -1,3 +1,5 @@
+"""Pure constants and enums for server configuration."""
+
 from enum import StrEnum
 from typing import Final
 

@@ -4,8 +4,6 @@ from typing import Final, assert_never
 
 import discord
 
-from data.server_config.constants import DEFAULT_EMBED_COLOR
-from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
 from domain.classicrank.constants import (
     CLASSICRANK_CHARACTER_NAME_MAX_LENGTH,
@@ -15,19 +13,23 @@ from domain.classicrank.constants import (
 from domain.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 from domain.classicrank.models import ClassicRankCharacter, ClassicRankLookupResult
 from domain.errors import CommonErrorCode
-from services.user_characters.errors import (
+from domain.server_config.constants import DEFAULT_EMBED_COLOR
+from domain.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
+from domain.user_characters.errors import (
     UserCharactersError,
     UserCharactersErrorCode,
 )
-from services.user_characters.types import (
-    CharacterOwnerLookupResult,
+from domain.user_characters.models import (
     FoundCharacterRegistration,
     MissingCharacterRegistration,
     PrepareAddUserCharacterResult,
-    RemoveUserCharacterResult,
-    ServerCharactersSnapshot,
     UnavailableCharacterRegistration,
     UnregisteredServerMemberEntry,
+)
+from services.user_characters.types import (
+    CharacterOwnerLookupResult,
+    RemoveUserCharacterResult,
+    ServerCharactersSnapshot,
     UserCharactersSnapshot,
 )
 from utils.constants import GUILD_ONLY_ERROR

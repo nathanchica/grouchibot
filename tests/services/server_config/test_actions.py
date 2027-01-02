@@ -6,8 +6,9 @@ import pytest
 from sqlalchemy.exc import OperationalError
 
 from data.common.errors import RoleOverlapError
-from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from domain.errors import AdminPermissionError
+from domain.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
+from domain.server_config.errors import ServerConfigError, ServerConfigErrorCode
 from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     BlockedRoleRestriction,
@@ -25,7 +26,6 @@ from services.server_config.actions import (
     update_fame_emojis,
     update_party_divider_role,
 )
-from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
 from tests.factories import make_server_config
 
 NOW = datetime(2026, 2, 1, 12, 0, tzinfo=UTC)

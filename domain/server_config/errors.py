@@ -1,3 +1,5 @@
+"""Domain error types and codes for server configuration."""
+
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum

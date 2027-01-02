@@ -30,6 +30,7 @@ from data.metrics.types import FlushUsageMetricsResult
 from data.server_config.models import ServerConfig
 from data.user_settings.models import UserSettings
 from domain.errors import AdminPermissionError, CommonErrorCode
+from domain.timezone import get_timezone_info
 from services.availability import actions
 from services.availability.errors import (
     AvailabilityError,
@@ -50,7 +51,6 @@ from services.availability.types import (
 from services.context import GuildContext
 from utils.lock import KeyedAsyncLock
 from utils.metrics import MetricsCollector, set_metrics_collector
-from utils.timezone import get_timezone_info
 
 
 def test_availability_error_constructors_and_dtos() -> None:

@@ -18,10 +18,10 @@ from data.availability.types import (
 from data.classicrank.models import ClassicRankCharacterRecord
 from data.rotation_v2.constants import RotationOptOutReason
 from data.rotation_v2.types import RotationMemberRecord, RotationOptOutRecord
-from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.server_config.models import ServerConfig, ServerConfigRole
 from data.timeout.models import UserTimeout
 from data.user_characters.models import UserCharacter
+from domain.server_config.constants import DEFAULT_EMBED_COLOR
 from services.rotation_v2 import eligibility as eligibility_mod
 from services.rotation_v2.eligibility import (
     LoadedSchedulingCandidates,

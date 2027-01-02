@@ -5,7 +5,7 @@ from typing import Self
 import discord
 from discord.ext import commands
 
-from data.server_config.constants import DEFAULT_EMBED_COLOR
+from domain.server_config.constants import DEFAULT_EMBED_COLOR
 from services.context import GuildContext
 from utils.validation import is_strict_int
 

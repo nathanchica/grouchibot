@@ -1,12 +1,9 @@
 import logging
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from typing import Literal
+from datetime import UTC, datetime
 
 import discord
 
 from data.common.errors import DatabaseUnavailableError, DuplicateRecordError
-from data.fame.constants import FameSource
 from data.fame.mutations import (
     decrement_users_fame,
     increment_users_fame,
@@ -16,38 +13,20 @@ from data.fame.queries import get_fame_message
 from data.metrics.constants import MetricName, MetricUserType
 from data.server_config.models import ServerConfig
 from data.server_config.queries import get_server_config
+from domain.fame.constants import FameSource
+from domain.fame.errors import FameError
+from domain.fame.models import FameJoinReactionCheck, FameReplyReactionUpdate
+from domain.fame.rules import (
+    is_fame_join_reaction_eligible,
+    matches_fame_join_emoji_rule,
+    resolve_reaction_fame_delta_for_emojis,
+)
 from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, check_user_restriction
 from services.errors import RestrictionVerificationError
-from services.fame.common import DEFAULT_FAME_JOIN_EMOJI, get_available_guild_emoji
-from services.fame.errors import FameError
-from utils.emoji import emoji_comparison_key
+from services.fame.common import get_available_guild_emoji
 from utils.metrics import increment_metric
 
 logger = logging.getLogger(__name__)
-
-REACTION_FAME_MAX_AGE = timedelta(hours=24)
-
-FameJoinReactionStatus = Literal["not_found", "ineligible", "ready", "error"]
-
-
-@dataclass(frozen=True, slots=True)
-class FameJoinReactionCheck:
-    """Result of checking whether a reaction targets a tracked fame message and is eligible."""
-
-    status: FameJoinReactionStatus
-
-
-@dataclass(frozen=True, slots=True)
-class FameReplyReactionUpdate:
-    """Data required to edit a tracked fame reply message after a join-in reaction succeeds."""
-
-    server_id: int
-    channel_id: int
-    reply_message_id: int
-    actor_id: int
-    display_target_ids: tuple[int, ...]
-    emoji_display: str
-    join_count: int
 
 
 async def load_reaction_server_config(*, server_id: int) -> ServerConfig | None:
@@ -69,30 +48,28 @@ def matches_fame_join_emoji(
     guild: discord.Guild | None = None,
 ) -> bool:
     """Returns True when `reaction_emoji` matches the server's active fame join-in emoji (or `👍` fallback)."""
-    normalized_reaction = emoji_comparison_key(reaction_emoji)
-    default_key = emoji_comparison_key(DEFAULT_FAME_JOIN_EMOJI)
     fame_emoji_id = config.fame_emoji_id
-    if fame_emoji_id is None:
-        return normalized_reaction == default_key
-
-    if fame_emoji_id.isdigit():
-        if guild is None:
-            return normalized_reaction in {emoji_comparison_key(fame_emoji_id), default_key}
-        if get_available_guild_emoji(guild=guild, emoji_id=fame_emoji_id) is not None:
-            return normalized_reaction == emoji_comparison_key(fame_emoji_id)
-        return normalized_reaction == default_key
-
-    return normalized_reaction == emoji_comparison_key(fame_emoji_id)
+    custom_emoji_available = (
+        fame_emoji_id is not None
+        and fame_emoji_id.isdigit()
+        and guild is not None
+        and get_available_guild_emoji(guild=guild, emoji_id=fame_emoji_id) is not None
+    )
+    return matches_fame_join_emoji_rule(
+        fame_emoji_id=fame_emoji_id,
+        reaction_emoji=reaction_emoji,
+        has_guild_context=guild is not None,
+        custom_emoji_available=custom_emoji_available,
+    )
 
 
 def get_reaction_fame_delta(*, config: ServerConfig, reaction_emoji: str) -> int | None:
     """Returns +1 or -1 when `reaction_emoji` matches a configured fame/defame emoji, otherwise None."""
-    normalized_reaction = emoji_comparison_key(reaction_emoji)
-    if config.fame_emoji_id is not None and normalized_reaction == emoji_comparison_key(config.fame_emoji_id):
-        return 1
-    if config.defame_emoji_id is not None and normalized_reaction == emoji_comparison_key(config.defame_emoji_id):
-        return -1
-    return None
+    return resolve_reaction_fame_delta_for_emojis(
+        fame_emoji_id=config.fame_emoji_id,
+        defame_emoji_id=config.defame_emoji_id,
+        reaction_emoji=reaction_emoji,
+    )
 
 
 async def _is_reactor_allowed(
@@ -141,13 +118,15 @@ async def resolve_fame_join_reaction(
     if post is None:
         return FameJoinReactionCheck(status="not_found")
 
-    if post.server_id != guild_id:
-        return FameJoinReactionCheck(status="ineligible")
-
-    if emoji_comparison_key(reaction_emoji) != emoji_comparison_key(post.reaction_emoji):
-        return FameJoinReactionCheck(status="ineligible")
-
-    if user_id == post.actor_id or not any(target_id != user_id for target_id in post.target_ids):
+    if not is_fame_join_reaction_eligible(
+        post_server_id=post.server_id,
+        guild_id=guild_id,
+        post_reaction_emoji=post.reaction_emoji,
+        reaction_emoji=reaction_emoji,
+        post_actor_id=post.actor_id,
+        post_target_ids=post.target_ids,
+        user_id=user_id,
+    ):
         return FameJoinReactionCheck(status="ineligible")
 
     if not await _is_reactor_allowed(

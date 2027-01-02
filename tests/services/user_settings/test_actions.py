@@ -17,25 +17,25 @@ from data.availability.types import (
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from data.metrics.types import FlushUsageMetricsResult
 from data.user_settings.models import UserSettings
-from services.availability import actions as availability_actions
-from services.availability.types import LocalAvailabilityWindow, PreparedWeeklyAvailability
-from services.context import GuildContext
-from services.user_settings import actions
-from services.user_settings.errors import UserSettingsError
-from services.user_settings.types import (
-    TimezoneClearImpact,
-    UpdateTimezoneResult,
-    UserSettingsSnapshot,
-)
-from utils.lock import KeyedAsyncLock
-from utils.metrics import MetricsCollector, set_metrics_collector
-from utils.timezone import (
+from domain.timezone import (
     InvalidTimezoneError,
     TimezoneErrorCode,
     TimezoneErrorContext,
     TimezoneInfo,
     get_timezone_info,
 )
+from domain.user_settings.errors import UserSettingsError
+from domain.user_settings.models import TimezoneClearImpact
+from services.availability import actions as availability_actions
+from services.availability.types import LocalAvailabilityWindow, PreparedWeeklyAvailability
+from services.context import GuildContext
+from services.user_settings import actions
+from services.user_settings.types import (
+    UpdateTimezoneResult,
+    UserSettingsSnapshot,
+)
+from utils.lock import KeyedAsyncLock
+from utils.metrics import MetricsCollector, set_metrics_collector
 
 
 def test_user_settings_error_constructors_and_frozen_dtos() -> None:

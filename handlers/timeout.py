@@ -2,6 +2,7 @@ from discord.ext import commands
 
 from command_docs.timeout import TIMEOUT_COMMAND_DOCS
 from data.metrics.constants import MetricOutcome
+from domain.timeout.errors import TimeoutDomainError
 from handlers.common import (
     authorize_guild_admin_server_config,
     is_authorized_admin,
@@ -14,7 +15,6 @@ from services.timeout.actions import (
     cancel_mention_timeout,
     list_server_timeouts,
 )
-from services.timeout.errors import TimeoutServiceError
 from utils.documentation import build_command_usage_embed, get_bot_mention_label
 from utils.interactions import send_non_pinging_reply
 from views.context import ViewContext
@@ -55,7 +55,7 @@ async def handle_timeout(
             context=context,
             args=args,
         )
-    except TimeoutServiceError as err:
+    except TimeoutDomainError as err:
         set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
         await send_non_pinging_reply(
             context=context,
@@ -87,7 +87,7 @@ async def handle_cancel_timeout(
             context=context,
             target=target,
         )
-    except TimeoutServiceError as err:
+    except TimeoutDomainError as err:
         set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
         await send_non_pinging_reply(
             context=context,
@@ -123,7 +123,7 @@ async def handle_list_timeouts(
             ctx=ctx,
             extra=extra,
         )
-    except TimeoutServiceError as err:
+    except TimeoutDomainError as err:
         set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
         await send_non_pinging_reply(
             context=context,

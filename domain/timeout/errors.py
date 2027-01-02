@@ -1,16 +1,12 @@
+"""Domain error types and codes for timeout commands."""
+
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Self
 
 from domain.errors import DomainError
-from utils.duration import (
-    DEFAULT_MAX_DURATION_SECONDS,
-    DEFAULT_MIN_DURATION_SECONDS,
-    DurationErrorCode,
-    DurationErrorContext,
-)
-
-TimeoutUsageSubcommand = Literal["cancel", "list"]
+from domain.timeout.constants import MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS, TimeoutUsageSubcommand
+from utils.duration import DurationErrorCode, DurationErrorContext
 
 
 class TimeoutErrorCode(StrEnum):
@@ -40,7 +36,7 @@ TimeoutCode = TimeoutErrorCode | DurationErrorCode
 TimeoutContext = TimeoutErrorContext | DurationErrorContext
 
 
-class TimeoutServiceError(DomainError[TimeoutCode, TimeoutContext]):
+class TimeoutDomainError(DomainError[TimeoutCode, TimeoutContext]):
     """Domain and validation exception for timeout commands."""
 
     @classmethod
@@ -53,8 +49,8 @@ class TimeoutServiceError(DomainError[TimeoutCode, TimeoutContext]):
         *,
         code: DurationErrorCode,
         raw_value: str | None = None,
-        min_seconds: int | None = DEFAULT_MIN_DURATION_SECONDS,
-        max_seconds: int | None = DEFAULT_MAX_DURATION_SECONDS,
+        min_seconds: int | None = MIN_TIMEOUT_SECONDS,
+        max_seconds: int | None = MAX_TIMEOUT_SECONDS,
     ) -> Self:
         return cls(
             code=code,

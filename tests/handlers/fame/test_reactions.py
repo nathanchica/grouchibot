@@ -7,6 +7,8 @@ import pytest
 from discord.ext import commands
 
 from command_docs.fame import FAME_COMMAND_DOCS
+from domain.fame.constants import REACTION_FAME_MAX_AGE
+from domain.fame.models import MENTION_RAISE_FAME, FameJoinReactionCheck, FameReplyReactionUpdate
 from handlers.fame.mention import handle_mention_fame
 from handlers.fame.reactions import (
     FameMessageEditDebouncer,
@@ -14,14 +16,9 @@ from handlers.fame.reactions import (
     edit_fame_reply_message,
     handle_fame_reaction,
 )
-from services.fame.common import MENTION_RAISE_FAME, ResolvedFameReactionEmoji
+from services.fame.common import ResolvedFameReactionEmoji
 from services.fame.mentions import MentionFameResult
 from services.fame.parser import FameMentionParseResult
-from services.fame.reactions import (
-    REACTION_FAME_MAX_AGE,
-    FameJoinReactionCheck,
-    FameReplyReactionUpdate,
-)
 from tests.factories import make_server_config
 from utils.idempotency import IdempotencyGuard, build_message_idempotency_key
 from utils.lock import KeyedAsyncLock

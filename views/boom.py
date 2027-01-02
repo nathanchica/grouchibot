@@ -9,7 +9,7 @@ import discord
 from PIL import Image, ImageOps
 
 from utils.avatars import fetch_member_avatar_image, validate_avatar_size
-from utils.user import UserMentionErrorReason
+from utils.mentions import UserMentionErrorReason
 
 logger = logging.getLogger(__name__)
 

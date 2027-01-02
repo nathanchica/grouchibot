@@ -12,9 +12,9 @@ from data.common.errors import (
 from data.common.retry import run_transaction
 from data.user_characters import executors
 from data.user_characters.cache import invalidate_user_characters_cache
-from data.user_characters.constants import USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
 from data.user_characters.validators import CreateUserCharacterInput, DeleteUserCharacterInput
+from domain.user_characters.constants import USER_MAX_CHARACTERS
 
 
 async def handle_create_user_character(

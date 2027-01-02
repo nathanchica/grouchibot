@@ -16,8 +16,8 @@ from domain.guild_roster_watch.models import (
     NotFoundWatchedGuildRegistration,
     UnavailableWatchedGuildRegistration,
 )
+from domain.server_config.errors import ServerConfigError
 from services.server_config.common import ALLOWED_ANNOUNCEMENT_CHANNEL_TYPES
-from services.server_config.errors import ServerConfigError
 from services.server_config.guild_roster_watch import (
     RegisterWatchedGuildResult,
     confirm_register_watched_guild,

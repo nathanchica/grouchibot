@@ -6,7 +6,7 @@ import discord
 import pytest
 from PIL import Image
 
-from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
+from domain.fame.models import UserFameTotalEntry, UserFameTotalsPage
 from tests.views.helpers import rgba_pixel
 from utils.user import ResolvedUserProfile
 from views.card_image import clear_card_font_caches, load_card_font, load_font

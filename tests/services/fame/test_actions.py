@@ -5,9 +5,11 @@ import discord
 import pytest
 
 from data.common.errors import DuplicateRecordError
-from data.fame.constants import FameSource
-from data.server_config.constants import EmbedColor
 from domain.errors import AdminPermissionError
+from domain.fame.constants import FameSource
+from domain.fame.errors import FameError, FameErrorCode
+from domain.fame.models import SLASH_DROP_FAME, SLASH_RAISE_FAME
+from domain.server_config.constants import EmbedColor
 from services.context import GuildContext
 from services.fame.actions import (
     AdminSetFameResult,
@@ -15,8 +17,6 @@ from services.fame.actions import (
     adjust_user_fame,
     set_user_fame_as_admin,
 )
-from services.fame.common import SLASH_DROP_FAME, SLASH_RAISE_FAME
-from services.fame.errors import FameError, FameErrorCode
 from tests.factories import make_server_config
 
 

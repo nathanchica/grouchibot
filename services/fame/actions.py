@@ -4,16 +4,16 @@ from dataclasses import dataclass
 import discord
 
 from data.common.errors import DuplicateRecordError
-from data.fame.constants import FameSource
 from data.fame.mutations import (
     decrement_users_fame,
     increment_users_fame,
     set_users_fame,
 )
+from domain.fame.constants import FameSource
+from domain.fame.errors import FameError
+from domain.fame.models import FameActionSpec
 from services.common import authorize_server_admin, resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
-from services.fame.common import FameActionSpec
-from services.fame.errors import FameError
 
 logger = logging.getLogger(__name__)
 

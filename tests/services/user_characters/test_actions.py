@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
-from pydantic import ValidationError
 
 from data import client as db_client
 from data.classicrank import executors as cr_executors
@@ -22,7 +21,6 @@ from data.common.errors import (
 )
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from data.metrics.types import FlushUsageMetricsResult
-from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
 from domain.classicrank.errors import ClassicRankError
 from domain.classicrank.models import (
@@ -32,27 +30,30 @@ from domain.classicrank.models import (
     ClassicRankLookupSource,
 )
 from domain.errors import AdminPermissionError, CommonErrorCode
+from domain.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
+from domain.user_characters.errors import (
+    UserCharactersError,
+    UserCharactersErrorCode,
+    UserCharactersErrorContext,
+)
+from domain.user_characters.models import (
+    FoundCharacterRegistration,
+    MissingCharacterRegistration,
+    UnavailableCharacterRegistration,
+    UnregisteredServerMemberEntry,
+    UnregisteredServerMembersSnapshot,
+)
 from services.classicrank import daily_levelups
 from services.classicrank.constants import CLASSICRANK_SNAPSHOT_TTL_SECONDS
 from services.classicrank.daily_levelups import capture_daily_character_history
 from services.context import GuildContext
 from services.user_characters import actions
-from services.user_characters.errors import (
-    UserCharactersError,
-    UserCharactersErrorCode,
-    UserCharactersErrorContext,
-)
 from services.user_characters.types import (
     AddUserCharacterResult,
     CharacterOwnerLookupResult,
-    FoundCharacterRegistration,
-    MissingCharacterRegistration,
     RemoveUserCharacterResult,
     ServerCharacterEntry,
     ServerCharactersSnapshot,
-    UnavailableCharacterRegistration,
-    UnregisteredServerMemberEntry,
-    UnregisteredServerMembersSnapshot,
     UserCharactersSnapshot,
 )
 from utils.metrics import MetricsCollector, set_metrics_collector
@@ -144,31 +145,6 @@ def test_user_characters_error_constructors_and_frozen_dtos() -> None:
         assert dataclasses.is_dataclass(obj)
         with pytest.raises(dataclasses.FrozenInstanceError):
             setattr(obj, field_name, new_value)
-
-
-def test_validate_character_name_normalizes_and_rejects_invalid() -> None:
-    assert actions.validate_character_name(raw_name="Hero", action="add") == "Hero"
-    assert actions.validate_character_name(raw_name="  Dark\n\t Knight  ", action="add") == "Dark Knight"
-    assert actions.validate_character_name(raw_name="Cafe\u0301", action="add") == "Caf\u00e9"
-    assert actions.validate_character_name(raw_name="x" * USER_CHARACTER_NAME_MAX_LENGTH) == (
-        "x" * USER_CHARACTER_NAME_MAX_LENGTH
-    )
-
-    for bad_missing in (None, "", "   ", "\u200b", "\x00"):
-        with pytest.raises(UserCharactersError) as exc_info:
-            actions.validate_character_name(raw_name=bad_missing, action="add")
-        assert exc_info.value.code is UserCharactersErrorCode.NAME_MISSING
-        assert exc_info.value.context.action == "add"
-
-    with pytest.raises(ValidationError) as non_str_exc:
-        actions.validate_character_name(raw_name=123, action="add")
-    assert actions.map_user_character_validation_error(error=non_str_exc.value, action="add") is None
-
-    with pytest.raises(UserCharactersError) as long_exc:
-        actions.validate_character_name(raw_name="x" * (USER_CHARACTER_NAME_MAX_LENGTH + 1), action="remove")
-    assert long_exc.value.code is UserCharactersErrorCode.NAME_TOO_LONG
-    assert long_exc.value.context.action == "remove"
-    assert long_exc.value.context.limit == USER_CHARACTER_NAME_MAX_LENGTH
 
 
 async def test_load_user_characters_accepts_int_and_user_targets(monkeypatch: pytest.MonkeyPatch) -> None:

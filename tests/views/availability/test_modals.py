@@ -12,6 +12,7 @@ from data.availability.types import (
     UserAvailabilitySnapshot,
 )
 from data.common.errors import DatabaseUnavailableError
+from domain.timezone import get_timezone_info
 from services.availability.errors import AvailabilityError, AvailabilityParseIssue, AvailabilityParseIssueCode
 from services.availability.parser import parse_availability_schedule
 from services.availability.special_parser import parse_special_availability_schedule
@@ -27,7 +28,6 @@ from services.common import BlockedRoleRestriction, TimeoutRestriction
 from services.context import GuildContext
 from tests.views.helpers import make_view_interaction
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
-from utils.timezone import get_timezone_info
 from views import interaction_auth
 from views.availability import modals as modals_module
 from views.availability.confirm_view import AvailabilityEditConfirmView

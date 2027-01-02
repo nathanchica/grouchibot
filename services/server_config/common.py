@@ -4,11 +4,14 @@ from typing import Final, Literal
 import discord
 
 from data.server_config.models import ServerConfig
+from domain.server_config.errors import ServerConfigError
+from domain.server_config.rules import (
+    normalize_role_ids,
+    parse_server_config_emoji,
+    resolve_updated_fame_emojis,
+)
 from services.common import is_role_at_or_above
-from services.server_config.errors import ServerConfigError
-from utils.constants import MAX_BIGINT
 from utils.discord import GuildChannelStatus, resolve_guild_channel
-from utils.emoji import emoji_comparison_key, normalize_emoji, normalize_optional_emoji
 from utils.perms import get_missing_channel_permissions, has_any_role, is_server_admin
 
 ALLOWED_ANNOUNCEMENT_CHANNEL_TYPES: Final[tuple[discord.ChannelType, ...]] = (
@@ -18,52 +21,6 @@ ALLOWED_ANNOUNCEMENT_CHANNEL_TYPES: Final[tuple[discord.ChannelType, ...]] = (
     discord.ChannelType.private_thread,
     discord.ChannelType.news_thread,
 )
-
-
-def normalize_role_ids(*, role_ids: Iterable[int | str]) -> list[int]:
-    """Validates and deduplicates Discord role IDs into positive integer snowflakes preserving order."""
-    if isinstance(role_ids, str | bytes):
-        raise TypeError("role_ids must be an iterable of role IDs, not a single string or bytes")
-    normalized: list[int] = []
-    seen: set[int] = set()
-    for raw_id in role_ids:
-        if isinstance(raw_id, bool):
-            raise ValueError(f"Invalid role ID {raw_id!r}")
-        if isinstance(raw_id, int):
-            numeric_id = raw_id
-        else:
-            stripped = raw_id.strip()
-            if not (stripped and stripped.isascii() and stripped.isdigit()):
-                raise ValueError(f"Invalid role ID {raw_id!r}")
-            numeric_id = int(stripped)
-        if numeric_id <= 0 or numeric_id > MAX_BIGINT:
-            raise ValueError(f"Invalid role ID {raw_id!r}")
-        if numeric_id not in seen:
-            seen.add(numeric_id)
-            normalized.append(numeric_id)
-    return normalized
-
-
-def ensure_distinct_fame_emojis(*, fame_emoji_id: str | None, defame_emoji_id: str | None) -> None:
-    """Raises `ValueError` when non-None `fame_emoji_id` and `defame_emoji_id` match visually."""
-    if (
-        fame_emoji_id is not None
-        and defame_emoji_id is not None
-        and emoji_comparison_key(fame_emoji_id) == emoji_comparison_key(defame_emoji_id)
-    ):
-        raise ValueError("fame_emoji_id and defame_emoji_id must be different")
-
-
-def validate_fame_emoji_ids(
-    *,
-    fame_emoji_id: str | None,
-    defame_emoji_id: str | None,
-) -> tuple[str | None, str | None]:
-    """Normalizes optional fame/defame emoji values and enforces that they are distinct."""
-    norm_fame = normalize_optional_emoji(fame_emoji_id, field_name="fame_emoji_id")
-    norm_defame = normalize_optional_emoji(defame_emoji_id, field_name="defame_emoji_id")
-    ensure_distinct_fame_emojis(fame_emoji_id=norm_fame, defame_emoji_id=norm_defame)
-    return norm_fame, norm_defame
 
 
 def would_lock_out_admin(
@@ -146,18 +103,9 @@ def validate_emoji_input(
     field_name: str,
 ) -> str | None:
     """Validates an optional emoji input and ensures custom emojis belong to `guild`."""
-    if raw is None or not raw.strip():
+    parsed = parse_server_config_emoji(raw=raw, field_name=field_name)
+    if parsed is None:
         return None
-    stripped = raw.strip()
-    try:
-        parsed = normalize_emoji(stripped, field_name=field_name)
-    except ValueError as err:
-        is_shortcode = stripped.startswith(":") and stripped.endswith(":") and len(stripped) > 2
-        raise ServerConfigError.emoji_invalid_format(
-            raw_value=stripped,
-            is_shortcode=is_shortcode,
-        ) from err
-
     if parsed.isdigit() and guild is not None and guild.get_emoji(int(parsed)) is None:
         raise ServerConfigError.emoji_external(raw_value=parsed)
     return parsed
@@ -258,9 +206,9 @@ def build_updated_fame_emojis(
     emoji_value: str | None,
 ) -> tuple[str | None, str | None]:
     """Computes the updated `(fame_emoji_id, defame_emoji_id)` pair and enforces distinctness."""
-    new_fame = emoji_value if field == "fame" else config.fame_emoji_id
-    new_defame = emoji_value if field == "defame" else config.defame_emoji_id
-    try:
-        return validate_fame_emoji_ids(fame_emoji_id=new_fame, defame_emoji_id=new_defame)
-    except ValueError as err:
-        raise ServerConfigError.same_fame_emoji() from err
+    return resolve_updated_fame_emojis(
+        current_fame_emoji_id=config.fame_emoji_id,
+        current_defame_emoji_id=config.defame_emoji_id,
+        field=field,
+        emoji_value=emoji_value,
+    )

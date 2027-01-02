@@ -3,9 +3,10 @@ from collections.abc import Awaitable, Callable
 
 import discord
 
+from domain.user_settings.errors import UserSettingsError
+from domain.user_settings.models import TimezoneClearImpact
 from services.user_settings.actions import clear_user_timezone
-from services.user_settings.errors import UserSettingsError
-from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResult
+from services.user_settings.types import UpdateTimezoneResult
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from views.components import edit_view_from_interaction, safe_edit_layout_view

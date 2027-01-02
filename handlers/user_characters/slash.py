@@ -7,6 +7,8 @@ from data.metrics.constants import MetricOutcome
 from domain.classicrank.errors import ClassicRankError
 from domain.classicrank.normalization import normalize_classicrank_lookup_name
 from domain.errors import AdminPermissionError
+from domain.user_characters.errors import UserCharactersError
+from domain.user_characters.rules import require_character_name
 from handlers.common import (
     extract_namespace_user_id,
     mark_command_error_outcome,
@@ -26,9 +28,7 @@ from services.user_characters.actions import (
     prepare_add_user_character,
     remove_user_character,
     search_user_character_candidates,
-    validate_character_name,
 )
-from services.user_characters.errors import UserCharactersError
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import (
     edit_ephemeral_deferred_error,
@@ -178,7 +178,7 @@ async def handle_slash_characters_add(
     raw_name = character_name
     if target is None:
         try:
-            raw_name = validate_character_name(raw_name=character_name, action="add")
+            raw_name = require_character_name(raw_name=character_name, action="add")
         except UserCharactersError as err:
             await _reject_ephemeral(
                 interaction=interaction,
@@ -246,7 +246,7 @@ async def handle_slash_characters_remove(
     raw_name = character_name
     if target is None:
         try:
-            raw_name = validate_character_name(raw_name=character_name, action="remove")
+            raw_name = require_character_name(raw_name=character_name, action="remove")
         except UserCharactersError as err:
             await _reject_ephemeral(
                 interaction=interaction,
@@ -475,7 +475,7 @@ async def handle_slash_characters_who(
     # Validate before proceeding so empty or overlong names fail ephemerally without querying the DB
     # (GrouchiCommandTree has already deferred according to EPHEMERAL_UNLESS_PUBLIC).
     try:
-        validated_name = validate_character_name(raw_name=character_name, action="who")
+        validated_name = require_character_name(raw_name=character_name, action="who")
     except UserCharactersError as err:
         await _reject_ephemeral(
             interaction=interaction,

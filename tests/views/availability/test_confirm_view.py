@@ -74,7 +74,7 @@ def _make_interaction(
 
 
 def _make_prepared_weekly(*, empty: bool = False) -> PreparedWeeklyAvailability:
-    from utils.timezone import get_timezone_info
+    from domain.timezone import get_timezone_info
 
     tz = get_timezone_info(iana="America/Los_Angeles", curr_time=datetime(2026, 12, 10, 18, 0, tzinfo=UTC))
     windows = () if empty else (LocalAvailabilityWindow(0, 1080, 1380), LocalAvailabilityWindow(1, 1080, 1380))
@@ -86,7 +86,7 @@ def _make_prepared_weekly(*, empty: bool = False) -> PreparedWeeklyAvailability:
 
 
 def _make_prepared_special(*, empty: bool = False) -> PreparedSpecialAvailability:
-    from utils.timezone import get_timezone_info
+    from domain.timezone import get_timezone_info
 
     tz = get_timezone_info(iana="America/Los_Angeles", curr_time=datetime(2026, 12, 10, 18, 0, tzinfo=UTC))
     overrides = (

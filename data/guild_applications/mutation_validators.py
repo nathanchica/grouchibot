@@ -25,7 +25,6 @@ from data.common.validators import (
     unset_aware_before_validator,
 )
 from data.guild_applications.validators import GuildApplicationStatusField
-from data.user_settings.constants import USER_TIMEZONE_MAX_LENGTH, USER_TIMEZONE_PATTERN
 from domain.classicrank.constants import CLASSICRANK_DEFAULT_WORLD, CLASSICRANK_GUILD_NAME_MAX_LENGTH
 from domain.guild_applications.constants import (
     ACTIVE_GUILD_APPLICATION_STATUSES,
@@ -44,6 +43,7 @@ from domain.guild_applications.constants import (
     GuildApplicationResolutionReason,
     GuildApplicationStatus,
 )
+from domain.user_settings.constants import USER_TIMEZONE_MAX_LENGTH, USER_TIMEZONE_PATTERN
 from utils.constants import MAX_BIGINT
 from utils.text import normalize_multiline, normalize_single_line
 from utils.types import UNSET, UnsetType

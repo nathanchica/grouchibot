@@ -12,7 +12,6 @@ from data.common.errors import DuplicateRecordError, UserCharacterAlreadyRegiste
 from data.user_characters import cache as user_characters_cache
 from data.user_characters import executors
 from data.user_characters.cache import clear_user_characters_cache, peek_cached_user_characters
-from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
 from data.user_characters.mutations import create_user_character, delete_user_character
 from data.user_characters.queries import (
@@ -22,6 +21,7 @@ from data.user_characters.queries import (
     get_user_character_by_name,
     get_user_characters,
 )
+from domain.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from tests.data.helpers import FakePGError, await_args, await_kwargs
 
 

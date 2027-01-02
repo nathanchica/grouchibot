@@ -9,7 +9,7 @@ from command_docs.server_config import (
     SERVER_CONFIG_COMMAND_DOCS,
 )
 from data.metrics.constants import MetricOutcome
-from data.server_config.constants import EmbedColor
+from domain.server_config.constants import EmbedColor
 from handlers.common import get_command_metric_outcome, is_mention_command_succeeded
 from handlers.server_config import (
     handle_daily_levelup_config_usage,

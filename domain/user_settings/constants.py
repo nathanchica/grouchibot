@@ -1,3 +1,5 @@
+"""Pure constants for user timezone storage and validation."""
+
 from typing import Final
 
 USER_TIMEZONE_MAX_LENGTH: Final[int] = 64

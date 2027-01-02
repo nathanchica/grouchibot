@@ -16,6 +16,8 @@ from domain.daily_levelup.constants import (
     DailyLevelupConfigStatus,
     DailyLevelupFieldErrorType,
 )
+from domain.server_config.errors import ServerConfigError
+from domain.server_config.rules import normalize_role_ids
 from services.classicrank.daily_levelup_types import DailyLevelupPreview
 from services.classicrank.daily_levelups import (
     DAILY_LEVELUP_REQUIRED_PERMISSIONS,
@@ -31,11 +33,9 @@ from services.context import GuildContext
 from services.server_config.common import (
     ALLOWED_ANNOUNCEMENT_CHANNEL_TYPES,
     get_cached_missing_channel_permissions,
-    normalize_role_ids,
     resolve_cached_permission_channel,
     resolve_missing_channel_permissions,
 )
-from services.server_config.errors import ServerConfigError
 from utils.discord import validate_guild_channel_selection
 from utils.types import UNSET, UnsetType
 

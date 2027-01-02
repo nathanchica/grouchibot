@@ -5,7 +5,7 @@ from typing import Final
 
 import discord
 
-from data.fame.types import UserFameTotalsPage
+from domain.fame.models import UserFameTotalsPage
 from services.fame.common import load_server_fame_board_page
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice

@@ -4,15 +4,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.retry import run_read
 from data.fame import executors
-from data.fame.constants import DEFAULT_FAME_BOARD_LOOKBACK, DEFAULT_FAME_BOARD_PAGE_SIZE
 from data.fame.models import FameMessage, UserFameTotal
-from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
 from data.fame.validators import (
     GetFameMessageInput,
     GetUserFameTotalInput,
     GetUserFameTotalsInput,
     HasFameTransactionInput,
 )
+from domain.fame.constants import DEFAULT_FAME_BOARD_LOOKBACK, DEFAULT_FAME_BOARD_PAGE_SIZE
+from domain.fame.models import UserFameTotalEntry, UserFameTotalsPage
 from utils.pagination import compute_page_bounds
 
 

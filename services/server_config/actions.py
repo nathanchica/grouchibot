@@ -8,11 +8,19 @@ import discord
 from data.common.errors import DatabaseUnavailableError, RoleOverlapError, is_database_error
 from data.party.queries import get_party_role_ids
 from data.server_config.cache import peek_cached_server_config
-from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from data.server_config.models import ServerConfig
 from data.server_config.mutations import update_server_config
 from data.server_config.queries import get_server_config
 from domain.errors import AdminPermissionError
+from domain.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
+from domain.server_config.errors import ServerConfigError, ServerConfigErrorCode
+from domain.server_config.rules import (
+    find_overlapping_role_ids,
+    normalize_role_ids,
+    require_no_admin_blocked_role_overlap,
+    require_not_blocking_everyone_role,
+    validate_fame_emoji_ids,
+)
 from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     UserRestriction,
@@ -27,12 +35,9 @@ from services.server_config.common import (
     build_updated_fame_emojis,
     ensure_not_blocking_self,
     ensure_not_self_lockout,
-    normalize_role_ids,
     validate_emoji_input,
-    validate_fame_emoji_ids,
     validate_party_divider_role,
 )
-from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
 
 logger = logging.getLogger(__name__)
 
@@ -65,8 +70,8 @@ async def _raise_overlap_from_latest_config(
     err: RoleOverlapError,
 ) -> NoReturn:
     latest = await get_server_config(server_id=ctx.guild_id)
-    existing_ids = set(latest.blocked_role_ids if overlap_target == "admin" else latest.admin_role_ids)
-    overlap = [rid for rid in proposed_role_ids if rid in existing_ids]
+    existing_ids = latest.blocked_role_ids if overlap_target == "admin" else latest.admin_role_ids
+    overlap = find_overlapping_role_ids(proposed_role_ids=proposed_role_ids, existing_role_ids=existing_ids)
     if not overlap and not proposed_role_ids:
         raise err
     raise ServerConfigError.admin_blocked_role_overlap(
@@ -112,10 +117,11 @@ async def update_admin_roles(
     ensure_not_self_lockout(user=actor, proposed_role_ids=role_ids)
     if role_ids:
         current_config = await get_server_config(server_id=ctx.guild_id)
-        blocked_set = set(current_config.blocked_role_ids)
-        overlap = [rid for rid in role_ids if rid in blocked_set]
-        if overlap:
-            raise ServerConfigError.admin_blocked_role_overlap(role_ids=overlap, overlap_target="admin")
+        require_no_admin_blocked_role_overlap(
+            proposed_role_ids=role_ids,
+            existing_role_ids=current_config.blocked_role_ids,
+            overlap_target="admin",
+        )
 
     try:
         return await update_server_config(
@@ -140,16 +146,16 @@ async def update_blocked_roles(
 ) -> ServerConfig:
     """Validates role blocklist constraints and persists updated blocked role IDs for the server."""
     role_ids = normalize_role_ids(role_ids=proposed_role_ids)
-    if ctx.guild_id in role_ids:
-        raise ServerConfigError.blocked_everyone_role(role_id=ctx.guild_id)
+    require_not_blocking_everyone_role(role_ids=role_ids, guild_id=ctx.guild_id)
 
     ensure_not_blocking_self(user=actor, proposed_role_ids=role_ids)
     if role_ids:
         current_config = await get_server_config(server_id=ctx.guild_id)
-        admin_set = set(current_config.admin_role_ids)
-        overlap = [rid for rid in role_ids if rid in admin_set]
-        if overlap:
-            raise ServerConfigError.admin_blocked_role_overlap(role_ids=overlap, overlap_target="blocked")
+        require_no_admin_blocked_role_overlap(
+            proposed_role_ids=role_ids,
+            existing_role_ids=current_config.admin_role_ids,
+            overlap_target="blocked",
+        )
 
         party_role_ids = await get_party_role_ids(
             server_id=ctx.guild_id,

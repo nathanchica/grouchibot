@@ -6,7 +6,7 @@ from typing import Final, assert_never
 import discord
 
 from data.timeout.models import UserTimeout
-from services.timeout.errors import TimeoutErrorCode, TimeoutErrorContext, TimeoutServiceError
+from domain.timeout.errors import TimeoutDomainError, TimeoutErrorCode, TimeoutErrorContext
 from utils.discord_text import format_code_preview, format_discord_timestamp
 from utils.duration import DurationErrorCode, DurationErrorContext
 from views.formatting import format_duration_error
@@ -30,7 +30,7 @@ def format_timeout_not_active_message(*, user_id: str | int) -> str:
     return f"<@{user_id}> is not currently timed out."
 
 
-def format_timeout_error_message(*, error: TimeoutServiceError) -> str:
+def format_timeout_error_message(*, error: TimeoutDomainError) -> str:
     """Formats a user-facing error message for expected timeout domain and validation rejections."""
     if isinstance(error.code, DurationErrorCode):
         if not isinstance(error.context, DurationErrorContext):

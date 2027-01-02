@@ -4,7 +4,7 @@ from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, Index,
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from data.common.models import Base, CreatedAtMixin, OptionalSnowflake, Snowflake, UTCDateTime, str_enum_column
-from data.fame.constants import FameSource, FameTransactionType
+from domain.fame.constants import FameSource, FameTransactionType
 
 
 class UserFameTotal(Base):

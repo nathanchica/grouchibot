@@ -5,14 +5,14 @@ import discord
 
 from data.user_characters.models import UserCharacter
 from domain.errors import AdminPermissionError
-from services.user_characters.actions import add_user_character
-from services.user_characters.errors import UserCharactersError, UserCharactersErrorCode
-from services.user_characters.types import (
+from domain.user_characters.errors import UserCharactersError, UserCharactersErrorCode
+from domain.user_characters.models import (
     FoundCharacterRegistration,
     MissingCharacterRegistration,
     PrepareAddUserCharacterResult,
     UnavailableCharacterRegistration,
 )
+from services.user_characters.actions import add_user_character
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from views.components import edit_view_from_interaction, safe_edit_layout_view

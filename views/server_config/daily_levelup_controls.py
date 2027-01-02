@@ -12,6 +12,7 @@ from domain.daily_levelup.constants import (
     DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
     DEFAULT_DAILY_LEVELUP_MESSAGE,
 )
+from domain.server_config.errors import ServerConfigError
 from services.classicrank.daily_levelup_types import DAILY_LEVELUP_MAX_EMBEDS_PER_MESSAGE
 from services.server_config.common import ALLOWED_ANNOUNCEMENT_CHANNEL_TYPES
 from services.server_config.daily_levelup import (
@@ -23,7 +24,6 @@ from services.server_config.daily_levelup import (
     update_daily_levelup_message,
     update_daily_levelup_show_streaks,
 )
-from services.server_config.errors import ServerConfigError
 from utils.constants import SERVER_CONFIG_LOAD_ERROR
 from utils.interactions import DeferredNoticeMode, send_deferred_ephemeral_notice, send_ephemeral_notice
 from views.components import build_default_channel_values, build_default_role_values, edit_view_from_interaction

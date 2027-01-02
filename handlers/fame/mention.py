@@ -6,6 +6,8 @@ import discord
 from discord.ext import commands
 
 from data.metrics.constants import MetricOutcome
+from domain.fame.errors import FameError
+from domain.fame.models import FameActionSpec
 from handlers.common import (
     mark_mention_command_succeeded,
     reply_mention_usage,
@@ -13,8 +15,7 @@ from handlers.common import (
     validate_mention_guild,
 )
 from services.context import GuildContext
-from services.fame.common import FameActionSpec, persist_fame_message_safely
-from services.fame.errors import FameError
+from services.fame.common import persist_fame_message_safely
 from services.fame.mentions import (
     MentionFameResult,
     execute_mention_fame,

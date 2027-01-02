@@ -42,8 +42,8 @@ from data.party.types import (
     UpdatePartyMemberResult,
     UpdatePartyResult,
 )
-from data.server_config.constants import EmbedColor
 from data.server_config.models import ServerConfig
+from domain.server_config.constants import EmbedColor
 from services.context import GuildContext
 from services.party.errors import PartyError, PartyErrorContext
 from services.party.types import PartyActionContext

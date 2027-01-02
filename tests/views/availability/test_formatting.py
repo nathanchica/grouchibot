@@ -8,6 +8,7 @@ from data.availability.types import (
     OverrideAvailabilityWindow,
     UserAvailabilitySnapshot,
 )
+from domain.timezone import get_timezone_info
 from services.availability.errors import (
     AvailabilityError,
     AvailabilityErrorCode,
@@ -32,7 +33,6 @@ from services.availability.types import (
     UserAvailabilityState,
 )
 from utils.constants import GUILD_ONLY_ERROR
-from utils.timezone import get_timezone_info
 from views.availability import formatting
 
 

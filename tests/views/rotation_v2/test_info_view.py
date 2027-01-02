@@ -10,6 +10,7 @@ import discord
 
 from data.rotation_v2.constants import RotationBlockState
 from data.rotation_v2.types import RotationSlotSummary, RotationTeamSummary
+from domain.timezone import get_timezone_info
 from services.rotation_v2.common import RotationActor
 from services.rotation_v2.constants import RotationMemberRemoveReason
 from services.rotation_v2.errors import RotationV2ServiceError
@@ -17,7 +18,6 @@ from services.rotation_v2.members import JoinRotationResult, RemoveMemberResult
 from services.rotation_v2.queries import RotationRosterEntry, RotationRosterPageResult
 from tests.views.rotation_v2.helpers import make_rotation, make_schedule_result, make_summary
 from utils.interactions import DeferredNoticeMode
-from utils.timezone import get_timezone_info
 from views.context import ViewContext
 from views.rotation_v2.info_view import RotationInfoView
 from views.rotation_v2.schedule_image import RotationSchedulePayload

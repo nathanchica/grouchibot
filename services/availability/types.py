@@ -52,8 +52,8 @@ from data.availability.types import (
 from data.availability.types import (
     WeeklyAvailabilityWindow as WeeklyAvailabilityWindow,
 )
+from domain.timezone import TimezoneInfo
 from utils.lock import KeyedAsyncLock
-from utils.timezone import TimezoneInfo
 from utils.validation import ensure_utc_datetime, require_plain_date, require_strict_int
 
 NOON_MINUTE: Final[int] = MINUTES_PER_DAY // 2

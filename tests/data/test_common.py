@@ -59,7 +59,7 @@ from data.common.validators import (
     str_enum_validator,
 )
 from data.party.constants import PartyAccess
-from data.server_config.constants import EmbedColor
+from domain.server_config.constants import EmbedColor
 from tests.data.helpers import FakePGError
 from utils.constants import MAX_BIGINT, MIN_BIGINT
 

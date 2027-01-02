@@ -28,7 +28,6 @@ from data.classicrank.models import (
 )
 from data.client import UnsupportedPostgreSQLVersionError
 from data.common.models import Base, UTCDateTime
-from data.fame.constants import MENTION_COMMAND_FAME_SOURCES, FameSource
 from data.fame.models import FameMessage, FameMessageTarget
 from data.guild_roster_watch.models import (
     ServerGuildRosterWatchConfig,
@@ -36,14 +35,10 @@ from data.guild_roster_watch.models import (
 )
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party, PartyLeader, PartyMember
-from data.server_config.constants import (
-    DEFAULT_EMBED_COLOR,
-    EMBED_COLOR_VALUES,
-    EmbedColor,
-    ServerConfigRoleType,
-)
 from data.server_config.models import ServerConfig, ServerConfigRole
 from data.timeout.models import UserTimeout
+from domain.fame.constants import MENTION_COMMAND_FAME_SOURCES, FameSource
+from domain.server_config.constants import DEFAULT_EMBED_COLOR, EMBED_COLOR_VALUES, EmbedColor, ServerConfigRoleType
 
 DATA_ROOT: Path = Path(__file__).resolve().parents[2] / "data"
 

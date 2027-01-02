@@ -8,13 +8,8 @@ from discord.ext import commands
 from data.party.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.validation import validate_party_alias
-from utils.user import (
-    UserMentionErrorReason,
-    UserMentionParseError,
-    extract_user_mentions,
-    is_bot_or_system_user,
-    resolve_guild_member_by_id,
-)
+from utils.mentions import UserMentionErrorReason, UserMentionParseError, extract_user_mentions
+from utils.user import is_bot_or_system_user, resolve_guild_member_by_id
 
 PartyMentionAction = Literal[
     "help",

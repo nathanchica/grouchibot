@@ -9,7 +9,7 @@ from typing import Final
 import discord
 from PIL import Image, ImageDraw
 
-from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
+from domain.fame.models import UserFameTotalEntry, UserFameTotalsPage
 from utils.avatars import extract_asset_url, fetch_circular_avatars
 from utils.text import normalize_single_line
 from utils.user import ResolvedUserProfile

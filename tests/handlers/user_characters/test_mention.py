@@ -5,7 +5,6 @@ import discord
 
 from command_docs.user_characters import CHARACTERS_COMMAND_DOCS
 from data.metrics.constants import MetricOutcome
-from data.server_config.constants import EmbedColor
 from data.user_characters.models import UserCharacter
 from domain.classicrank.errors import ClassicRankError
 from domain.classicrank.models import (
@@ -14,6 +13,9 @@ from domain.classicrank.models import (
     ClassicRankLookupResult,
     ClassicRankLookupSource,
 )
+from domain.server_config.constants import EmbedColor
+from domain.user_characters.errors import UserCharactersError, UserCharactersErrorCode
+from domain.user_characters.models import FoundCharacterRegistration, MissingCharacterRegistration
 from handlers.common import (
     get_command_metric_outcome,
     get_mention_metric_command,
@@ -21,12 +23,9 @@ from handlers.common import (
 )
 from handlers.user_characters.mention import handle_mention_characters, handle_mention_who
 from services.context import GuildContext
-from services.user_characters.errors import UserCharactersError, UserCharactersErrorCode
 from services.user_characters.parser import ParsedUserCharactersMentionCommand
 from services.user_characters.types import (
     CharacterOwnerLookupResult,
-    FoundCharacterRegistration,
-    MissingCharacterRegistration,
     RemoveUserCharacterResult,
     ServerCharacterEntry,
     ServerCharactersSnapshot,

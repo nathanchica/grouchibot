@@ -1,3 +1,5 @@
+"""Pure constants for user characters."""
+
 from typing import Final
 
 USER_MAX_CHARACTERS: Final[int] = 10

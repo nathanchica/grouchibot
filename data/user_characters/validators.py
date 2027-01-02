@@ -4,11 +4,11 @@ from typing import Annotated
 from pydantic import BeforeValidator
 
 from data.common.validators import DataInputModel, SnowflakeId, UniqueSnowflakes, UtcDatetime, build_field_error
-from data.user_characters.constants import (
+from domain.user_characters.constants import (
     USER_CHARACTER_NAME_MAX_LENGTH,
     USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH,
 )
-from utils.text import normalize_nfc_name, normalize_nfc_name_key
+from domain.user_characters.rules import normalize_character_name, normalize_character_name_key
 
 
 class UserCharacterFieldErrorType(StrEnum):
@@ -16,16 +16,6 @@ class UserCharacterFieldErrorType(StrEnum):
 
     NAME_MISSING = "character_name_missing"
     NAME_TOO_LONG = "character_name_too_long"
-
-
-def normalize_character_name(*, name: str) -> str | None:
-    """Strips unsafe chars, collapses whitespace, and NFC-normalizes a character name."""
-    return normalize_nfc_name(name=name)
-
-
-def normalize_character_name_key(*, name: str) -> str:
-    """Computes the case-insensitive NFC-normalized lookup key for a character name."""
-    return normalize_nfc_name_key(name=name)
 
 
 def _coerce_character_name(value: object) -> str:

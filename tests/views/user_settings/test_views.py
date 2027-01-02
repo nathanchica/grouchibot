@@ -6,10 +6,11 @@ import pytest
 
 from data.common.errors import DatabaseUnavailableError
 from data.user_settings.models import UserSettings
-from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResult, UserSettingsSnapshot
+from domain.timezone import get_timezone_info
+from domain.user_settings.models import TimezoneClearImpact
+from services.user_settings.types import UpdateTimezoneResult, UserSettingsSnapshot
 from tests.views.helpers import defer_auth_ok, make_view_interaction
 from utils.constants import GENERIC_ERROR
-from utils.timezone import get_timezone_info
 from views.context import ViewContext
 from views.user_settings import clear_timezone_view as clear_tz_module
 from views.user_settings.clear_timezone_view import TimezoneClearConfirmView

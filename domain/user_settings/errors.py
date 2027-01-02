@@ -1,8 +1,10 @@
+"""Domain error type for user settings commands."""
+
 from collections.abc import Iterable
 from typing import Self
 
 from domain.errors import DomainError
-from utils.timezone import (
+from domain.timezone import (
     InvalidTimezoneError,
     TimezoneErrorCode,
     TimezoneErrorContext,

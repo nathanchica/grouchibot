@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.fame.constants import FameSource
 from data.fame.executors import (
     count_server_fame_totals,
     increment_fame_message_join_count,
@@ -19,6 +18,7 @@ from data.fame.executors import (
     select_user_fame_total,
 )
 from data.fame.models import FameMessage, FameMessageTarget, FameTransaction, UserFameTotal
+from domain.fame.constants import FameSource
 from tests.data.helpers import compile_pg
 
 

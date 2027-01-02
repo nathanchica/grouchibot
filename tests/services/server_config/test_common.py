@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
+from domain.server_config.errors import ServerConfigError, ServerConfigErrorCode
 from services.server_config import common as common_service
 from services.server_config.common import (
     build_updated_fame_emojis,
@@ -17,7 +18,6 @@ from services.server_config.common import (
     validate_party_divider_role,
     would_lock_out_admin,
 )
-from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
 from tests.factories import make_server_config
 from utils.discord import GuildChannelResolution, GuildChannelStatus
 

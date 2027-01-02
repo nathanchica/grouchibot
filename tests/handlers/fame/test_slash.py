@@ -4,10 +4,18 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
-from data.fame.constants import FameSource
-from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
-from data.server_config.constants import EmbedColor
 from domain.errors import AdminPermissionError
+from domain.fame.constants import FameSource
+from domain.fame.errors import FameError
+from domain.fame.models import (
+    SLASH_DROP_FAME,
+    SLASH_RAISE_FAME,
+    FameActionSpec,
+    FameProfileSummary,
+    UserFameTotalEntry,
+    UserFameTotalsPage,
+)
+from domain.server_config.constants import EmbedColor
 from handlers.fame.slash import (
     handle_slash_adjust_fame,
     handle_slash_check_fame,
@@ -16,14 +24,7 @@ from handlers.fame.slash import (
 )
 from services.context import GuildContext
 from services.fame.actions import AdminSetFameResult, FameActionResult
-from services.fame.common import (
-    SLASH_DROP_FAME,
-    SLASH_RAISE_FAME,
-    FameActionSpec,
-    FameBoardLoadResult,
-    FameProfileSummary,
-)
-from services.fame.errors import FameError
+from services.fame.common import FameBoardLoadResult
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
 from utils.user import ResolvedUserProfile
 from views.fame.board_image import FameBoardPayload

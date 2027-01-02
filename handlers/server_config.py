@@ -7,6 +7,7 @@ from command_docs.server_config import (
 )
 from data.metrics.constants import MetricOutcome
 from data.server_config.models import ServerConfig
+from domain.server_config.errors import ServerConfigError
 from handlers.common import (
     authorize_guild_admin_server_config,
     mark_mention_command_succeeded,
@@ -19,7 +20,6 @@ from services.server_config.daily_levelup import (
     get_server_daily_levelup_config,
     resolve_daily_levelup_missing_channel_permissions,
 )
-from services.server_config.errors import ServerConfigError
 from services.server_config.guild_roster_watch import (
     get_server_guild_roster_watch_config,
     is_guild_roster_watch_enabled,

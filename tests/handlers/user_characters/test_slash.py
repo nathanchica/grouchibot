@@ -9,7 +9,6 @@ from discord import app_commands
 
 from data.common.errors import DatabaseUnavailableError
 from data.metrics.constants import MetricOutcome
-from data.server_config.constants import EmbedColor
 from data.user_characters.models import UserCharacter
 from domain.classicrank.constants import CLASSICRANK_SITE_URL
 from domain.classicrank.errors import ClassicRankError
@@ -20,6 +19,14 @@ from domain.classicrank.models import (
     ClassicRankLookupSource,
 )
 from domain.errors import AdminPermissionError
+from domain.server_config.constants import EmbedColor
+from domain.user_characters.errors import UserCharactersError
+from domain.user_characters.models import (
+    FoundCharacterRegistration,
+    MissingCharacterRegistration,
+    UnregisteredServerMemberEntry,
+    UnregisteredServerMembersSnapshot,
+)
 from handlers.common import get_command_metric_outcome
 from handlers.user_characters.slash import (
     handle_slash_characters_add,
@@ -32,16 +39,11 @@ from handlers.user_characters.slash import (
     handle_slash_characters_who,
 )
 from services.context import GuildContext
-from services.user_characters.errors import UserCharactersError
 from services.user_characters.types import (
     CharacterOwnerLookupResult,
-    FoundCharacterRegistration,
-    MissingCharacterRegistration,
     RemoveUserCharacterResult,
     ServerCharacterEntry,
     ServerCharactersSnapshot,
-    UnregisteredServerMemberEntry,
-    UnregisteredServerMembersSnapshot,
     UserCharactersSnapshot,
 )
 from tests.handlers.helpers import assert_allowed_mentions_none

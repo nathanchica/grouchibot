@@ -10,7 +10,7 @@ from discord.ext import commands
 from cogs.help import HelpCog, setup
 from command_docs.help import HELP_COMMAND_DOCS
 from core.bot import GrouchiBot
-from data.server_config.constants import EmbedColor
+from domain.server_config.constants import EmbedColor
 from tests.cogs.helpers import invoke_cog_command
 
 

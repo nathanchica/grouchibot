@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import lru_cache
-from typing import Final
+from typing import Final, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 from babel import Locale
@@ -13,7 +13,7 @@ from babel.core import get_global
 from babel.dates import get_timezone_name
 from rapidfuzz import fuzz, process
 
-from data.user_settings.constants import (
+from domain.user_settings.constants import (
     EXCLUDED_IANA_TIMEZONES,
     USER_TIMEZONE_MAX_LENGTH,
     USER_TIMEZONE_PATTERN,
@@ -30,6 +30,8 @@ _FUZZY_RESOLVE_SCORE_CUTOFF: Final[float] = 75.0
 _FUZZY_SEARCH_SCORE_CUTOFF: Final[float] = 75.0
 _MIN_FUZZY_QUERY_LENGTH: Final[int] = 4
 _MIN_FUZZY_TARGET_LENGTH: Final[int] = 4
+_FUZZY_CANDIDATE_MULTIPLIER: Final[int] = 6
+_MAX_ERROR_PREVIEW_LENGTH: Final[int] = 64
 
 _ALLOWED_REGION_PREFIXES: Final[tuple[str, ...]] = (
     "Africa/",
@@ -375,6 +377,10 @@ def _get_catalog() -> _TimezoneCatalog:
         target = _canonicalize_cldr_zone(zone=raw_target, zone_aliases=cldr_zone_aliases)
         _register_alias(key=_normalize_lookup_key(text=win_name), target=target)
 
+    locale_meta_zones = cast(Mapping[str, Mapping[str, Mapping[str, object]]], locale.meta_zones)
+    locale_territories = cast(Mapping[str, object], locale.territories)
+    locale_time_zones = cast(Mapping[str, Mapping[str, object]], locale.time_zones)
+
     # 3. CLDR meta-zone long & short labels mapped to the highest-popularity zone in each meta-zone
     zones_by_meta: dict[str, list[str]] = {}
     for iana in zones:
@@ -383,7 +389,7 @@ def _get_catalog() -> _TimezoneCatalog:
             zones_by_meta.setdefault(meta_id, []).append(iana)
     for meta_id, meta_zones in zones_by_meta.items():
         rep = meta_zones[0]
-        meta_labels = locale.meta_zones.get(meta_id, {})
+        meta_labels = locale_meta_zones.get(meta_id, {})
         for style in ("long", "short"):
             for label in meta_labels.get(style, {}).values():
                 if isinstance(label, str):
@@ -393,7 +399,7 @@ def _get_catalog() -> _TimezoneCatalog:
     for territory_code, territory_zones in cldr_territory_zones.items():
         if len(territory_zones) != 1:
             continue
-        country_name = locale.territories.get(territory_code)
+        country_name = locale_territories.get(territory_code)
         if not isinstance(country_name, str):
             continue
         target = _canonicalize_cldr_zone(zone=territory_zones[0], zone_aliases=cldr_zone_aliases)
@@ -422,7 +428,7 @@ def _get_catalog() -> _TimezoneCatalog:
         generic_name = _resolve_generic_name(iana=iana, tz=tz, locale=locale)
         leaf = iana.rsplit("/", maxsplit=1)[-1]
         leaf_norm = _normalize_lookup_key(text=leaf)
-        cldr_city = locale.time_zones.get(iana, {}).get("city")
+        cldr_city = locale_time_zones.get(iana, {}).get("city")
         cldr_city_norm = _normalize_lookup_key(text=cldr_city) if isinstance(cldr_city, str) else ""
 
         city_keys: list[str] = []
@@ -567,7 +573,7 @@ def _fuzzy_suggest(*, norm_query: str, limit: int, score_cutoff: float) -> tuple
         norm_query,
         catalog.fuzzy_target_strings,
         scorer=fuzz.WRatio,
-        limit=limit * 6,
+        limit=limit * _FUZZY_CANDIDATE_MULTIPLIER,
         score_cutoff=score_cutoff,
     )
     suggestions: list[str] = []
@@ -591,7 +597,7 @@ def resolve_timezone(*, raw_timezone: str | None, curr_time: datetime | None = N
     if len(cleaned) > MAX_TIMEZONE_INPUT_LENGTH:
         raise InvalidTimezoneError(
             code=TimezoneErrorCode.TOO_LONG,
-            raw_value=cleaned[:64],
+            raw_value=cleaned[:_MAX_ERROR_PREVIEW_LENGTH],
             max_length=MAX_TIMEZONE_INPUT_LENGTH,
         )
 

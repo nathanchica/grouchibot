@@ -10,7 +10,7 @@ import pytest
 
 from data.rotation_v2.constants import RotationBlockState, RotationStatus
 from data.rotation_v2.types import RotationSlotSummary, RotationTeamSummary
-from data.server_config.constants import EmbedColor
+from domain.server_config.constants import EmbedColor
 from services.rotation_v2.effects import RotationEffectDispatcher
 from tests.views.rotation_v2.helpers import make_rotation, make_summary
 from views.rotation_v2.common import (

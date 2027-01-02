@@ -1,10 +1,6 @@
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 
-from data.fame.constants import (
-    FameSource,
-    FameTransactionType,
-)
 from data.fame.models import FameMessage
 from data.fame.mutation_handlers import (
     handle_adjust_users_fame,
@@ -12,7 +8,8 @@ from data.fame.mutation_handlers import (
     handle_record_fame_message_reaction,
     handle_set_users_fame,
 )
-from data.fame.types import FameMessageReactionResult
+from domain.fame.constants import FameSource, FameTransactionType
+from domain.fame.models import FameMessageReactionResult
 
 
 async def increment_users_fame(

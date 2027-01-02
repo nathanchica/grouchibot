@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, Literal
 
 import discord
 
-from data.server_config.constants import EmbedColor
+from domain.server_config.constants import EmbedColor
+from domain.server_config.errors import ServerConfigError
 from services.server_config.actions import (
     clear_fame_emoji,
     update_admin_roles,
@@ -20,7 +21,6 @@ from services.server_config.common import (
     extract_blocked_role_ids,
     extract_custom_admin_role_ids,
 )
-from services.server_config.errors import ServerConfigError
 from utils.interactions import send_ephemeral_notice
 from views.components import build_default_role_values, edit_view_from_interaction
 from views.formatting import sanitize_db_error_message

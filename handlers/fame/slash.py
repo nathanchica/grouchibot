@@ -5,6 +5,9 @@ import discord
 
 from data.metrics.constants import MetricOutcome
 from domain.errors import AdminPermissionError
+from domain.fame.errors import FameError
+from domain.fame.models import FameActionSpec
+from domain.fame.rules import validate_fame_target
 from handlers.common import (
     mark_command_error_outcome,
     set_command_metric_outcome,
@@ -12,13 +15,7 @@ from handlers.common import (
 )
 from services.context import GuildContext
 from services.fame.actions import adjust_user_fame, set_user_fame_as_admin
-from services.fame.common import (
-    FameActionSpec,
-    get_user_fame_summary,
-    load_server_fame_board,
-    validate_fame_target,
-)
-from services.fame.errors import FameError
+from services.fame.common import get_user_fame_summary, load_server_fame_board
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import (
     ensure_interaction_deferred,

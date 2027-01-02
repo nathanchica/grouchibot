@@ -16,10 +16,10 @@ from domain.guild_roster_watch.models import (
     NotFoundWatchedGuildRegistration,
     UnavailableWatchedGuildRegistration,
 )
+from domain.server_config.errors import ServerConfigError, ServerConfigErrorCode
 from services.context import GuildContext
 from services.server_config import common as common_service
 from services.server_config import guild_roster_watch as service
-from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
 from services.server_config.guild_roster_watch import (
     confirm_register_watched_guild,
     ensure_guild_roster_watch_enabled,

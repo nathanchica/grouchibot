@@ -7,10 +7,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
+from domain.timezone import get_timezone_info
 from services.rotation_v2.errors import RotationV2ServiceError
 from tests.views.rotation_v2.helpers import make_schedule_result
 from utils.constants import GENERIC_ERROR
-from utils.timezone import get_timezone_info
 from views.context import ViewContext
 from views.rotation_v2.formatting.common import ROTATION_NO_LONGER_EXISTS_ERROR
 from views.rotation_v2.formatting.errors import format_rotation_v2_error_message

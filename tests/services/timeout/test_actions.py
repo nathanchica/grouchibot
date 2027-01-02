@@ -5,6 +5,7 @@ import discord
 import pytest
 from discord.ext import commands
 
+from domain.timeout.errors import TimeoutDomainError, TimeoutErrorCode, TimeoutErrorContext
 from services.context import GuildContext
 from services.timeout.actions import (
     ApplyTimeoutResult,
@@ -16,7 +17,6 @@ from services.timeout.actions import (
     get_expires_at,
     list_server_timeouts,
 )
-from services.timeout.errors import TimeoutErrorCode, TimeoutErrorContext, TimeoutServiceError
 from tests.factories import make_user_timeout
 from utils.duration import DurationErrorCode
 
@@ -45,7 +45,7 @@ def _make_context(*, guild_id: int | None = 111000000000000001, author_id: int =
     return ctx
 
 
-def _assert_timeout_context(error: TimeoutServiceError) -> TimeoutErrorContext:
+def _assert_timeout_context(error: TimeoutDomainError) -> TimeoutErrorContext:
     assert isinstance(error.context, TimeoutErrorContext)
     return error.context
 
@@ -69,7 +69,7 @@ async def test_apply_user_timeout_validation_and_persistence():
 
     with (
         patch("services.timeout.actions.update_user_timeout", new=AsyncMock()) as mock_set,
-        pytest.raises(TimeoutServiceError) as bot_exc,
+        pytest.raises(TimeoutDomainError) as bot_exc,
     ):
         await apply_user_timeout(
             ctx=ctx,
@@ -82,7 +82,7 @@ async def test_apply_user_timeout_validation_and_persistence():
     assert bot_exc.value.code is TimeoutErrorCode.BOT_TARGET
     assert _assert_timeout_context(bot_exc.value).is_system is False
 
-    with pytest.raises(TimeoutServiceError) as sys_exc:
+    with pytest.raises(TimeoutDomainError) as sys_exc:
         await apply_user_timeout(
             ctx=ctx,
             moderator=ADMIN_ID,
@@ -93,7 +93,7 @@ async def test_apply_user_timeout_validation_and_persistence():
     assert sys_exc.value.code is TimeoutErrorCode.BOT_TARGET
     assert _assert_timeout_context(sys_exc.value).is_system is True
 
-    with pytest.raises(TimeoutServiceError) as member_bot_exc:
+    with pytest.raises(TimeoutDomainError) as member_bot_exc:
         await apply_user_timeout(
             ctx=ctx,
             moderator=ADMIN_ID,
@@ -103,7 +103,7 @@ async def test_apply_user_timeout_validation_and_persistence():
     assert member_bot_exc.value.code is TimeoutErrorCode.BOT_TARGET
     assert _assert_timeout_context(member_bot_exc.value).is_system is False
 
-    with pytest.raises(TimeoutServiceError) as member_sys_exc:
+    with pytest.raises(TimeoutDomainError) as member_sys_exc:
         await apply_user_timeout(
             ctx=ctx,
             moderator=ADMIN_ID,
@@ -113,7 +113,7 @@ async def test_apply_user_timeout_validation_and_persistence():
     assert member_sys_exc.value.code is TimeoutErrorCode.BOT_TARGET
     assert _assert_timeout_context(member_sys_exc.value).is_system is True
 
-    with pytest.raises(TimeoutServiceError) as member_both_exc:
+    with pytest.raises(TimeoutDomainError) as member_both_exc:
         await apply_user_timeout(
             ctx=ctx,
             moderator=ADMIN_ID,
@@ -123,7 +123,7 @@ async def test_apply_user_timeout_validation_and_persistence():
     assert member_both_exc.value.code is TimeoutErrorCode.BOT_TARGET
     assert _assert_timeout_context(member_both_exc.value).is_system is False
 
-    with pytest.raises(TimeoutServiceError) as self_exc:
+    with pytest.raises(TimeoutDomainError) as self_exc:
         await apply_user_timeout(
             ctx=ctx,
             moderator=ADMIN_ID,
@@ -132,7 +132,7 @@ async def test_apply_user_timeout_validation_and_persistence():
         )
     assert self_exc.value.code is TimeoutErrorCode.SELF_TIMEOUT
 
-    with pytest.raises(TimeoutServiceError) as dur_exc:
+    with pytest.raises(TimeoutDomainError) as dur_exc:
         await apply_user_timeout(
             ctx=ctx,
             moderator=ADMIN_ID,
@@ -181,13 +181,13 @@ async def test_apply_mention_timeout_resolves_member_and_validates():
         await apply_mention_timeout(context=dm_ctx, args=f"<@{TARGET_ID}> 15m")
 
     ctx = _make_context()
-    with pytest.raises(TimeoutServiceError) as quote_exc:
+    with pytest.raises(TimeoutDomainError) as quote_exc:
         await apply_mention_timeout(context=ctx, args='"unclosed quote 15m')
     assert quote_exc.value.code is TimeoutErrorCode.INVALID_QUOTES
 
     with (
         patch("services.timeout.actions.resolve_guild_member", new=AsyncMock(return_value=None)),
-        pytest.raises(TimeoutServiceError) as subcmd_exc,
+        pytest.raises(TimeoutDomainError) as subcmd_exc,
     ):
         await apply_mention_timeout(context=ctx, args="lsit")
     assert subcmd_exc.value.code is TimeoutErrorCode.MEMBER_NOT_FOUND
@@ -197,7 +197,7 @@ async def test_apply_mention_timeout_resolves_member_and_validates():
 
     with (
         patch("services.timeout.actions.resolve_guild_member", new=AsyncMock(return_value=None)),
-        pytest.raises(TimeoutServiceError) as missing_exc,
+        pytest.raises(TimeoutDomainError) as missing_exc,
     ):
         await apply_mention_timeout(context=ctx, args="missing_user 15m")
     assert missing_exc.value.code is TimeoutErrorCode.MEMBER_NOT_FOUND
@@ -208,12 +208,12 @@ async def test_apply_mention_timeout_resolves_member_and_validates():
     bot_member = _make_member(user_id=TARGET_ID, bot=True)
     sys_member = _make_member(user_id=TARGET_ID, system=True)
     with patch("services.timeout.actions.resolve_guild_member", new=AsyncMock(side_effect=[bot_member, sys_member])):
-        with pytest.raises(TimeoutServiceError) as bot_err:
+        with pytest.raises(TimeoutDomainError) as bot_err:
             await apply_mention_timeout(context=ctx, args=f"<@{TARGET_ID}> 15m")
         assert bot_err.value.code is TimeoutErrorCode.BOT_TARGET
         assert _assert_timeout_context(bot_err.value).is_system is False
 
-        with pytest.raises(TimeoutServiceError) as sys_err:
+        with pytest.raises(TimeoutDomainError) as sys_err:
             await apply_mention_timeout(context=ctx, args=f"<@{TARGET_ID}> 15m")
         assert sys_err.value.code is TimeoutErrorCode.BOT_TARGET
         assert _assert_timeout_context(sys_err.value).is_system is True
@@ -250,7 +250,7 @@ async def test_cancel_timeout_for_user_and_cancel_mention_timeout():
 
     with (
         patch("services.timeout.actions.delete_user_timeout", new=AsyncMock()) as mock_cancel,
-        pytest.raises(TimeoutServiceError) as self_cancel_exc,
+        pytest.raises(TimeoutDomainError) as self_cancel_exc,
     ):
         await cancel_timeout_for_user(ctx=service_ctx, moderator=ADMIN_ID, target=ADMIN_ID)
     assert self_cancel_exc.value.code is TimeoutErrorCode.SELF_CANCEL
@@ -277,22 +277,22 @@ async def test_cancel_timeout_for_user_and_cancel_mention_timeout():
 
     ctx = _make_context()
     for missing in (None, "", "   "):
-        with pytest.raises(TimeoutServiceError) as missing_cancel_exc:
+        with pytest.raises(TimeoutDomainError) as missing_cancel_exc:
             await cancel_mention_timeout(context=ctx, target=missing)
         assert missing_cancel_exc.value.code is TimeoutErrorCode.MISSING_CANCEL_TARGET
 
-    with pytest.raises(TimeoutServiceError) as cancel_quote_exc:
+    with pytest.raises(TimeoutDomainError) as cancel_quote_exc:
         await cancel_mention_timeout(context=ctx, target='"unclosed')
     assert cancel_quote_exc.value.code is TimeoutErrorCode.INVALID_QUOTES
 
-    with pytest.raises(TimeoutServiceError) as usage_exc:
+    with pytest.raises(TimeoutDomainError) as usage_exc:
         await cancel_mention_timeout(context=ctx, target=f"<@{TARGET_ID}> extra")
     assert usage_exc.value.code is TimeoutErrorCode.INVALID_USAGE
     assert _assert_timeout_context(usage_exc.value).subcommand == "cancel"
 
     with (
         patch("services.timeout.actions.resolve_user_id", new=AsyncMock(return_value=None)),
-        pytest.raises(TimeoutServiceError) as not_found_exc,
+        pytest.raises(TimeoutDomainError) as not_found_exc,
     ):
         await cancel_mention_timeout(context=ctx, target="nobody")
     assert not_found_exc.value.code is TimeoutErrorCode.USER_NOT_FOUND
@@ -319,7 +319,7 @@ async def test_list_server_timeouts():
 
     with (
         patch("services.timeout.actions.get_user_timeouts", new=AsyncMock()) as mock_list,
-        pytest.raises(TimeoutServiceError) as usage_exc,
+        pytest.raises(TimeoutDomainError) as usage_exc,
     ):
         await list_server_timeouts(ctx=ctx, extra="stray")
     assert usage_exc.value.code is TimeoutErrorCode.INVALID_USAGE
@@ -354,7 +354,7 @@ async def test_timeout_mutations_notify_rotation_hooks_with_server_scope() -> No
         expires_at=NOW + timedelta(minutes=15),
     )
 
-    with pytest.raises(TimeoutServiceError):
+    with pytest.raises(TimeoutDomainError):
         await apply_user_timeout(ctx=ctx, moderator=ADMIN_ID, target=TARGET_ID, raw_duration="10s")
     assert events == []
 

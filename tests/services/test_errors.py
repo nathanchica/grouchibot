@@ -1,23 +1,23 @@
 from data.common.errors import DatabaseUnavailableError, is_database_error
 from domain.classicrank.errors import ClassicRankError
 from domain.errors import AdminPermissionError, DomainError
+from domain.fame.errors import FameError
 from domain.guild_applications.parser_errors import AnswerParseError
 from domain.guild_applications.template_errors import PreferredNameError
 from domain.guild_applications.waitlist_errors import WaitlistError
+from domain.profile.errors import ProfileError
+from domain.server_config.errors import ServerConfigError
+from domain.timeout.errors import TimeoutDomainError
+from domain.user_characters.errors import UserCharactersError
+from domain.user_settings.errors import UserSettingsError
 from services.availability.errors import AvailabilityError
 from services.errors import (
     RestrictionVerificationError,
     ServerConfigLookupError,
     TimeoutLookupError,
 )
-from services.fame.errors import FameError
 from services.party.errors import PartyError
-from services.profile.errors import ProfileError
 from services.rotation_v2.errors import RotationV2ServiceError
-from services.server_config.errors import ServerConfigError
-from services.timeout.errors import TimeoutServiceError
-from services.user_characters.errors import UserCharactersError
-from services.user_settings.errors import UserSettingsError
 
 
 def test_service_lookup_and_verification_error_inheritance() -> None:
@@ -45,7 +45,7 @@ def test_all_feature_error_classes_inherit_domain_error_and_are_disjoint() -> No
         ProfileError,
         RotationV2ServiceError,
         ServerConfigError,
-        TimeoutServiceError,
+        TimeoutDomainError,
         UserCharactersError,
         UserSettingsError,
         AdminPermissionError,

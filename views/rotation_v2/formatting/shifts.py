@@ -17,6 +17,7 @@ from data.rotation_v2.types import (
     RotationFillRequestRecord,
     RotationRecord,
 )
+from domain.timezone import InvalidTimezoneError, get_timezone_info, try_parse_zoneinfo
 from services.rotation_v2.checkins import (
     ConfirmCheckinResult,
     DeclineCheckinResult,
@@ -33,7 +34,6 @@ from services.rotation_v2.cover import (
 from services.rotation_v2.queries import RotationScheduleViewResult
 from services.rotation_v2.sticky import ClaimableGapDescriptor
 from utils.discord_text import escape_discord_text, format_bounded_discord_text, format_discord_timestamp
-from utils.timezone import InvalidTimezoneError, get_timezone_info, try_parse_zoneinfo
 from views.components import MAX_DISCORD_ALLOWED_USER_MENTIONS
 from views.formatting import DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH, format_select_option_text
 from views.rotation_v2.formatting.common import (

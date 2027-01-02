@@ -1,15 +1,16 @@
 from datetime import datetime
 from typing import Final, assert_never
 
-from services.user_settings.errors import UserSettingsError
-from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResult
-from utils.discord_text import format_code_preview
-from utils.text import format_english_list
-from utils.timezone import (
+from domain.timezone import (
     MAX_TIMEZONE_INPUT_LENGTH,
     TimezoneErrorCode,
     TimezoneInfo,
 )
+from domain.user_settings.errors import UserSettingsError
+from domain.user_settings.models import TimezoneClearImpact
+from services.user_settings.types import UpdateTimezoneResult
+from utils.discord_text import format_code_preview
+from utils.text import format_english_list
 
 MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH: Final[int] = 100
 TIMEZONE_CLEAR_TIMEOUT_SECONDS: Final[float] = 60.0

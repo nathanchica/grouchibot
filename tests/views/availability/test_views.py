@@ -12,6 +12,7 @@ from data.availability.types import (
 )
 from data.common.errors import DatabaseUnavailableError
 from domain.errors import AdminPermissionError
+from domain.timezone import get_timezone_info
 from services.availability.errors import AvailabilityError
 from services.availability.types import (
     AvailabilityClearScope,
@@ -33,7 +34,6 @@ from tests.views.helpers import (
 )
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import DeferredNoticeMode
-from utils.timezone import get_timezone_info
 from views.availability import availability_view as avail_view_module
 from views.availability import clear_view as clear_view_module
 from views.availability import launcher_view as launcher_view_module
