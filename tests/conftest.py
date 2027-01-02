@@ -10,6 +10,7 @@ from handlers.rotation_v2.roles import clear_rotation_role_meta_locks
 from handlers.rotation_v2.runtime import clear_rotation_v2_runtime
 from services.classicrank.client import close_classicrank_client
 from services.classicrank.lookup_cache import clear_classicrank_caches
+from services.guild_applications.locks import clear_guild_applications_locks
 from services.party.scheduler import set_party_expiration_scheduler
 from services.rotation_hooks import clear_rotation_hook_listeners
 from services.rotation_v2.sticky import clear_sticky_board_store
@@ -114,6 +115,14 @@ def _reset_guild_applications_caches() -> Iterator[None]:
     clear_guild_applications_caches()
     yield
     clear_guild_applications_caches()
+
+
+@pytest.fixture(autouse=True)
+def _reset_guild_applications_locks() -> Iterator[None]:
+    """Ensures process-wide guild applications lock registries never leak across tests."""
+    clear_guild_applications_locks()
+    yield
+    clear_guild_applications_locks()
 
 
 @pytest.fixture(autouse=True)
