@@ -1,6 +1,6 @@
-from datetime import UTC, date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Annotated, Any
+from typing import Annotated
 from uuid import UUID, uuid4
 
 import pytest
@@ -41,7 +41,6 @@ from data.common.errors import (
     is_unique_violation,
 )
 from data.common.models import str_enum_column
-from data.common.pagination import compute_page_bounds
 from data.common.validators import (
     BigInt,
     CurrTimeInput,
@@ -57,10 +56,7 @@ from data.common.validators import (
     SourceId,
     UniqueSnowflakes,
     UtcDatetime,
-    ensure_utc_datetime,
-    normalize_single_line,
     str_enum_validator,
-    strip_unsafe_chars,
 )
 from data.party.constants import PartyAccess
 from data.server_config.constants import EmbedColor
@@ -371,11 +367,6 @@ def test_pydantic_string_enum_number_timedelta_and_datetime_types():
         with pytest.raises(ValidationError):
             src_adapter.validate_python(bad_src)
 
-    # Preserves ZWJ (\u200d) while stripping other Cf/Cc chars
-    assert strip_unsafe_chars(text="a\u200db\u200ec\x00d") == "a\u200dbcd"
-    assert normalize_single_line(text="  hello\n\t world  ") == "hello world"
-    assert normalize_single_line(text="\u200b   \u200d") is None
-
     color_adapter = TypeAdapter(_EmbedColorField)
     with pytest.raises(ValidationError):
         color_adapter.validate_python("magenta")
@@ -456,28 +447,6 @@ def test_pydantic_normalized_emoji_type():
             adapter.validate_python(bad_emoji)
 
 
-def test_ensure_utc_datetime_normalizes_and_validates():
-    naive = datetime(2026, 12, 7, 12, 0, 0)
-    pst = datetime(2026, 12, 7, 4, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
-    expected = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
-
-    assert ensure_utc_datetime(naive) == expected
-    assert ensure_utc_datetime(naive).tzinfo == UTC
-    assert ensure_utc_datetime(pst) == expected
-    assert ensure_utc_datetime(pst).tzinfo == UTC
-    assert ensure_utc_datetime(expected) == expected
-
-    bad_values: tuple[Any, ...] = (
-        date(2026, 12, 7),
-        time(12, 0),
-        timedelta(minutes=5),
-        "2026-12-07T12:00:00Z",
-    )
-    for bad in bad_values:
-        with pytest.raises(TypeError, match="Expected datetime"):
-            ensure_utc_datetime(bad)
-
-
 def test_curr_time_input_normalizes_and_rejects_invalid_types():
     naive = datetime(2026, 12, 7, 12, 0, 0)
     pst = datetime(2026, 12, 7, 4, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
@@ -489,27 +458,6 @@ def test_curr_time_input_normalizes_and_rejects_invalid_types():
     for bad in (None, "2026-12-07T12:00:00Z", date(2026, 12, 7), 123):
         with pytest.raises(ValidationError):
             CurrTimeInput(curr_time=bad)  # type: ignore[arg-type]
-
-
-def test_compute_page_bounds_clamps_and_handles_empty():
-    empty = compute_page_bounds(total_count=0, page=5, page_size=25)
-    assert (empty.page, empty.page_size, empty.total_count, empty.total_pages, empty.offset) == (0, 25, 0, 1, 0)
-
-    first = compute_page_bounds(total_count=51, page=-3, page_size=25)
-    assert (first.page, first.total_pages, first.offset) == (0, 3, 0)
-
-    clamped = compute_page_bounds(total_count=51, page=99, page_size=25)
-    assert (clamped.page, clamped.total_pages, clamped.offset) == (2, 3, 50)
-
-    bigint = compute_page_bounds(total_count=9007199254740993, page=9007199254740992, page_size=1)
-    assert (bigint.page, bigint.total_pages, bigint.offset) == (
-        9007199254740992,
-        9007199254740993,
-        9007199254740992,
-    )
-
-    with pytest.raises(ValueError):
-        compute_page_bounds(total_count=-1, page=0, page_size=25)
 
 
 def test_str_enum_column_constraint_option():

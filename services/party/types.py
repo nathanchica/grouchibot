@@ -7,7 +7,6 @@ import discord
 from pydantic import ValidationInfo, field_validator
 
 from data.classicrank.types import ClassicRankCharacter
-from data.common.validators import ensure_utc_datetime
 from data.party.constants import PartyAccess, PartyMembershipType
 from data.party.models import Party, PartyMember
 from data.party.types import PartyListPage, PartyMembersPage, PartySummary
@@ -32,7 +31,7 @@ from services.common import ServiceInputModel
 from services.context import GuildContext
 from utils.lock import KeyedAsyncLock
 from utils.types import UNSET
-from utils.validation import require_positive_int
+from utils.validation import ensure_utc_datetime, require_positive_int
 
 PartyCommandScope = Literal["all", "member", "leader_or_admin"]
 

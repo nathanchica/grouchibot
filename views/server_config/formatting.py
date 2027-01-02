@@ -9,7 +9,7 @@ from data.guild_roster_watch.constants import GUILD_ROSTER_WATCH_MAX_GUILDS
 from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.server_config.models import ServerConfig
 from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
-from utils.text import escape_discord_text
+from utils.discord_text import escape_discord_text
 
 SERVER_CONFIG_EDIT_TIMEOUT_SECONDS: Final[int] = 300
 SERVER_CONFIG_RESET_TIMEOUT_SECONDS: Final[int] = 60

@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.constants import (
     RotationBlockSource,
     RotationBlockState,
@@ -68,6 +67,7 @@ from services.rotation_v2.shift_helpers import (
     revert_returning_tail_to_unconfirmed_in_uow,
     walk_contiguous_user_shift_blocks,
 )
+from utils.validation import ensure_utc_datetime
 
 
 @dataclass(frozen=True, slots=True)

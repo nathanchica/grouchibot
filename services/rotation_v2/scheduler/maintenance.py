@@ -5,7 +5,6 @@ from collections.abc import Collection
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import RotationStatus
 from data.rotation_v2.grid import floor_30m
 from data.rotation_v2.protocols import RotationUnitOfWork, RotationUnitOfWorkFactory
@@ -40,6 +39,7 @@ from services.rotation_v2.sticky import (
     get_sticky_board_store,
 )
 from utils.types import UNSET, UnsetType
+from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +165,7 @@ async def load_sticky_board_snapshot(
     uow_factory: RotationUnitOfWorkFactory | None = None,
 ) -> StickyBoardSnapshot | None:
     """Reads a rotation's sticky claim board snapshot for rendering or startup rehydration."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     now = resolve_utc_now(curr_time=now_utc)
     return await run_uow_with_retry(
         lambda uow: _load_sticky_board_snapshot_in_uow(
@@ -195,13 +195,13 @@ async def set_sticky_board_message_id(
     Omitting `expected_sticky_message_id` (`UNSET`) skips the sticky message compare-and-set
     guard, while passing `None` requires the row to currently have no sticky message ID.
     """
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     if sticky_message_id is not None:
-        validate_positive_snowflake(value=sticky_message_id, field_name="sticky_message_id")
+        require_positive_snowflake(value=sticky_message_id, name="sticky_message_id")
     if expected_channel_id is not None:
-        validate_positive_snowflake(value=expected_channel_id, field_name="expected_channel_id")
+        require_positive_snowflake(value=expected_channel_id, name="expected_channel_id")
     if not isinstance(expected_sticky_message_id, UnsetType) and expected_sticky_message_id is not None:
-        validate_positive_snowflake(value=expected_sticky_message_id, field_name="expected_sticky_message_id")
+        require_positive_snowflake(value=expected_sticky_message_id, name="expected_sticky_message_id")
 
     async def _operation(uow: RotationUnitOfWork) -> RotationRecord | None:
         now = resolve_utc_now(curr_time=now_utc)

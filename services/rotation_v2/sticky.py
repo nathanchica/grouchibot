@@ -8,8 +8,8 @@ from uuid import UUID
 
 from data import client
 from data.client import DbLifecycleState
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from services.rotation_v2.constants import MAX_STICKY_DISPLAY_GAPS
+from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,10 +52,10 @@ class StickyChannelState:
 
     def __post_init__(self) -> None:
         """Validates Discord snowflake IDs and monotonic message tracking."""
-        validate_positive_snowflake(value=self.server_id, field_name="server_id")
-        validate_positive_snowflake(value=self.channel_id, field_name="channel_id")
-        validate_positive_snowflake(value=self.sticky_message_id, field_name="sticky_message_id")
-        validate_positive_snowflake(value=self.last_seen_message_id, field_name="last_seen_message_id")
+        require_positive_snowflake(value=self.server_id, name="server_id")
+        require_positive_snowflake(value=self.channel_id, name="channel_id")
+        require_positive_snowflake(value=self.sticky_message_id, name="sticky_message_id")
+        require_positive_snowflake(value=self.last_seen_message_id, name="last_seen_message_id")
         if self.last_seen_message_id < self.sticky_message_id:
             raise ValueError("last_seen_message_id must be greater than or equal to sticky_message_id")
 
@@ -196,7 +196,7 @@ class StickyBoardStore:
         lifecycle_state: DbLifecycleState | None = None,
     ) -> StickyChannelState | None:
         """Advances `last_seen_message_id` for a tracked sticky channel, returning `None` if untracked."""
-        validate_positive_snowflake(value=message_id, field_name="message_id")
+        require_positive_snowflake(value=message_id, name="message_id")
         active_lifecycle_state = self._matches_active_lifecycle_state(lifecycle_state=lifecycle_state)
         if active_lifecycle_state is None or self._lifecycle_state != active_lifecycle_state:
             return None

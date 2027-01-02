@@ -21,8 +21,6 @@ from data.common.validators import (
     UtcDatetime,
     build_field_error,
     coerce_non_string_iterable,
-    ensure_utc_datetime,
-    normalize_single_line,
     str_enum_validator,
     unset_aware_before_validator,
 )
@@ -48,7 +46,9 @@ from data.rotation_v2.constants import (
 )
 from data.rotation_v2.grid import is_on_30m_grid
 from utils.constants import MAX_SMALLINT
+from utils.text import normalize_single_line
 from utils.types import UNSET, UnsetType
+from utils.validation import ensure_utc_datetime
 
 _ROTATION_ALIAS_RE = re.compile(ROTATION_ALIAS_PATTERN)
 

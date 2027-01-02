@@ -4,7 +4,6 @@ from collections.abc import Mapping
 
 import discord
 
-from data.common.validators import ensure_utc_datetime
 from data.party.mutations import delete_expired_party_members
 from data.party.queries import get_party
 from data.party.types import ExpiredPartyMembers
@@ -28,7 +27,7 @@ from services.party.queries import build_party_summary
 from services.party.role_sync import unassign_expired_entries_reconciled
 from services.party.types import AvailablePartyMemberEntry, PartyAvailabilityResult, PartyRef
 from utils.user import resolve_display_names
-from utils.validation import require_positive_int
+from utils.validation import ensure_utc_datetime, require_positive_int
 
 logger = logging.getLogger(__name__)
 

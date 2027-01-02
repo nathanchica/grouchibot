@@ -8,7 +8,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.errors import is_foreign_key_violation, is_unique_violation
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import RotationCheckinStatus, RotationStatus
 from data.rotation_v2.errors import (
     RotationCheckinConflictError,
@@ -19,6 +18,7 @@ from data.rotation_v2.models import Rotation, RotationCheckin
 from data.rotation_v2.repositories.common import require_rotation_exists, to_checkin_record
 from data.rotation_v2.types import RotationCheckinRecord
 from data.rotation_v2.validators import CreateCheckinInput, ResolveCheckinInput
+from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 
 class SqlAlchemyRotationCheckinRepository:
@@ -119,7 +119,7 @@ class SqlAlchemyRotationCheckinRepository:
         cannot overwrite terminal metadata.
         """
         if message_id is not None:
-            validate_positive_snowflake(value=message_id, field_name="message_id")
+            require_positive_snowflake(value=message_id, name="message_id")
         normalized_now = ensure_utc_datetime(curr_time)
         statement = (
             update(RotationCheckin)

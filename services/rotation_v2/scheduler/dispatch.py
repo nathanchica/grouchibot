@@ -6,7 +6,6 @@ from datetime import datetime
 from typing import assert_never
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import RotationStatus, RotationWakeKind
 from data.rotation_v2.protocols import RotationUnitOfWorkFactory
 from data.rotation_v2.types import NextWakeDescriptor, RotationRecord, RunningRotationRef
@@ -31,6 +30,7 @@ from services.rotation_v2.grid import resolve_utc_now
 from services.rotation_v2.playtime import PlaytimeBoundaryResult, reconcile_playtime_boundaries
 from services.rotation_v2.scheduler.types import MembershipSnapshotProvider, RotationWakeDispatchResult
 from services.rotation_v2.scheduling import replenish_rotation_horizon
+from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 logger = logging.getLogger(__name__)
 
@@ -195,7 +195,7 @@ async def reconcile_server_playtime_boundaries(
     due to a cross-rotation user conflict). Pass 2 retries deferred rotations whenever Pass 1 closed
     at least one session, preventing UUID-tie starvation during cross-rotation handoffs.
     """
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     now = ensure_utc_datetime(now_utc)
     unique_ids = tuple(dict.fromkeys(running_rotation_ids))
     if not unique_ids:

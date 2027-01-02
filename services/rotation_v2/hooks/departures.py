@@ -6,7 +6,6 @@ from collections.abc import Sequence
 from datetime import datetime
 from uuid import UUID
 
-from data.common.validators import validate_positive_snowflake
 from data.rotation_v2.constants import RotationStatus
 from data.rotation_v2.protocols import RotationChannelCacheProtocol, RotationUnitOfWorkFactory
 from data.rotation_v2.uow import run_uow_with_retry
@@ -31,6 +30,7 @@ from services.rotation_v2.hooks.types import (
     RotationHookReconcileSummary,
 )
 from services.rotation_v2.members import RemoveMemberResult
+from utils.validation import require_positive_snowflake
 
 logger = logging.getLogger(__name__)
 
@@ -100,11 +100,11 @@ async def reconcile_departed_guild_members(
     use_cache: bool = True,
 ) -> RotationHookReconcileSummary:
     """Removes departed guild members from all rotations in `server_id` and re-covers affected schedules."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     target_user_ids = tuple(dict.fromkeys(user_ids))
     for uid in target_user_ids:
-        validate_positive_snowflake(value=uid, field_name="user_id")
+        require_positive_snowflake(value=uid, name="user_id")
     if not target_user_ids:
         return RotationHookReconcileSummary()
 

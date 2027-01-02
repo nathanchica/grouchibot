@@ -6,7 +6,6 @@ from datetime import datetime
 from types import MappingProxyType
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import (
     RotationAccess,
     RotationFillReason,
@@ -67,7 +66,7 @@ from services.rotation_v2.scheduling import (
     read_preload_inputs_in_uow,
 )
 from services.rotation_v2.vacate import VacateBlocksSpec, vacate_blocks_in_uow
-from utils.validation import is_enum_member
+from utils.validation import ensure_utc_datetime, is_enum_member, require_positive_snowflake
 
 
 @dataclass(frozen=True, slots=True)
@@ -969,7 +968,7 @@ async def remove_member(
 ) -> RemoveMemberResult:
     """Leader/admin removal of a roster member plus cleanup and re-covering of vacated blocks."""
     build_get_rotation_input(server_id=server_id, ref=rotation)
-    validate_positive_snowflake(value=user_id, field_name="user_id")
+    require_positive_snowflake(value=user_id, name="user_id")
     validate_membership_server(server_id=server_id, membership=membership)
     result = await _run_member_departure(
         server_id=server_id,
@@ -1014,16 +1013,16 @@ async def evict_member_from_rotation(
 ) -> RemoveMemberResult | None:
     """System eviction for `GUILD_LEFT` (removes roster row) or `RESTRICTED` (keeps roster row)."""
     build_get_rotation_input(server_id=server_id, ref=rotation)
-    validate_positive_snowflake(value=user_id, field_name="user_id")
+    require_positive_snowflake(value=user_id, name="user_id")
     validated_additional_excluded = frozenset(additional_excluded_user_ids)
     for uid in validated_additional_excluded:
-        validate_positive_snowflake(value=uid, field_name="additional_excluded_user_id")
+        require_positive_snowflake(value=uid, name="additional_excluded_user_id")
     validated_unsent_pings: dict[UUID, frozenset[int]] = {}
     if unsent_ping_user_ids_by_fill:
         for fill_id, raw_uids in unsent_ping_user_ids_by_fill.items():
             frozen_uids = frozenset(raw_uids)
             for uid in frozen_uids:
-                validate_positive_snowflake(value=uid, field_name="unsent_ping_user_id")
+                require_positive_snowflake(value=uid, name="unsent_ping_user_id")
             if frozen_uids:
                 validated_unsent_pings[fill_id] = frozen_uids
     validate_membership_server(server_id=server_id, membership=membership)

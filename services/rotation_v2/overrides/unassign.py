@@ -3,7 +3,6 @@
 from dataclasses import dataclass, replace
 from datetime import datetime
 
-from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.constants import (
     RotationFillReason,
     RotationOptOutReason,
@@ -72,7 +71,7 @@ from services.rotation_v2.vacate import (
     VacateBlocksSpec,
     vacate_blocks_in_uow,
 )
-from utils.validation import require_positive_int
+from utils.validation import ensure_utc_datetime, require_positive_int
 
 
 @dataclass(frozen=True, slots=True)

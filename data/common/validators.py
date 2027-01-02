@@ -1,8 +1,7 @@
-import unicodedata
 from collections.abc import Callable, Iterable, Mapping
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from enum import StrEnum
-from typing import Annotated, Final, LiteralString, cast
+from typing import Annotated, LiteralString, cast
 from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
@@ -11,27 +10,7 @@ from pydantic_core import PydanticCustomError
 from utils.constants import MAX_BIGINT, MIN_BIGINT
 from utils.emoji import normalize_emoji
 from utils.types import UnsetType
-from utils.validation import is_datetime, is_plain_date, is_strict_int
-
-
-def ensure_utc_datetime(value: datetime) -> datetime:
-    """Normalizes a datetime to timezone-aware UTC (treating naive datetimes as UTC).
-
-    Args:
-        value: Datetime instance to normalize.
-
-    Returns:
-        Timezone-aware UTC `datetime`.
-    """
-    if not is_datetime(value):
-        raise TypeError(f"Expected datetime, got {type(value).__name__}")
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
-
-
-def validate_positive_snowflake(*, value: int, field_name: str) -> None:
-    """Checks that a Discord snowflake ID is a whole number between 1 and PostgreSQL `BIGINT` max."""
-    if not is_strict_int(value) or value <= 0 or value > MAX_BIGINT:
-        raise ValueError(f"{field_name} must be a positive integer up to {MAX_BIGINT}")
+from utils.validation import ensure_utc_datetime, is_plain_date
 
 
 def build_field_error(
@@ -256,66 +235,6 @@ class CurrTimeInput(DataInputModel):
     """Validated input parameters for operations requiring only a UTC `curr_time`."""
 
     curr_time: UtcDatetime
-
-
-def strip_unsafe_chars(*, text: str) -> str:
-    """Removes control characters (except whitespace) and Unicode `Cf` format chars except ZWJ (`U+200D`)."""
-    cleaned_chars: list[str] = []
-    for ch in text:
-        category = unicodedata.category(ch)
-        if category == "Cf" and ch != "\u200d":
-            continue
-        if category == "Cc" and not ch.isspace():
-            continue
-        cleaned_chars.append(ch)
-    return "".join(cleaned_chars)
-
-
-def _has_visible_chars(*, text: str) -> bool:
-    return any(unicodedata.category(ch)[0] not in {"C", "Z", "M"} for ch in text)
-
-
-def normalize_single_line(*, text: str) -> str | None:
-    """Strips unsafe characters and collapses whitespace into single spaces, returning `None` if no visible chars."""
-    cleaned = strip_unsafe_chars(text=text)
-    collapsed = " ".join(cleaned.split())
-    if not collapsed or not _has_visible_chars(text=collapsed):
-        return None
-    return collapsed
-
-
-def normalize_multiline(*, text: str) -> str | None:
-    """Strips unsafe characters and outer whitespace while keeping internal line breaks, returning `None` if blank."""
-    cleaned = strip_unsafe_chars(text=text).replace("\r\n", "\n").replace("\r", "\n").strip()
-    if not cleaned or not _has_visible_chars(text=cleaned):
-        return None
-    return cleaned
-
-
-def normalize_nfc_name(*, name: str) -> str | None:
-    """Strips unsafe chars, collapses whitespace, and NFC-normalizes a name."""
-    normalized = normalize_single_line(text=name)
-    if normalized is None:
-        return None
-    return unicodedata.normalize("NFC", normalized)
-
-
-def normalize_nfc_name_key(*, name: str) -> str:
-    """Computes the case-insensitive NFC-normalized lookup key for a name."""
-    return unicodedata.normalize("NFC", name.casefold())
-
-
-_UNSAFE_URL_CATEGORIES: Final[frozenset[str]] = frozenset({"Cc", "Cf", "Cs"})
-
-
-def normalize_http_url(*, url: str, max_length: int) -> str | None:
-    """Validates and strips an `http(s)` URL within length limits, returning `None` if invalid."""
-    stripped = url.strip()
-    if not stripped or len(stripped) > max_length or not stripped.startswith(("https://", "http://")):
-        return None
-    if any(ch.isspace() or unicodedata.category(ch) in _UNSAFE_URL_CATEGORIES for ch in stripped):
-        return None
-    return stripped
 
 
 def _coerce_emoji(value: object) -> str:

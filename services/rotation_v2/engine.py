@@ -7,7 +7,6 @@ from datetime import datetime
 from types import MappingProxyType
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import (
     BLOCK_DURATION_SECONDS,
     RotationBlockSource,
@@ -24,7 +23,13 @@ from services.rotation_v2.grid import (
     iter_30m_blocks,
     order_slots_with_teams,
 )
-from utils.validation import require_non_negative_int, require_positive_int, require_strict_int
+from utils.validation import (
+    ensure_utc_datetime,
+    require_non_negative_int,
+    require_positive_int,
+    require_positive_snowflake,
+    require_strict_int,
+)
 
 type CandidateRankKey = tuple[int, int, int, int, datetime, int, int]
 type SlotRank = tuple[int, UUID, int, UUID]
@@ -38,7 +43,7 @@ def _freeze_playtime_map(*, raw_map: Mapping[int, int]) -> Mapping[int, int]:
     """Validates positive user IDs and non-negative seconds, returning a read-only copy."""
     frozen: dict[int, int] = {}
     for uid, seconds in raw_map.items():
-        validate_positive_snowflake(value=uid, field_name="rolling_7d_playtime_seconds key")
+        require_positive_snowflake(value=uid, name="rolling_7d_playtime_seconds key")
         frozen[uid] = require_non_negative_int(
             value=seconds,
             name="rolling_7d_playtime_seconds value",
@@ -66,7 +71,7 @@ class EngineSlotSpec:
         require_strict_int(value=self.team_sort_order, name="team_sort_order")
         require_strict_int(value=self.slot_sort_order, name="slot_sort_order")
         for uid in self.priority_user_ids:
-            validate_positive_snowflake(value=uid, field_name="priority_user_id")
+            require_positive_snowflake(value=uid, name="priority_user_id")
         object.__setattr__(self, "priority_user_ids", frozenset(self.priority_user_ids))
 
     @property
@@ -88,7 +93,7 @@ class EngineCandidateSpec:
 
     def __post_init__(self) -> None:
         """Validates snowflake/numeric fields and normalizes block sets to UTC 30-minute ticks."""
-        validate_positive_snowflake(value=self.user_id, field_name="user_id")
+        require_positive_snowflake(value=self.user_id, name="user_id")
         object.__setattr__(self, "joined_at", ensure_utc_datetime(self.joined_at))
         require_strict_int(value=self.sort_order, name="sort_order")
         if self.character_level is not None:
@@ -119,7 +124,7 @@ class ExternalBusyBlock:
 
     def __post_init__(self) -> None:
         """Validates `user_id` and aligns `block_start_utc` to the UTC 30-minute grid."""
-        validate_positive_snowflake(value=self.user_id, field_name="user_id")
+        require_positive_snowflake(value=self.user_id, name="user_id")
         object.__setattr__(
             self,
             "block_start_utc",
@@ -187,7 +192,7 @@ class PlannedBlockAssignment:
 
     def __post_init__(self) -> None:
         """Validates `user_id` and aligns `block_start_utc` to the UTC 30-minute grid."""
-        validate_positive_snowflake(value=self.user_id, field_name="user_id")
+        require_positive_snowflake(value=self.user_id, name="user_id")
         object.__setattr__(
             self,
             "block_start_utc",
@@ -249,9 +254,9 @@ class FillRankingRequest:
             raise ValueError("candidates must have unique user_id values")
 
         if self.holder_user_id is not None:
-            validate_positive_snowflake(value=self.holder_user_id, field_name="holder_user_id")
+            require_positive_snowflake(value=self.holder_user_id, name="holder_user_id")
         for uid in self.excluded_user_ids:
-            validate_positive_snowflake(value=uid, field_name="excluded_user_id")
+            require_positive_snowflake(value=uid, name="excluded_user_id")
 
         object.__setattr__(self, "now_utc", now_utc)
         object.__setattr__(self, "target_block_utc", target_block)
@@ -966,7 +971,7 @@ def select_next_fill_ping_batch(
     resolved_batch_size = require_positive_int(value=batch_size, name="batch_size")
     pinged: set[int] = set()
     for uid in already_pinged_user_ids:
-        validate_positive_snowflake(value=uid, field_name="already_pinged_user_id")
+        require_positive_snowflake(value=uid, name="already_pinged_user_id")
         pinged.add(uid)
     unpinged_ids = [candidate.user_id for candidate in ranked if candidate.user_id not in pinged]
     selected = tuple(unpinged_ids[:resolved_batch_size])

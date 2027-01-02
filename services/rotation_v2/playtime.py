@@ -5,7 +5,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import (
     RotationBlockState,
     RotationCheckinStatus,
@@ -42,6 +41,7 @@ from services.rotation_v2.effects import (
     merge_post_commit_effects,
 )
 from services.rotation_v2.grid import resolve_utc_now
+from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,7 +167,7 @@ async def reconcile_playtime_boundaries_in_uow(
     now_utc: datetime,
 ) -> PlaytimeBoundaryResult:
     """Promotes seamless continuations, closes ended sessions, and opens newly active sessions."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     now = ensure_utc_datetime(now_utc)
     if locked_rotation.server_id != server_id:
         raise ValueError(
@@ -430,7 +430,7 @@ async def reconcile_playtime_boundaries(
     uow_factory: RotationUnitOfWorkFactory | None = None,
 ) -> PlaytimeBoundaryResult | None:
     """Locks a running rotation, reconciles playtime boundaries, commits changes, and dispatches wakes."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
 
     async def _operation(
         uow: RotationUnitOfWork,

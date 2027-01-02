@@ -1,9 +1,12 @@
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from enum import Enum, StrEnum
+from typing import Any
 
 import pytest
 
+from utils.constants import MAX_BIGINT
 from utils.validation import (
+    ensure_utc_datetime,
     is_datetime,
     is_enum_member,
     is_plain_date,
@@ -15,6 +18,7 @@ from utils.validation import (
     require_plain_date,
     require_positive_float,
     require_positive_int,
+    require_positive_snowflake,
     require_strict_int,
 )
 
@@ -244,3 +248,41 @@ def test_require_plain_date_valid() -> None:
 def test_require_plain_date_invalid(value: object) -> None:
     with pytest.raises(ValueError, match="target_date must be a date"):
         require_plain_date(value=value, name="target_date")  # type: ignore[arg-type]
+
+
+def test_ensure_utc_datetime_normalizes_and_validates() -> None:
+    naive = datetime(2026, 12, 19, 6, 30, 0)
+    pst = datetime(2026, 12, 18, 22, 30, 0, tzinfo=timezone(timedelta(hours=-8)))
+    ist = datetime(2026, 12, 19, 12, 0, 0, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    expected = datetime(2026, 12, 19, 6, 30, 0, tzinfo=UTC)
+
+    for value in (naive, pst, ist, expected):
+        normalized = ensure_utc_datetime(value)
+        assert normalized == expected
+        assert normalized.tzinfo is UTC
+
+    bad_datetimes: tuple[Any, ...] = (
+        date(2026, 12, 19),
+        time(12, 0),
+        timedelta(minutes=5),
+        "2026-12-19T06:30:00Z",
+        12345,
+        None,
+    )
+    for bad in bad_datetimes:
+        with pytest.raises(TypeError, match="Expected datetime"):
+            ensure_utc_datetime(bad)
+
+
+@pytest.mark.parametrize("value", [1, 123456789012345678, MAX_BIGINT])
+def test_require_positive_snowflake_valid(value: int) -> None:
+    assert require_positive_snowflake(value=value, name="user_id") == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [0, -1, MAX_BIGINT + 1, True, False, 1.5, float("nan"), "123", None],
+)
+def test_require_positive_snowflake_invalid(value: object) -> None:
+    with pytest.raises(ValueError, match=f"user_id must be a positive integer up to {MAX_BIGINT}"):
+        require_positive_snowflake(value=value, name="user_id")  # type: ignore[arg-type]

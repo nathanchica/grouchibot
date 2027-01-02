@@ -5,7 +5,6 @@ from datetime import datetime, timedelta
 from typing import Final
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import RotationFillReason, RotationFillStatus, RotationStatus
 from data.rotation_v2.grid import floor_30m
 from data.rotation_v2.protocols import RotationUnitOfWork, RotationUnitOfWorkFactory
@@ -47,6 +46,7 @@ from services.rotation_v2.scheduling import (
     read_preload_inputs_in_uow,
 )
 from services.rotation_v2.shift_helpers import load_slot_meta_map_in_uow, scoped_preload_candidates
+from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 _FILL_PING_INTERVAL_DELTA: Final[timedelta] = timedelta(minutes=FILL_PING_INTERVAL_MINUTES)
 
@@ -133,9 +133,9 @@ async def set_fill_prompt_message_id(
     uow_factory: RotationUnitOfWorkFactory | None = None,
 ) -> RotationFillRequestRecord:
     """Attaches or clears the Discord prompt message ID on an active fill request."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     if prompt_message_id is not None:
-        validate_positive_snowflake(value=prompt_message_id, field_name="prompt_message_id")
+        require_positive_snowflake(value=prompt_message_id, name="prompt_message_id")
 
     async def _operation(uow: RotationUnitOfWork) -> RotationFillRequestRecord:
         now = resolve_utc_now(curr_time=now_utc)
@@ -177,7 +177,7 @@ async def advance_due_fill_pings_for_rotation(
     use_cache: bool = True,
 ) -> AdvanceFillPingsResult | None:
     """Ranks and records the next ping batch for active fill requests whose `next_ping_at` is due."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     read_now = resolve_utc_now(curr_time=now_utc)
 
@@ -403,7 +403,7 @@ async def rollover_due_fills_for_rotation(
     use_cache: bool = True,
 ) -> RolloverFillsResult | None:
     """Rolls active fill requests forward onto the new current block and refreshes candidates."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     read_now = resolve_utc_now(curr_time=now_utc)
     read_current_block = floor_30m(ts=read_now)
@@ -610,7 +610,7 @@ async def expire_due_fills_for_rotation(
     uow_factory: RotationUnitOfWorkFactory | None = None,
 ) -> ExpireFillsResult | None:
     """Closes active fill requests whose `gap_end_utc` has arrived and refreshes the sticky board."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
 
     async def _operation(
         uow: RotationUnitOfWork,

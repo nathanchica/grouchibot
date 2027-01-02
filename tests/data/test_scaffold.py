@@ -3,7 +3,7 @@ import importlib
 import inspect
 from datetime import UTC, date, datetime, timedelta
 from typing import get_type_hints
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,7 +27,6 @@ from data.classicrank.types import (
     ClassicRankGuildPower,
     ClassicRankGuildRosterMember,
 )
-from data.common.types import SnowflakeInput, UUIDInput
 from data.daily_levelup.constants import (
     DAILY_LEVELUP_MAX_ALLOWED_ROLES,
     DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
@@ -73,7 +72,6 @@ from data.party.types import (
     UpdatePartyMemberResult,
     UpdatePartyResult,
 )
-from utils.types import UNSET, UnsetType
 
 EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
     "data.availability.queries": {
@@ -454,10 +452,6 @@ def test_executor_functions_follow_async_keyword_only_typed_contract(module_path
 
 
 def test_scaffold_constants_and_common_types():
-    assert type(UNSET) is UnsetType
-    assert SnowflakeInput == (int | str)
-    assert UUIDInput == (UUID | str)
-
     assert DEFAULT_FAME_BOARD_PAGE_SIZE == 10
     assert DEFAULT_DAILY_LEVELUP_MESSAGE == "Gz to our guildies who've leveled up"
     assert DAILY_LEVELUP_MESSAGE_MAX_LENGTH == 500

@@ -6,7 +6,6 @@ from datetime import datetime, timedelta
 from typing import Final, Literal
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import (
     RotationBlockState,
     RotationCheckinStatus,
@@ -66,6 +65,7 @@ from services.rotation_v2.shift_helpers import (
     walk_contiguous_user_shift_blocks,
 )
 from services.rotation_v2.vacate import VacateBlocksResult, VacateBlocksSpec, vacate_blocks_in_uow
+from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 _CHECKIN_LEAD_DELTA: Final[timedelta] = timedelta(minutes=CHECKIN_LEAD_MINUTES)
 _CHECKIN_EXPIRY_DELTA: Final[timedelta] = timedelta(minutes=CHECKIN_EXPIRY_BEFORE_START_MINUTES)
@@ -208,9 +208,9 @@ async def set_checkin_message_id(
     uow_factory: RotationUnitOfWorkFactory | None = None,
 ) -> RotationCheckinRecord:
     """Attaches or clears the Discord prompt message ID on an active `pinged` check-in."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     if message_id is not None:
-        validate_positive_snowflake(value=message_id, field_name="message_id")
+        require_positive_snowflake(value=message_id, name="message_id")
 
     async def _operation(uow: RotationUnitOfWork) -> RotationCheckinRecord:
         now = resolve_utc_now(curr_time=now_utc)
@@ -250,7 +250,7 @@ async def process_due_checkins_in_uow(
     use_cache: bool = True,
 ) -> ProcessDueCheckinsResult:
     """Opens due 2-stage check-in prompts and vacates outage-orphaned unconfirmed shifts at `current_block`."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     validate_locked_rotation_server(locked_rotation=locked_rotation, server_id=server_id)
     now = ensure_utc_datetime(now_utc)
@@ -429,7 +429,7 @@ async def process_due_checkins_for_rotation(
     use_cache: bool = True,
 ) -> ProcessDueCheckinsResult | None:
     """Locks a running rotation, opens due check-ins, vacates orphaned shifts, and dispatches wakes."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     read_now = resolve_utc_now(curr_time=now_utc)
 
@@ -521,7 +521,7 @@ async def confirm_checkin(
     uow_factory: RotationUnitOfWorkFactory | None = None,
 ) -> ConfirmCheckinResult:
     """Confirms an active shift check-in and locks its contiguous shift blocks to the player."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
 
     async def _operation(
         uow: RotationUnitOfWork,
@@ -640,7 +640,7 @@ async def decline_checkin(
     use_cache: bool = True,
 ) -> DeclineCheckinResult:
     """Declines an active check-in, opts the player out, and re-covers future/imminent blocks."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     read_now = resolve_utc_now(curr_time=now_utc)
 
@@ -821,7 +821,7 @@ async def expire_due_checkins_in_uow(
     use_cache: bool = True,
 ) -> ExpireDueCheckinsResult:
     """Expires overdue `pinged` check-ins on `locked_rotation` and vacates their unconfirmed blocks."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     validate_locked_rotation_server(locked_rotation=locked_rotation, server_id=server_id)
     now = ensure_utc_datetime(now_utc)
@@ -914,7 +914,7 @@ async def expire_due_checkins_for_rotation(
     use_cache: bool = True,
 ) -> ExpireDueCheckinsResult | None:
     """Locks a running rotation, expires overdue check-ins, vacates their blocks, and dispatches effects."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     read_now = resolve_utc_now(curr_time=now_utc)
 

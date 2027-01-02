@@ -21,7 +21,6 @@ from data.classicrank.validators import (
     normalize_classicrank_world,
 )
 from data.common.errors import is_database_error
-from data.common.validators import ensure_utc_datetime
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from services.classicrank.client import (
     ClassicRankClient,
@@ -50,7 +49,7 @@ from services.classicrank.types import (
 )
 from services.common import resolve_now
 from utils.metrics import increment_metric
-from utils.validation import is_strict_int
+from utils.validation import ensure_utc_datetime, is_strict_int
 
 logger = logging.getLogger(__name__)
 

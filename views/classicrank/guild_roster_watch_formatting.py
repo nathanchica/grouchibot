@@ -10,7 +10,8 @@ from data.classicrank.validators import (
 )
 from services.classicrank.guild_roster_watch_types import DepartedGuildMember
 from utils.constants import UNICODE_BULLET, UNICODE_ELLIPSIS
-from utils.text import escape_discord_text, format_bounded_discord_text, normalize_single_line
+from utils.discord_text import escape_discord_text, format_bounded_discord_text
+from utils.text import normalize_single_line
 from utils.validation import is_strict_int
 from views.classicrank.formatting import format_classicrank_source_footer
 

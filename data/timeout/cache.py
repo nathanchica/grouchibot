@@ -10,11 +10,11 @@ from data.client import DbLifecycleState
 from data.common.cache import AuthoritativeCache, ScopedGlobalMutation
 from data.common.cache_mutations import run_cached_global_transaction, update_through_cache
 from data.common.retry import run_read
-from data.common.validators import ensure_utc_datetime
 from data.metrics.constants import MetricName, MetricUserType
 from data.timeout import executors
 from data.timeout.models import UserTimeout
 from utils.metrics import increment_metric
+from utils.validation import ensure_utc_datetime
 
 _EMPTY_TIMEOUTS: Final[Mapping[int, UserTimeout]] = MappingProxyType({})
 

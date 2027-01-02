@@ -5,7 +5,6 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import (
     RotationBlockState,
     RotationCheckinStatus,
@@ -81,6 +80,7 @@ from services.rotation_v2.shift_helpers import (
     walk_contiguous_user_shift_blocks,
 )
 from services.rotation_v2.vacate import VacateBlocksResult, VacateBlocksSpec, vacate_blocks_in_uow
+from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 
 class CoverRequestMode(StrEnum):
@@ -646,7 +646,7 @@ async def keep_cover(
     uow_factory: RotationUnitOfWorkFactory | None = None,
 ) -> KeepCoverResult:
     """Cancels an active holder-backed cover request and restores its blocks to `CONFIRMED` (holder only)."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
 
     async def _operation(
         uow: RotationUnitOfWork,
@@ -759,7 +759,7 @@ async def prepare_drop_cover(
     uow_factory: RotationUnitOfWorkFactory | None = None,
 ) -> DropCoverContext:
     """Authorizes a Drop request and loads display context before showing confirmation."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
 
     async def _operation(uow: RotationUnitOfWork) -> DropCoverContext:
         now = resolve_utc_now(curr_time=now_utc)
@@ -815,7 +815,7 @@ async def drop_cover(
     use_cache: bool = True,
 ) -> DropCoverResult:
     """Drops an active `Needs Cover` window, ends playtime, opts out, and opens/reschedules its blocks."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     read_now = resolve_utc_now(curr_time=now_utc)
 

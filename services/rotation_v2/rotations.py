@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import (
     RotationAccess,
     RotationCheckinStatus,
@@ -62,6 +61,7 @@ from services.rotation_v2.effects import (
 from services.rotation_v2.errors import RotationV2ServiceError
 from services.rotation_v2.grid import resolve_utc_now
 from utils.types import UNSET, UnsetType
+from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,11 +158,11 @@ async def create_rotation(
 ) -> CreateRotationResult:
     """Creates a stopped rotation with `actor` as initial leader and default `Team 1`."""
     # Phase 1: Validate caller permissions and metadata before acquiring the per-server cache lock.
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     ensure_server_admin(actor=actor, action="create")
-    validate_positive_snowflake(value=spec.channel_id, field_name="channel_id")
+    require_positive_snowflake(value=spec.channel_id, name="channel_id")
     if spec.role_id is not None:
-        validate_positive_snowflake(value=spec.role_id, field_name="role_id")
+        require_positive_snowflake(value=spec.role_id, name="role_id")
     validated_name = validate_rotation_name(name=spec.name)
     validated_alias = validate_rotation_alias(alias=spec.alias, check_reserved=True)
     validated_access = validate_rotation_access(access=spec.access)
@@ -244,9 +244,9 @@ async def set_rotation_role_id(
     uow_factory: RotationUnitOfWorkFactory | None = None,
 ) -> RotationRecord:
     """Persists or clears the Discord role ID linked to a rotation."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     if role_id is not None:
-        validate_positive_snowflake(value=role_id, field_name="role_id")
+        require_positive_snowflake(value=role_id, name="role_id")
 
     async def _operation(uow: RotationUnitOfWork) -> RotationRecord:
         now = resolve_utc_now(curr_time=now_utc)
@@ -415,7 +415,7 @@ async def move_rotation_channel(
 ) -> MoveRotationChannelResult:
     """Moves a rotation's bound channel/thread and clears any old-channel sticky message ID."""
     build_get_rotation_input(server_id=server_id, ref=rotation)
-    validate_positive_snowflake(value=new_channel_id, field_name="new_channel_id")
+    require_positive_snowflake(value=new_channel_id, name="new_channel_id")
     ensure_server_admin(actor=actor, action="channel")
     resolved_dispatcher = resolve_effect_dispatcher(dispatcher=dispatcher)
 

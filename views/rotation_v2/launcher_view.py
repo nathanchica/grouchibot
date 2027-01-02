@@ -12,12 +12,12 @@ from data.rotation_v2.types import RotationRecord
 from services.party.types import PartyRoleWarningCode
 from services.rotation_v2.effects import RotationEffectDispatcher
 from services.rotation_v2.rotations import EditRotationResult, RotationEditContext
+from utils.discord_text import escape_discord_text
 from utils.interactions import (
     DeferredNoticeMode,
     get_interaction_deferred_mode,
     send_deferred_ephemeral_notice,
 )
-from utils.text import escape_discord_text
 from views.components import edit_view_from_interaction, safe_edit_layout_view
 from views.context import ViewContext, ViewContextMixin
 from views.interaction_auth import CALLER_ONLY_USER_CONTROL_ERROR, authorize_caller_interaction

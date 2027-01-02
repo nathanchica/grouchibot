@@ -5,7 +5,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import (
     RotationBlockSource,
     RotationBlockState,
@@ -103,7 +102,7 @@ from services.rotation_v2.shift_helpers import (
 )
 from services.rotation_v2.sticky import ClaimableGapDescriptor
 from services.rotation_v2.vacate import VacateBlocksResult, VacateBlocksSpec, vacate_blocks_in_uow
-from utils.validation import require_positive_int
+from utils.validation import ensure_utc_datetime, require_positive_int, require_positive_snowflake
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,7 +267,7 @@ async def get_claimable_gap_options_for_user(
 ) -> tuple[ClaimableGapOption, ...]:
     """Returns active/imminent gaps claimable by `user_id` with max allowed duration per gap."""
     build_get_rotation_input(server_id=server_id, ref=rotation)
-    validate_positive_snowflake(value=user_id, field_name="user_id")
+    require_positive_snowflake(value=user_id, name="user_id")
 
     async def _operation(uow: RotationUnitOfWork) -> tuple[ClaimableGapOption, ...]:
         now = resolve_utc_now(curr_time=now_utc)

@@ -1,4 +1,8 @@
 from typing import Final
+from uuid import UUID
+
+SnowflakeInput = int | str
+UUIDInput = UUID | str
 
 
 class UnsetType:

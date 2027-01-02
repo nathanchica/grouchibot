@@ -9,7 +9,6 @@ from typing import Final
 from uuid import UUID
 
 from data.classicrank.validators import normalize_bounded_classicrank_name
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import (
     RotationBlockSource,
     RotationBlockState,
@@ -77,6 +76,7 @@ from services.rotation_v2.scheduling import (
 )
 from services.rotation_v2.shift_helpers import scoped_preload_candidates
 from services.rotation_v2.vacate import VacateBlocksSpec, vacate_blocks_in_uow
+from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 logger = logging.getLogger(__name__)
 
@@ -716,9 +716,9 @@ async def reconcile_user_update(
     use_cache: bool = True,
 ) -> RotationHookReconcileSummary:
     """Reconciles a user's eligibility, availability, or restriction change across affected rotations."""
-    validate_positive_snowflake(value=user_id, field_name="user_id")
+    require_positive_snowflake(value=user_id, name="user_id")
     if server_id is not None:
-        validate_positive_snowflake(value=server_id, field_name="server_id")
+        require_positive_snowflake(value=server_id, name="server_id")
         validate_membership_server(server_id=server_id, membership=membership)
     elif membership is not None:
         raise ValueError(

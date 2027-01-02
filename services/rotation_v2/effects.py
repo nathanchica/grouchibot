@@ -9,7 +9,6 @@ from typing import assert_never
 from uuid import UUID
 
 from data.client import DbLifecycleState
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import RotationStatus, RotationWakeKind
 from data.rotation_v2.protocols import (
     RotationChannelCacheProtocol,
@@ -18,6 +17,7 @@ from data.rotation_v2.protocols import (
 )
 from data.rotation_v2.types import CachedRotationChannelBinding
 from services.rotation_v2.sticky import StickyBoardStoreProtocol
+from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +30,8 @@ class PutChannelBindingEffect:
 
     def __post_init__(self) -> None:
         """Validates Discord snowflake IDs on the target binding."""
-        validate_positive_snowflake(value=self.binding.server_id, field_name="server_id")
-        validate_positive_snowflake(value=self.binding.channel_id, field_name="channel_id")
+        require_positive_snowflake(value=self.binding.server_id, name="server_id")
+        require_positive_snowflake(value=self.binding.channel_id, name="channel_id")
 
     @property
     def server_id(self) -> int:
@@ -49,7 +49,7 @@ class SetChannelBindingStatusEffect:
 
     def __post_init__(self) -> None:
         """Validates the owning server snowflake ID."""
-        validate_positive_snowflake(value=self.server_id, field_name="server_id")
+        require_positive_snowflake(value=self.server_id, name="server_id")
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,9 +62,9 @@ class DeleteChannelBindingEffect:
 
     def __post_init__(self) -> None:
         """Validates snowflake IDs and requires at least one target selector."""
-        validate_positive_snowflake(value=self.server_id, field_name="server_id")
+        require_positive_snowflake(value=self.server_id, name="server_id")
         if self.channel_id is not None:
-            validate_positive_snowflake(value=self.channel_id, field_name="channel_id")
+            require_positive_snowflake(value=self.channel_id, name="channel_id")
         if self.rotation_id is None and self.channel_id is None:
             raise ValueError("DeleteChannelBindingEffect requires rotation_id or channel_id")
 
@@ -77,7 +77,7 @@ class InvalidateServerChannelBindingsEffect:
 
     def __post_init__(self) -> None:
         """Validates the owning server snowflake ID."""
-        validate_positive_snowflake(value=self.server_id, field_name="server_id")
+        require_positive_snowflake(value=self.server_id, name="server_id")
 
 
 type ChannelBindingEffect = (
@@ -100,10 +100,10 @@ class StickyBoardEffect:
 
     def __post_init__(self) -> None:
         """Validates Discord snowflake IDs on the sticky board effect."""
-        validate_positive_snowflake(value=self.server_id, field_name="server_id")
-        validate_positive_snowflake(value=self.channel_id, field_name="channel_id")
+        require_positive_snowflake(value=self.server_id, name="server_id")
+        require_positive_snowflake(value=self.channel_id, name="channel_id")
         if self.sticky_message_id is not None:
-            validate_positive_snowflake(value=self.sticky_message_id, field_name="sticky_message_id")
+            require_positive_snowflake(value=self.sticky_message_id, name="sticky_message_id")
 
 
 @dataclass(frozen=True, slots=True)
@@ -431,7 +431,7 @@ class RotationEffectDispatcher:
         uow_factory: RotationUnitOfWorkFactory | None = None,
     ) -> tuple[R, EffectDispatchResult]:
         """Runs a per-server locked mutation, applies cache effects inside lock, then dispatches async effects."""
-        validate_positive_snowflake(value=server_id, field_name="server_id")
+        require_positive_snowflake(value=server_id, name="server_id")
         did_commit = False
         had_ambiguous_commit = False
         sync_channel_count = 0

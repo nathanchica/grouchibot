@@ -12,8 +12,9 @@ from services.rotation_v2.constants import MAX_SLOT_PRIORITIES
 from services.rotation_v2.errors import RotationV2ErrorCode, RotationV2ServiceError
 from services.rotation_v2.slots import UpdateSlotPrioritiesResult, set_slot_priorities
 from utils.constants import GENERIC_ERROR
+from utils.discord_text import escape_discord_text
 from utils.interactions import send_ephemeral_notice
-from utils.text import escape_discord_text, normalize_single_line
+from utils.text import normalize_single_line
 from utils.user import is_bot_or_system_user, lookup_guild_member, resolve_display_names
 from utils.validation import is_strict_int
 from views.components import edit_view_from_interaction, safe_edit_layout_view

@@ -10,11 +10,8 @@ from data.server_config.constants import DEFAULT_EMBED_COLOR
 from domain.errors import CommonErrorCode
 from services.fame.errors import FameError, FameErrorCode
 from utils.constants import GUILD_ONLY_ERROR
-from utils.text import (
-    escape_discord_text,
-    format_english_list,
-    normalize_single_line,
-)
+from utils.discord_text import escape_discord_text
+from utils.text import format_english_list, normalize_single_line
 
 FAME_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
 FAME_BOARD_PAGE_SIZE: Final[int] = DEFAULT_FAME_BOARD_PAGE_SIZE

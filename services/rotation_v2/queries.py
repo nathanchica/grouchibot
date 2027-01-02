@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from data.common.validators import normalize_single_line, validate_positive_snowflake
 from data.rotation_v2.cache import get_rotation_channel_cache
 from data.rotation_v2.constants import (
     DEFAULT_ROTATION_MEMBERS_PAGE_SIZE,
@@ -62,7 +61,8 @@ from services.rotation_v2.errors import RotationV2ErrorCode, RotationV2ServiceEr
 from services.rotation_v2.grid import BlockGapSpan, compute_open_block_gaps, derive_shift_runs, resolve_utc_now
 from services.rotation_v2.types import RotationShiftRun
 from utils.constants import MAX_BIGINT
-from utils.validation import is_enum_member, is_strict_int, require_positive_int
+from utils.text import normalize_single_line
+from utils.validation import is_enum_member, is_strict_int, require_positive_int, require_positive_snowflake
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,7 +246,7 @@ async def list_rotations(
     uow_factory: RotationUnitOfWorkFactory | None = None,
 ) -> RotationListPage:
     """Returns a paginated, alias-sorted list of rotations for `server_id`."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validated_status = _validate_optional_status(status=status)
     payload = ListRotationsInput(
         server_id=server_id,
@@ -283,7 +283,7 @@ async def get_rotation_view(
     """Loads a full overview summary for a rotation including optional viewer membership and active holders."""
     _, normalized_alias = build_get_rotation_input(server_id=server_id, ref=rotation)
     if viewer_user_id is not None:
-        validate_positive_snowflake(value=viewer_user_id, field_name="viewer_user_id")
+        require_positive_snowflake(value=viewer_user_id, name="viewer_user_id")
 
     async def _operation(uow: RotationUnitOfWork) -> RotationSummary:
         now = resolve_utc_now(curr_time=now_utc)
@@ -448,7 +448,7 @@ async def get_rotation_availability(
 ) -> RotationAvailabilityResult:
     """Lists roster members available at `raw_when` (default now), ranked by character level."""
     build_get_rotation_input(server_id=server_id, ref=rotation)
-    validate_positive_snowflake(value=requester_user_id, field_name="requester_user_id")
+    require_positive_snowflake(value=requester_user_id, name="requester_user_id")
     require_positive_int(value=lookahead_days, name="lookahead_days")
 
     now = resolve_utc_now(curr_time=now_utc)
@@ -667,7 +667,7 @@ async def search_rotations_autocomplete(
     uow_factory: RotationUnitOfWorkFactory | None = None,
 ) -> tuple[RotationListEntry, ...]:
     """Returns up to 25 matching rotation autocomplete entries respecting `admin_only` gating."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     effective_limit = _clamp_autocomplete_limit(limit=limit)
     validated_status = _validate_optional_status(status=status)
     if admin_only and not actor.is_server_admin:
@@ -704,8 +704,8 @@ async def search_teams_autocomplete(
     uow_factory: RotationUnitOfWorkFactory | None = None,
 ) -> tuple[RotationTeamAutocompleteEntry, ...]:
     """Returns team autocomplete entries for a bound rotation channel with cache fast-exit."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
-    validate_positive_snowflake(value=channel_id, field_name="channel_id")
+    require_positive_snowflake(value=server_id, name="server_id")
+    require_positive_snowflake(value=channel_id, name="channel_id")
     _validate_channel_autocomplete_actor(actor=actor, leader_or_admin_only=leader_or_admin_only)
     effective_limit = _clamp_autocomplete_limit(limit=limit)
 
@@ -763,8 +763,8 @@ async def search_slots_autocomplete(
     uow_factory: RotationUnitOfWorkFactory | None = None,
 ) -> tuple[RotationSlotAutocompleteEntry, ...]:
     """Returns slot autocomplete entries for a bound rotation channel with optional team scoping."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
-    validate_positive_snowflake(value=channel_id, field_name="channel_id")
+    require_positive_snowflake(value=server_id, name="server_id")
+    require_positive_snowflake(value=channel_id, name="channel_id")
     _validate_channel_autocomplete_actor(actor=actor, leader_or_admin_only=leader_or_admin_only)
     effective_limit = _clamp_autocomplete_limit(limit=limit)
 

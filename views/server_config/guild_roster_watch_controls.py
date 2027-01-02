@@ -26,8 +26,8 @@ from services.server_config.guild_roster_watch import (
     update_guild_roster_watch_channel,
 )
 from utils.constants import SERVER_CONFIG_LOAD_ERROR
+from utils.discord_text import escape_discord_text
 from utils.interactions import DeferredNoticeMode, send_deferred_ephemeral_notice, send_ephemeral_notice
-from utils.text import escape_discord_text
 from views.components import build_default_channel_values, edit_view_from_interaction
 from views.context import ViewContext, ViewContextMixin
 from views.formatting import sanitize_db_error_message

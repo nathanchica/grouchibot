@@ -20,8 +20,8 @@ from handlers.common import (
 from services.profile.errors import ProfileError
 from services.profile.validation import resolve_bio_update, resolve_image_update, resolve_nickname_update
 from utils.constants import GUILD_ONLY_ERROR, RATE_LIMITED_ERROR
+from utils.discord_text import escape_discord_text
 from utils.interactions import send_non_pinging_reply
-from utils.text import escape_discord_text
 from views.profile.formatting import format_profile_error_message
 
 logger = logging.getLogger(__name__)

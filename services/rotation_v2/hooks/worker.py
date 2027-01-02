@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
-from data.common.validators import validate_positive_snowflake
 from data.rotation_v2.protocols import RotationChannelCacheProtocol, RotationUnitOfWorkFactory
 from services.rotation_v2.effects import RotationEffectDispatcher
 from services.rotation_v2.eligibility import SchedulingCandidateLoaderProtocol
@@ -29,7 +28,7 @@ from services.rotation_v2.hooks.types import (
     WaitUntilReadyFn,
 )
 from services.rotation_v2.hooks.user_updates import reconcile_user_update
-from utils.validation import require_non_negative_int, require_positive_float
+from utils.validation import require_non_negative_int, require_positive_float, require_positive_snowflake
 
 logger = logging.getLogger(__name__)
 
@@ -593,8 +592,8 @@ class RotationHookWorker:
         """Queues a departed guild member for batched server-scoped cleanup."""
         if self._closed:
             return
-        validate_positive_snowflake(value=server_id, field_name="server_id")
-        validate_positive_snowflake(value=user_id, field_name="user_id")
+        require_positive_snowflake(value=server_id, name="server_id")
+        require_positive_snowflake(value=user_id, name="user_id")
         pending = self._pending_departures.setdefault(server_id, set())
         retry_entry = self._departure_retries.pop(server_id, None)
         if retry_entry is not None:
@@ -607,9 +606,9 @@ class RotationHookWorker:
         """Queues a user update for reconciliation, matching `UserUpdatedHook` positional signature."""
         if self._closed:
             return
-        validate_positive_snowflake(value=user_id, field_name="user_id")
+        require_positive_snowflake(value=user_id, name="user_id")
         if server_id is not None:
-            validate_positive_snowflake(value=server_id, field_name="server_id")
+            require_positive_snowflake(value=server_id, name="server_id")
 
         if user_id not in self._pending_users:
             self._pending_users[user_id] = None if server_id is None else {server_id}
@@ -634,7 +633,7 @@ class RotationHookWorker:
         """Queues a server blocked-role update, matching `ServerConfigUpdatedHook` positional signature."""
         if self._closed:
             return
-        validate_positive_snowflake(value=server_id, field_name="server_id")
+        require_positive_snowflake(value=server_id, name="server_id")
         self._server_retries.pop(server_id, None)
         self._pending_servers.add(server_id)
         if self._wake_event is not None:

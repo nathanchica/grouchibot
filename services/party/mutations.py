@@ -4,7 +4,6 @@ from uuid import UUID
 import discord
 
 from data.common.errors import DuplicateRecordError, PartyChannelAlreadyAssignedError
-from data.common.validators import ensure_utc_datetime
 from data.metrics.constants import MetricName
 from data.party.mutations import create_party, delete_party, update_party
 from data.party.types import ExpiredPartyMembers
@@ -46,6 +45,7 @@ from services.party.types import (
 from services.party.validation import validate_party_channel
 from utils.metrics import increment_metric
 from utils.types import UnsetType
+from utils.validation import ensure_utc_datetime
 
 logger = logging.getLogger(__name__)
 

@@ -10,8 +10,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.errors import is_unique_violation
-from data.common.pagination import compute_page_bounds
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import RotationBlockState, RotationStatus
 from data.rotation_v2.errors import (
     RotationAliasAlreadyExistsError,
@@ -52,7 +50,9 @@ from data.rotation_v2.validators import (
     SetRotationStatusInput,
     UpdateRotationInput,
 )
+from utils.pagination import compute_page_bounds
 from utils.types import UnsetType
+from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 
 def _rotation_lookup_filters(payload: GetRotationInput) -> list[ColumnElement[bool]]:
@@ -627,7 +627,7 @@ class SqlAlchemyRotationRepository:
     ) -> RotationRecord:
         """Sets or clears `sticky_message_id` for a rotation."""
         if sticky_message_id is not None:
-            validate_positive_snowflake(value=sticky_message_id, field_name="sticky_message_id")
+            require_positive_snowflake(value=sticky_message_id, name="sticky_message_id")
         normalized_now = ensure_utc_datetime(curr_time)
         statement = (
             update(Rotation)

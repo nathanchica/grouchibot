@@ -4,7 +4,6 @@ from typing import Final
 
 import discord
 
-from data.common.validators import validate_positive_snowflake
 from data.rotation_v2.cache import get_rotation_channel_cache
 from data.rotation_v2.protocols import RotationChannelCacheProtocol
 from data.rotation_v2.types import CachedRotationChannelBinding
@@ -16,7 +15,7 @@ from services.rotation_v2.errors import RotationV2ServiceError
 from utils.discord import GuildChannelStatus, channel_belongs_to_guild, is_thread_channel, resolve_guild_channel
 from utils.perms import get_missing_channel_permissions, is_server_admin
 from utils.user import is_bot_or_system_user
-from utils.validation import is_strict_int
+from utils.validation import is_strict_int, require_positive_snowflake
 from views.rotation_v2.formatting.errors import format_rotation_missing_permissions
 
 DISCORD_UNKNOWN_CHANNEL_CODE: Final[int] = 10003
@@ -87,7 +86,7 @@ def validate_rotation_channel(
     guild: discord.Guild | None = None,
 ) -> int:
     """Validates a Discord text channel or unlocked thread for a rotation and returns its ID."""
-    validate_positive_snowflake(value=guild_id, field_name="guild_id")
+    require_positive_snowflake(value=guild_id, name="guild_id")
     if channel is None:
         raise RotationDiscordValidationError("Please choose a text channel or unlocked thread in this server.")
 
@@ -122,7 +121,7 @@ async def resolve_rotation_channel(
     channel_id: int,
 ) -> discord.abc.GuildChannel | discord.Thread:
     """Resolves a bound rotation channel or thread from cache first, falling back to REST for archived threads."""
-    validate_positive_snowflake(value=guild_id, field_name="guild_id")
+    require_positive_snowflake(value=guild_id, name="guild_id")
     if not is_strict_int(channel_id) or channel_id <= 0:
         raise RotationDiscordValidationError("Please choose a text channel or unlocked thread in this server.")
 
@@ -188,7 +187,7 @@ def validate_rotation_create_precheck(
     channel_cache: RotationChannelCacheProtocol | None = None,
 ) -> int:
     """Performs zero-DB admin, channel, and cached binding checks before opening `CreateRotationModal`."""
-    validate_positive_snowflake(value=guild_id, field_name="guild_id")
+    require_positive_snowflake(value=guild_id, name="guild_id")
     # Fast-reject non-admins when server config is already cached; the service re-checks authoritatively on submit.
     cached_config = peek_cached_server_config(server_id=guild_id)
     if cached_config is not None and not is_server_admin(user=actor, admin_role_ids=cached_config.admin_role_ids):
@@ -213,7 +212,7 @@ def validate_rotation_bound_channel_precheck(
     channel_cache: RotationChannelCacheProtocol | None = None,
 ) -> CachedRotationChannelBinding | None:
     """Performs a zero-DB check against the v2 channel cache before opening a bound-channel modal."""
-    validate_positive_snowflake(value=guild_id, field_name="guild_id")
+    require_positive_snowflake(value=guild_id, name="guild_id")
     if not is_strict_int(channel_id) or channel_id <= 0:
         raise RotationDiscordValidationError("Could not determine which channel this command was run in.")
 

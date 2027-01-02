@@ -8,7 +8,6 @@ from datetime import datetime
 from typing import Final, NoReturn, Self
 from uuid import UUID
 
-from data.common.validators import normalize_single_line, validate_positive_snowflake
 from data.rotation_v2.cache import get_rotation_channel_cache
 from data.rotation_v2.constants import (
     ROTATION_ALIAS_MAX_LENGTH,
@@ -42,7 +41,8 @@ from services.rotation_v2.effects import (
 from services.rotation_v2.errors import RotationV2ServiceError
 from services.rotation_v2.policies import ensure_alias_not_reserved
 from services.rotation_v2.sticky import get_sticky_board_store
-from utils.validation import is_enum_member
+from utils.text import normalize_single_line
+from utils.validation import is_enum_member, require_positive_snowflake
 
 logger = logging.getLogger(__name__)
 _ROTATION_ALIAS_RE: Final[re.Pattern[str]] = re.compile(ROTATION_ALIAS_PATTERN)
@@ -57,7 +57,7 @@ class RotationActor:
 
     def __post_init__(self) -> None:
         """Validates the caller's Discord snowflake ID."""
-        validate_positive_snowflake(value=self.user_id, field_name="user_id")
+        require_positive_snowflake(value=self.user_id, name="user_id")
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +74,7 @@ class RotationRef:
         if provided != 1:
             raise ValueError("RotationRef requires exactly one of rotation_id, alias, or channel_id")
         if self.channel_id is not None:
-            validate_positive_snowflake(value=self.channel_id, field_name="channel_id")
+            require_positive_snowflake(value=self.channel_id, name="channel_id")
 
     @classmethod
     def by_id(cls, rotation_id: UUID) -> Self:
@@ -222,7 +222,7 @@ def validate_unique_user_ids(
     deduped: list[int] = []
     seen: set[int] = set()
     for uid in user_ids:
-        validate_positive_snowflake(value=uid, field_name=field_name)
+        require_positive_snowflake(value=uid, name=field_name)
         if uid not in seen:
             seen.add(uid)
             deduped.append(uid)
@@ -237,7 +237,7 @@ def build_get_rotation_input(
     ref: RotationRef,
 ) -> tuple[GetRotationInput, str | None]:
     """Validates `server_id` and `ref`, returning `(GetRotationInput, normalized_alias)`."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     normalized_alias: str | None = None
     if ref.alias is not None:
         normalized_alias = validate_rotation_alias(alias=ref.alias, check_reserved=False)

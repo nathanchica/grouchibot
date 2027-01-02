@@ -6,7 +6,6 @@ from datetime import datetime, timedelta
 from typing import Final
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.constants import (
     RotationBlockState,
     RotationFillReason,
@@ -40,6 +39,7 @@ from services.rotation_v2.grid import iter_30m_blocks, resolve_fill_ping_target_
 from services.rotation_v2.overrides.common import has_open_imminent_block
 from services.rotation_v2.overrides.swap_helpers import LoadedSwapState
 from services.rotation_v2.shift_helpers import revert_returning_tail_to_unconfirmed_in_uow
+from utils.validation import ensure_utc_datetime
 
 _CHECKIN_LEAD_DELTA: Final[timedelta] = timedelta(minutes=CHECKIN_LEAD_MINUTES)
 

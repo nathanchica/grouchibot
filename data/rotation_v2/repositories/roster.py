@@ -10,8 +10,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.errors import is_foreign_key_violation
-from data.common.pagination import compute_page_bounds
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import RotationStatus
 from data.rotation_v2.errors import RotationNotFoundError
 from data.rotation_v2.grid import floor_30m
@@ -31,6 +29,8 @@ from data.rotation_v2.types import (
     UserRotationMembershipRef,
 )
 from data.rotation_v2.validators import ListRotationMembersInput, RosterUsersInput
+from utils.pagination import compute_page_bounds
+from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 
 def _partition_batch_result(
@@ -329,7 +329,7 @@ class SqlAlchemyRotationRosterRepository:
         server_id: int,
     ) -> tuple[ServerRotationMemberRef, ...]:
         """Lists all roster members across rotations in `server_id` ordered by rotation start time."""
-        validate_positive_snowflake(value=server_id, field_name="server_id")
+        require_positive_snowflake(value=server_id, name="server_id")
         statement = (
             select(
                 Rotation.id,
@@ -363,7 +363,7 @@ class SqlAlchemyRotationRosterRepository:
         curr_time: datetime,
     ) -> tuple[tuple[UUID, int], ...]:
         """Lists distinct `(rotation_id, user_id)` pairs holding active/future blocks on running rotations."""
-        validate_positive_snowflake(value=server_id, field_name="server_id")
+        require_positive_snowflake(value=server_id, name="server_id")
         active_block_start = floor_30m(ts=ensure_utc_datetime(curr_time))
         statement = (
             select(

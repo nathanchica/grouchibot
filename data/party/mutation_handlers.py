@@ -15,7 +15,6 @@ from data.common.errors import (
     is_unique_violation,
 )
 from data.common.retry import run_transaction
-from data.common.validators import ensure_utc_datetime
 from data.party import executors
 from data.party.constants import (
     PARTY_MAX_LEADERS,
@@ -50,7 +49,7 @@ from data.party.validators import (
     UpdatePartyMemberInput,
 )
 from utils.types import UNSET, UnsetType
-from utils.validation import is_strict_int
+from utils.validation import ensure_utc_datetime, is_strict_int
 
 
 def _translate_party_unique_error(

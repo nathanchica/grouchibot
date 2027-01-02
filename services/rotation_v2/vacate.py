@@ -7,7 +7,6 @@ from types import MappingProxyType
 from typing import Final
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import (
     RotationBlockState,
     RotationCheckinStatus,
@@ -68,7 +67,7 @@ from services.rotation_v2.grid import (
 )
 from services.rotation_v2.playtime import close_playtime_session_in_uow
 from services.rotation_v2.scheduling import ScheduleFillResult, fill_open_blocks_in_uow
-from utils.validation import is_enum_member
+from utils.validation import ensure_utc_datetime, is_enum_member, require_positive_snowflake
 
 _CHECKIN_LEAD_DELTA: Final[timedelta] = timedelta(minutes=CHECKIN_LEAD_MINUTES)
 
@@ -118,18 +117,18 @@ class VacateBlocksSpec:
         if self.fill_reason is not None and not is_enum_member(self.fill_reason, RotationFillReason):
             raise ValueError(f"Unsupported fill reason: {self.fill_reason!r}")
         if self.requested_by_user_id is not None:
-            validate_positive_snowflake(value=self.requested_by_user_id, field_name="requested_by_user_id")
+            require_positive_snowflake(value=self.requested_by_user_id, name="requested_by_user_id")
         frozen_excluded = frozenset(self.excluded_user_ids)
         for uid in frozen_excluded:
-            validate_positive_snowflake(value=uid, field_name="excluded_user_id")
+            require_positive_snowflake(value=uid, name="excluded_user_id")
         frozen_fill_excluded = frozenset(self.fill_excluded_user_ids)
         for uid in frozen_fill_excluded:
-            validate_positive_snowflake(value=uid, field_name="fill_excluded_user_id")
+            require_positive_snowflake(value=uid, name="fill_excluded_user_id")
         frozen_unsent_pings: dict[UUID, frozenset[int]] = {}
         for fill_id, raw_uids in self.unsent_ping_user_ids_by_fill.items():
             frozen_uids = frozenset(raw_uids)
             for uid in frozen_uids:
-                validate_positive_snowflake(value=uid, field_name="unsent_ping_user_id")
+                require_positive_snowflake(value=uid, name="unsent_ping_user_id")
             if frozen_uids:
                 frozen_unsent_pings[fill_id] = frozen_uids
         if self.open_imminent_fills and self.fill_reason is None:
@@ -541,7 +540,7 @@ async def vacate_blocks_in_uow(
     use_cache: bool = True,
 ) -> VacateBlocksResult:
     """Deletes vacated blocks, closes playtime, cancels prompts, and re-covers future/imminent gaps."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     if locked_rotation.server_id != server_id:
         raise ValueError(

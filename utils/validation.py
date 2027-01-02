@@ -1,7 +1,9 @@
 import math
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from enum import Enum
 from typing import TypeGuard
+
+from utils.constants import MAX_BIGINT
 
 
 def _require_finite_number(*, value: object, name: str, requirement: str) -> float:
@@ -89,3 +91,24 @@ def require_plain_date(*, value: date, name: str) -> date:
     if not is_plain_date(value):
         raise ValueError(f"{name} must be a date")
     return value
+
+
+def require_positive_snowflake(*, value: int, name: str) -> int:
+    """Validates that a Discord snowflake ID is a whole number between 1 and PostgreSQL `BIGINT` max."""
+    if not is_strict_int(value) or value <= 0 or value > MAX_BIGINT:
+        raise ValueError(f"{name} must be a positive integer up to {MAX_BIGINT}")
+    return value
+
+
+def ensure_utc_datetime(value: datetime) -> datetime:
+    """Normalizes a datetime to timezone-aware UTC (treating naive datetimes as UTC).
+
+    Args:
+        value: Datetime instance to normalize.
+
+    Returns:
+        Timezone-aware UTC `datetime`.
+    """
+    if not is_datetime(value):
+        raise TypeError(f"Expected datetime, got {type(value).__name__}")
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)

@@ -5,13 +5,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.grid import BLOCK_STEP
 from data.rotation_v2.types import RotationBlockRecord, RotationSlotRecord
 from data.user_settings.queries import get_user_settings
 from services.availability.errors import AvailabilityError
 from services.rotation_v2.grid import iter_30m_blocks
 from services.rotation_v2.shift_helpers import needs_timezone_for_cover_inputs
+from utils.validation import ensure_utc_datetime
 
 
 @dataclass(frozen=True, slots=True)

@@ -3,7 +3,6 @@
 from dataclasses import dataclass, replace
 from datetime import datetime
 
-from data.common.validators import validate_positive_snowflake
 from data.rotation_v2.constants import RotationStatus
 from data.rotation_v2.errors import RotationSlotSeedConflictError
 from data.rotation_v2.protocols import RotationUnitOfWork, RotationUnitOfWorkFactory
@@ -30,6 +29,7 @@ from services.rotation_v2.eligibility import (
 from services.rotation_v2.errors import RotationV2ServiceError
 from services.rotation_v2.grid import resolve_utc_now
 from services.rotation_v2.policies import ensure_seed_block_count_within_limit
+from utils.validation import require_positive_snowflake
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +72,7 @@ async def set_slot_seed(
 ) -> SetSlotSeedResult:
     """Saves a pre-start seed on a stopped rotation slot after roster and eligibility checks."""
     build_get_rotation_input(server_id=server_id, ref=rotation)
-    validate_positive_snowflake(value=user_id, field_name="user_id")
+    require_positive_snowflake(value=user_id, name="user_id")
     validate_membership_server(server_id=server_id, membership=membership)
     validated_blocks = ensure_seed_block_count_within_limit(block_count=block_count)
 

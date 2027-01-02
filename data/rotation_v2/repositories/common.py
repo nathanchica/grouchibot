@@ -7,7 +7,6 @@ from sqlalchemy import func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.models import UTCDateTime
-from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.errors import RotationNotFoundError
 from data.rotation_v2.models import (
     Rotation,
@@ -35,6 +34,7 @@ from data.rotation_v2.types import (
     RotationSlotRecord,
     RotationTeamRecord,
 )
+from utils.validation import ensure_utc_datetime
 
 
 def escape_like_pattern(*, value: str) -> str:

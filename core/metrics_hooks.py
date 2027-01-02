@@ -48,13 +48,13 @@ from services.common import (
 from services.errors import RestrictionVerificationError
 from services.metrics import resolve_metric_user_type
 from utils.constants import GENERIC_ERROR
+from utils.discord_text import escape_discord_text
 from utils.interactions import send_non_pinging_reply
 from utils.metrics import (
     increment_metric,
     normalize_metric_segment,
     observe_latency_ms,
 )
-from utils.text import escape_discord_text
 from views.formatting import format_user_restriction_notice
 
 logger = logging.getLogger("grouchibot")

@@ -28,7 +28,8 @@ from services.rotation_v2.errors import (
     RotationV2ErrorCode,
     RotationV2ServiceError,
 )
-from utils.text import escape_discord_text, format_code_preview, format_discord_timestamp, format_english_list
+from utils.discord_text import escape_discord_text, format_code_preview, format_discord_timestamp
+from utils.text import format_english_list
 from views.formatting import format_validation_error_messages
 from views.rotation_v2.formatting.common import ROTATION_NO_LONGER_EXISTS_ERROR, format_rotation_time_range
 

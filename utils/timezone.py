@@ -13,12 +13,12 @@ from babel.core import get_global
 from babel.dates import get_timezone_name
 from rapidfuzz import fuzz, process
 
-from data.common.validators import ensure_utc_datetime
 from data.user_settings.constants import (
     EXCLUDED_IANA_TIMEZONES,
     USER_TIMEZONE_MAX_LENGTH,
     USER_TIMEZONE_PATTERN,
 )
+from utils.validation import ensure_utc_datetime
 
 MAX_TIMEZONE_INPUT_LENGTH: Final[int] = 100
 MAX_TIMEZONE_SUGGESTIONS: Final[int] = 5

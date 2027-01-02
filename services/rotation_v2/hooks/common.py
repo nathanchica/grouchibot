@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 from typing import Final
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.cache import get_rotation_channel_cache
 from data.rotation_v2.constants import RotationStatus
 from data.rotation_v2.protocols import (
@@ -22,6 +21,7 @@ from services.rotation_v2.fills import OpenedFillRequest
 from services.rotation_v2.hooks.types import RotationHookReconcileSummary, RotationSoftReconcileResult
 from services.rotation_v2.members import RemoveMemberResult, evict_member_from_rotation
 from services.rotation_v2.scheduling import ScheduleFillResult
+from utils.validation import ensure_utc_datetime
 
 _MIN_UTC: Final[datetime] = datetime.min.replace(tzinfo=UTC)
 
