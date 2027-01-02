@@ -11,7 +11,7 @@ from services.rotation_v2.overrides.common import DisplacedShiftSpan
 from services.rotation_v2.overrides.seeds import ClearSlotSeedResult, SetSlotSeedResult
 from services.rotation_v2.overrides.swap import SwapSlotsResult
 from services.rotation_v2.overrides.unassign import SlotUnassignContext, UnassignSlotResult
-from utils.text import format_discord_timestamp
+from utils.discord_text import format_discord_timestamp
 from views.rotation_v2.formatting.common import (
     MAX_LAYOUT_VIEW_TEXT_CHARS,
     format_bounded_bullet_section,

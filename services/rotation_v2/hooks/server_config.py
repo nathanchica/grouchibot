@@ -4,7 +4,6 @@ import logging
 from datetime import datetime
 from uuid import UUID
 
-from data.common.validators import validate_positive_snowflake
 from data.rotation_v2.constants import RotationStatus
 from data.rotation_v2.protocols import RotationChannelCacheProtocol, RotationUnitOfWorkFactory
 from data.rotation_v2.uow import run_uow_with_retry
@@ -28,6 +27,7 @@ from services.rotation_v2.hooks.common import (
 from services.rotation_v2.hooks.types import RotationHookReconcileSummary
 from services.rotation_v2.members import RemoveMemberResult
 from services.rotation_v2.scheduling import ScheduleFillResult, fill_open_blocks_for_rotation
+from utils.validation import require_positive_snowflake
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +44,7 @@ async def reconcile_server_config_update(
     use_cache: bool = True,
 ) -> RotationHookReconcileSummary:
     """Evicts newly blocked-role members/holders and refills running rotations after config changes."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     now = resolve_utc_now(curr_time=now_utc)
 

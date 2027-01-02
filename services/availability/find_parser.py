@@ -5,7 +5,6 @@ from zoneinfo import ZoneInfo
 
 from lark import Lark, Token, Transformer, UnexpectedInput
 
-from data.common.validators import ensure_utc_datetime
 from services.availability._date_parsing import (
     DATE_ENDPOINT_GRAMMAR_RULES,
     DATE_ENDPOINT_TYPES,
@@ -48,7 +47,7 @@ from services.availability.types import (
     coerce_zoneinfo,
 )
 from utils.duration import DurationErrorCode, InvalidDurationError, parse_duration
-from utils.validation import require_positive_int
+from utils.validation import ensure_utc_datetime, require_positive_int
 
 _ISSUE_TO_FIND_REASON: Final[dict[AvailabilityParseIssueCode, AvailabilityFindTimeReason]] = {
     AvailabilityParseIssueCode.AMBIGUOUS_NUMERIC_DATE: AvailabilityFindTimeReason.AMBIGUOUS_NUMERIC_DATE,

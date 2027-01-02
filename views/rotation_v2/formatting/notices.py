@@ -24,7 +24,8 @@ from services.rotation_v2.slots import (
     UpdateSlotPrioritiesResult,
 )
 from services.rotation_v2.teams import CreateTeamResult, DeleteTeamResult, RenameTeamResult
-from utils.text import escape_discord_text, format_english_list
+from utils.discord_text import escape_discord_text
+from utils.text import format_english_list
 from views.rotation_v2.formatting.common import (
     MAX_SKIPPED_SEED_WARNINGS_CHARS,
     ROTATION_BECAME_LEADERLESS_NOTICE,

@@ -1,12 +1,6 @@
-from __future__ import annotations
-
 import re
-from typing import TYPE_CHECKING
 
 import emoji
-
-if TYPE_CHECKING:
-    import discord
 
 _CUSTOM_EMOJI_TAG_RE = re.compile(r"^<a?:[A-Za-z0-9_]+:(?P<id>[0-9]+)>$")
 
@@ -63,21 +57,3 @@ def normalize_optional_emoji(value: object, *, field_name: str = "emoji") -> str
     if value is None:
         return None
     return normalize_emoji(value, field_name=field_name)
-
-
-def extract_reaction_emoji(*, payload: discord.RawReactionActionEvent) -> str | None:
-    """Extracts a custom emoji ID string or standard Unicode emoji from a reaction payload."""
-    reaction_emoji = getattr(payload, "emoji", None)
-    if reaction_emoji is None:
-        return None
-    if isinstance(reaction_emoji, str):
-        stripped = reaction_emoji.strip()
-        return stripped or None
-    emoji_id = getattr(reaction_emoji, "id", None)
-    if emoji_id is not None:
-        return str(emoji_id)
-    emoji_name = getattr(reaction_emoji, "name", None)
-    if isinstance(emoji_name, str):
-        stripped = emoji_name.strip()
-        return stripped or None
-    return None

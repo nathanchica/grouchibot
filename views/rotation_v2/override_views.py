@@ -12,8 +12,8 @@ from services.rotation_v2.overrides.assign import AssignSlotResult
 from services.rotation_v2.overrides.swap import SwapSlotsResult
 from services.rotation_v2.overrides.unassign import SlotUnassignContext, UnassignSlotResult, unassign_slot
 from utils.constants import GENERIC_ERROR
+from utils.discord_text import escape_discord_text
 from utils.interactions import send_ephemeral_notice
-from utils.text import escape_discord_text
 from views.components import build_user_allowed_mentions, edit_view_from_interaction, safe_edit_layout_view
 from views.context import ViewContext, ViewContextMixin
 from views.formatting import sanitize_db_error_message

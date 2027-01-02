@@ -13,7 +13,7 @@ from data.rotation_v2.constants import (
 from data.rotation_v2.types import RotationRecord
 from services.rotation_v2.constants import RotationStopReason
 from services.rotation_v2.lifecycle import AcceptedSeedShift, StartRotationResult, StopRotationResult
-from utils.text import format_bounded_discord_text, format_discord_timestamp
+from utils.discord_text import format_bounded_discord_text, format_discord_timestamp
 from views.components import MAX_DISCORD_ALLOWED_USER_MENTIONS
 from views.rotation_v2.formatting.common import (
     MAX_COMPACT_START_MENTIONS_CHARS,

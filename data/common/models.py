@@ -10,8 +10,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from data.client import validate_postgresql_server_version
-from data.common.validators import ensure_utc_datetime
-from utils.validation import is_datetime
+from utils.validation import ensure_utc_datetime, is_datetime
 
 POSTGRES_NAMING_CONVENTION: Final[dict[str, str]] = {
     "ix": "ix_%(table_name)s_%(column_0_N_name)s",

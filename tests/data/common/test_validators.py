@@ -1,9 +1,9 @@
 """Unit tests for shared runtime, Pydantic, and normalization validators in `data.common.validators`."""
 
-from datetime import UTC, date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from types import SimpleNamespace
-from typing import Annotated, Any
+from typing import Annotated
 from uuid import uuid4
 
 import pytest
@@ -32,16 +32,8 @@ from data.common.validators import (
     UtcDatetime,
     build_field_error,
     coerce_non_string_iterable,
-    ensure_utc_datetime,
-    normalize_http_url,
-    normalize_multiline,
-    normalize_nfc_name,
-    normalize_nfc_name_key,
-    normalize_single_line,
     str_enum_validator,
-    strip_unsafe_chars,
     unset_aware_before_validator,
-    validate_positive_snowflake,
 )
 from utils.constants import MAX_BIGINT, MIN_BIGINT
 from utils.types import UNSET, UnsetType
@@ -50,40 +42,6 @@ from utils.types import UNSET, UnsetType
 class _SampleMode(StrEnum):
     FAST = "fast"
     SAFE = "safe"
-
-
-def test_ensure_utc_datetime():
-    naive = datetime(2026, 12, 19, 6, 30, 0)
-    pst = datetime(2026, 12, 18, 22, 30, 0, tzinfo=timezone(timedelta(hours=-8)))
-    ist = datetime(2026, 12, 19, 12, 0, 0, tzinfo=timezone(timedelta(hours=5, minutes=30)))
-    expected = datetime(2026, 12, 19, 6, 30, 0, tzinfo=UTC)
-
-    for value in (naive, pst, ist, expected):
-        normalized = ensure_utc_datetime(value)
-        assert normalized == expected
-        assert normalized.tzinfo is UTC
-
-    bad_datetimes: tuple[Any, ...] = (
-        date(2026, 12, 19),
-        time(12, 0),
-        timedelta(minutes=5),
-        "2026-12-19T06:30:00Z",
-        12345,
-        None,
-    )
-    for bad in bad_datetimes:
-        with pytest.raises(TypeError, match="Expected datetime"):
-            ensure_utc_datetime(bad)
-
-
-def test_validate_positive_snowflake():
-    validate_positive_snowflake(value=1, field_name="user_id")
-    validate_positive_snowflake(value=MAX_BIGINT, field_name="user_id")
-
-    bad_snowflakes: tuple[Any, ...] = (0, -1, MAX_BIGINT + 1, True, False, 1.5, float("nan"), "123", None)
-    for bad in bad_snowflakes:
-        with pytest.raises(ValueError, match="user_id must be a positive integer"):
-            validate_positive_snowflake(value=bad, field_name="user_id")
 
 
 def test_coerce_non_string_iterable():
@@ -346,35 +304,3 @@ def test_build_field_error():
     )
     assert without_context.type == "sample_required"
     assert without_context.message() == "field is required"
-
-
-def test_text_and_url_normalizers():
-    # Strip Cc (except whitespace) and Cf (except ZWJ U+200D).
-    assert strip_unsafe_chars(text="a\u200db\u200ec\x00d\te\nf") == "a\u200dbcd\te\nf"
-
-    assert normalize_single_line(text="  hello\n\t  world \x00 ") == "hello world"
-    assert normalize_single_line(text="   \u200b\u200d\n") is None
-
-    assert normalize_multiline(text="  line1\r\nline2\r\n\nline3\r  ") == "line1\nline2\n\nline3"
-    assert normalize_multiline(text="\r\n  \u200b\u200d  \n") is None
-
-    # NFC composition normalizes combining marks to a single code point.
-    decomposed = "Cafe\u0301"
-    composed = "Caf\u00e9"
-    assert normalize_nfc_name(name=f"  {decomposed}  ") == composed
-    assert normalize_nfc_name(name="   \u200b  ") is None
-    assert normalize_nfc_name_key(name=decomposed) == normalize_nfc_name_key(name=composed.upper())
-
-    assert normalize_http_url(url="  https://example.com/path?a=1  ", max_length=100) == "https://example.com/path?a=1"
-    assert normalize_http_url(url="http://example.com", max_length=18) == "http://example.com"
-    for bad_url in (
-        "",
-        "   ",
-        "ftp://example.com",
-        "javascript:alert(1)",
-        "https://example.com/too-long",
-        "https://example.com/has space",
-        "https://example.com/\u200bpath",
-        "https://example.com/\x00path",
-    ):
-        assert normalize_http_url(url=bad_url, max_length=20) is None

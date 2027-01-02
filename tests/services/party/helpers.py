@@ -13,7 +13,6 @@ from data.common.errors import (
     PartyChannelAlreadyAssignedError,
     PartyLeaderCapacityError,
 )
-from data.common.pagination import compute_page_bounds
 from data.party.constants import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     DEFAULT_PARTY_PAGE_SIZE,
@@ -50,6 +49,7 @@ from services.party.errors import PartyError, PartyErrorContext
 from services.party.types import PartyActionContext
 from tests.factories import make_party, make_party_member, make_server_config
 from utils.lock import KeyedAsyncLock
+from utils.pagination import compute_page_bounds
 from utils.types import UNSET, UnsetType
 
 GUILD_ID = 111000000000000001

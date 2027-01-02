@@ -10,7 +10,6 @@ from datetime import datetime
 from typing import Final
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.constants import WAKE_KIND_PRIORITY, RotationWakeKind
 from data.rotation_v2.protocols import RotationUnitOfWorkFactory
 from data.rotation_v2.types import NextWakeDescriptor
@@ -31,7 +30,7 @@ from services.rotation_v2.scheduler.types import (
     WakeDispatchCallback,
 )
 from services.rotation_v2.sticky import StickyBoardStoreProtocol
-from utils.validation import require_non_negative_int, require_positive_float, require_positive_int
+from utils.validation import ensure_utc_datetime, require_non_negative_int, require_positive_float, require_positive_int
 
 logger = logging.getLogger(__name__)
 

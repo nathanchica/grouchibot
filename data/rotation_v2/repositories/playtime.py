@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.errors import is_foreign_key_violation, is_unique_violation
 from data.common.models import UTCDateTime
-from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.constants import RotationPlaytimeEndReason
 from data.rotation_v2.errors import (
     RotationExclusivityConflictKind,
@@ -32,6 +31,7 @@ from data.rotation_v2.validators import (
     GetRollingPlaytimeInput,
     StartPlaytimeSessionInput,
 )
+from utils.validation import ensure_utc_datetime
 
 
 class SqlAlchemyRotationPlaytimeRepository:

@@ -8,7 +8,6 @@ import portion
 
 from data.availability.queries import get_users_availability
 from data.availability.types import UserAvailabilityBatchEntry
-from data.common.validators import ensure_utc_datetime
 from services.availability.intervals import extract_bounded_int_bounds
 from services.availability.types import (
     AVAILABILITY_FIND_LOOKAHEAD_DAYS,
@@ -25,7 +24,7 @@ from services.availability.types import (
     WeeklyAvailabilityWindow,
     coerce_zoneinfo,
 )
-from utils.validation import require_plain_date, require_positive_int
+from utils.validation import ensure_utc_datetime, require_plain_date, require_positive_int
 
 _BATCH_OVERRIDE_DATE_BUFFER_DAYS: Final[int] = 2
 

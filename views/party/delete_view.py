@@ -9,8 +9,8 @@ from services.party.errors import PartyError, PartyErrorCode
 from services.party.mutations import delete_server_party
 from services.party.types import DeletePartyResult, PartyById
 from utils.constants import GENERIC_ERROR
+from utils.discord_text import escape_discord_text
 from utils.interactions import send_ephemeral_notice
-from utils.text import escape_discord_text
 from views.components import edit_view_from_interaction, safe_edit_layout_view
 from views.context import ViewContext, ViewContextMixin
 from views.formatting import sanitize_db_error_message

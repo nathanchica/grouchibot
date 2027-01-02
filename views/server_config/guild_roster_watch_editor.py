@@ -11,7 +11,7 @@ from services.server_config.guild_roster_watch import (
     get_guild_roster_watch_missing_channel_permissions,
     is_guild_roster_watch_channel_cached,
 )
-from utils.text import escape_discord_text
+from utils.discord_text import escape_discord_text
 from views.components import safe_edit_layout_view
 from views.context import ViewContext, ViewContextMixin
 from views.server_config.formatting import SERVER_CONFIG_EDIT_TIMEOUT_SECONDS

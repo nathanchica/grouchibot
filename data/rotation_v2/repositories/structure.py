@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from data.common.errors import is_foreign_key_violation, is_unique_violation
-from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.errors import (
     RotationNotFoundError,
     RotationPriorityNonMemberError,
@@ -50,6 +49,7 @@ from data.rotation_v2.validators import (
     SetSlotPrioritiesInput,
     SetSlotSeedInput,
 )
+from utils.validation import ensure_utc_datetime
 
 
 class SqlAlchemyRotationStructureRepository:

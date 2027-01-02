@@ -25,7 +25,6 @@ from data.classicrank.validators import (
     normalize_classicrank_character_name_key,
     normalize_classicrank_world,
 )
-from data.common.validators import ensure_utc_datetime
 from data.daily_levelup.constants import (
     DEFAULT_DAILY_LEVELUP_MESSAGE,
     DEFAULT_DAILY_LEVELUP_SHOW_STREAKS,
@@ -70,7 +69,7 @@ from utils.discord import (
 from utils.lock import KeyedAsyncLock
 from utils.perms import get_missing_channel_permissions, has_any_role
 from utils.user import ResolvedUserProfile, resolve_member_profile
-from utils.validation import is_strict_int, require_plain_date, require_positive_int
+from utils.validation import ensure_utc_datetime, is_strict_int, require_plain_date, require_positive_int
 from views.classicrank.formatting import format_classicrank_source_footer
 from views.classicrank.levelup_image import (
     DAILY_LEVELUP_EMBED_TITLE,

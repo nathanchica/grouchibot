@@ -11,7 +11,6 @@ from zoneinfo import ZoneInfo
 
 from data.availability.queries import get_users_availability
 from data.availability.types import UserAvailabilityBatchEntry
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.grid import floor_30m, require_30m_grid
 from data.rotation_v2.types import RotationMemberRecord, RotationOptOutRecord
 from data.server_config.queries import get_server_config
@@ -23,6 +22,7 @@ from services.classicrank.snapshots import load_cached_classicrank_characters, l
 from services.rotation_v2.engine import EngineCandidateSpec
 from services.rotation_v2.grid import index_opt_out_blocks_by_user, project_full_30m_blocks
 from utils.timezone import try_parse_zoneinfo
+from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 _OVERRIDE_DATE_BUFFER_DAYS: Final[int] = 2
 
@@ -70,12 +70,12 @@ class ServerMembershipSnapshot:
 
     def __post_init__(self) -> None:
         """Validates snowflake IDs and freezes the membership/role mapping."""
-        validate_positive_snowflake(value=self.server_id, field_name="server_id")
+        require_positive_snowflake(value=self.server_id, name="server_id")
         frozen: dict[int, frozenset[int]] = {}
         for uid, role_ids in self.member_role_ids_by_user.items():
-            validate_positive_snowflake(value=uid, field_name="member user_id")
+            require_positive_snowflake(value=uid, name="member user_id")
             for role_id in role_ids:
-                validate_positive_snowflake(value=role_id, field_name="role_id")
+                require_positive_snowflake(value=role_id, name="role_id")
             frozen[uid] = frozenset(role_ids)
         object.__setattr__(self, "member_role_ids_by_user", MappingProxyType(frozen))
 
@@ -188,7 +188,7 @@ def _dedupe_and_validate_user_ids(*, user_ids: Sequence[int]) -> tuple[int, ...]
     """Deduplicates `user_ids` preserving order and validates positive Discord snowflakes."""
     deduped_ids = tuple(dict.fromkeys(user_ids))
     for uid in deduped_ids:
-        validate_positive_snowflake(value=uid, field_name="user_id")
+        require_positive_snowflake(value=uid, name="user_id")
     return deduped_ids
 
 
@@ -290,16 +290,16 @@ def evaluate_member_eligibility_from_snapshots(
     character_levels_by_user: Mapping[int, int] | None = None,
 ) -> dict[int, MemberEligibilityResult]:
     """Evaluates all four rotation eligibility rules from preloaded snapshots."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     now = ensure_utc_datetime(now_utc)
     deduped_ids = _dedupe_and_validate_user_ids(user_ids=user_ids)
     timeout_set = frozenset(active_timeout_user_ids)
     for uid in timeout_set:
-        validate_positive_snowflake(value=uid, field_name="active_timeout_user_id")
+        require_positive_snowflake(value=uid, name="active_timeout_user_id")
     blocked_roles = frozenset(blocked_role_ids)
     for role_id in blocked_roles:
-        validate_positive_snowflake(value=role_id, field_name="blocked_role_id")
+        require_positive_snowflake(value=role_id, name="blocked_role_id")
     if not deduped_ids:
         return {}
 
@@ -362,7 +362,7 @@ async def load_member_eligibility(
     use_cache: bool = True,
 ) -> dict[int, MemberEligibilityResult]:
     """Batch-loads eligibility data from caches/DB and evaluates all rules for `user_ids`."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     now = ensure_utc_datetime(now_utc)
     # Validate user IDs upfront so invalid snowflakes never trigger concurrent DB/cache calls.
@@ -415,7 +415,7 @@ async def load_scheduling_candidates(
     use_cache: bool = True,
 ) -> LoadedSchedulingCandidates:
     """Batch-loads eligible roster members with projected full 30-minute availability and opt-outs."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     now = ensure_utc_datetime(now_utc)
     window_start = require_30m_grid(value=window_start_utc, field_name="window_start_utc")

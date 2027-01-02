@@ -5,18 +5,14 @@ from typing import Final, assert_never
 from data.common.errors import is_database_error
 from services.common import BlockedRoleRestriction, TimeoutRestriction, UserRestriction
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR
+from utils.discord_text import format_bounded_discord_text, format_code_preview, format_discord_timestamp
 from utils.duration import (
     DEFAULT_MAX_DURATION_SECONDS,
     DEFAULT_MIN_DURATION_SECONDS,
     DurationErrorCode,
     DurationErrorContext,
 )
-from utils.text import (
-    format_bounded_discord_text,
-    format_code_preview,
-    format_discord_timestamp,
-    normalize_single_line,
-)
+from utils.text import normalize_single_line
 from utils.validation import require_positive_int
 
 MAX_USER_DISPLAY_NAME_LENGTH: Final[int] = 16

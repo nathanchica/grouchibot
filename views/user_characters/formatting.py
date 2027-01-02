@@ -6,7 +6,6 @@ import discord
 
 from data.classicrank.constants import CLASSICRANK_URL_MAX_LENGTH
 from data.classicrank.types import ClassicRankCharacter
-from data.common.validators import normalize_http_url
 from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
@@ -34,12 +33,8 @@ from services.user_characters.types import (
     UserCharactersSnapshot,
 )
 from utils.constants import GUILD_ONLY_ERROR
-from utils.text import (
-    escape_discord_text,
-    format_bounded_discord_text,
-    format_code_preview,
-    normalize_single_line,
-)
+from utils.discord_text import escape_discord_text, format_bounded_discord_text, format_code_preview
+from utils.text import normalize_http_url, normalize_single_line
 from utils.validation import require_positive_int
 from views.classicrank.formatting import format_classicrank_source_footer
 from views.formatting import format_user_profile_link

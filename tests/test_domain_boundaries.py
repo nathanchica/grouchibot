@@ -49,14 +49,15 @@ ALLOWED_DOMAIN_THIRD_PARTY: frozenset[str] = frozenset(
     }
 )
 
-# "emoji" joins this allowlist in Step 3 when utils/emoji.py becomes a pure leaf module.
-ALLOWED_LEAF_UTILS_THIRD_PARTY: frozenset[str] = frozenset({"pytimeparse2"})
+ALLOWED_LEAF_UTILS_THIRD_PARTY: frozenset[str] = frozenset({"emoji", "pytimeparse2"})
 
-# utils.text, utils.emoji, and utils.pagination join this allowlist in Steps 3 and 4.
 ALLOWED_PURE_LEAF_UTILS: frozenset[str] = frozenset(
     {
         "utils.constants",
         "utils.duration",
+        "utils.emoji",
+        "utils.pagination",
+        "utils.text",
         "utils.types",
         "utils.validation",
     }
@@ -305,7 +306,9 @@ def test_boundary_checker_rejects_forbidden_imports_escapes_and_dynamic_calls() 
         ("domain/sample.py", "domain", "from core import bot\n"),
         ("domain/sample.py", "domain", "import utils\n"),
         ("domain/sample.py", "domain", "from utils import *\n"),
-        ("domain/sample.py", "domain", "from utils import text\n"),
+        ("domain/sample.py", "domain", "from utils import discord_text\n"),
+        ("domain/sample.py", "domain", "from utils.discord_text import escape_discord_text\n"),
+        ("domain/sample.py", "domain", "from utils import experimentation\n"),
         ("domain/sample.py", "domain", "import urllib\n"),
         ("domain/sample.py", "domain", "import urllib.request\n"),
         ("domain/sample.py", "domain", "from urllib import request\n"),
@@ -329,7 +332,7 @@ def test_boundary_checker_rejects_forbidden_imports_escapes_and_dynamic_calls() 
         ("utils/validation.py", "leaf_util", "import pydantic\n"),
         ("utils/validation.py", "leaf_util", "import portion\n"),
         ("utils/__init__.py", "leaf_util", "from domain.errors import DomainError\n"),
-        ("utils/__init__.py", "leaf_util", "from utils import text\n"),
+        ("utils/__init__.py", "leaf_util", "from utils import discord_text\n"),
         ("utils/__init__.py", "leaf_util", "from ..data import common\n"),
     ]
     known = frozenset({"domain", "domain.errors", "domain.sample"})
@@ -367,6 +370,13 @@ def test_boundary_checker_accepts_allowed_imports_and_detects_cycles() -> None:
         Path("utils/__init__.py"): "",
         Path("utils/duration.py"): (
             "from datetime import timedelta\nimport pytimeparse2\nfrom .validation import require_positive_int\n"
+        ),
+        Path("utils/text.py"): "import unicodedata\nfrom typing import Final\n",
+        Path("utils/emoji.py"): "import re\nimport emoji\n",
+        Path("utils/pagination.py"): (
+            "from dataclasses import dataclass\n"
+            "from utils.constants import MAX_BIGINT, MIN_BIGINT\n"
+            "from utils.validation import require_non_negative_int\n"
         ),
     }
     assert _check_domain_and_leaf_boundaries(domain_sources=clean_domain, leaf_util_sources=clean_utils) == []

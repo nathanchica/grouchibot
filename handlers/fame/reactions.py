@@ -21,7 +21,7 @@ from services.fame.reactions import (
     resolve_reaction_fame_delta,
 )
 from services.metrics import resolve_metric_user_type, to_metric_actor_type
-from utils.emoji import extract_reaction_emoji
+from utils.discord import extract_reaction_emoji
 from utils.idempotency import IdempotencyGuard, build_message_idempotency_key
 from utils.lock import KeyedAsyncLock
 from utils.metrics import increment_metric, record_actor_activity

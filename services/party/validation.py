@@ -4,7 +4,6 @@ from typing import Final, assert_never
 
 from pydantic import TypeAdapter, ValidationError
 
-from data.common.validators import ensure_utc_datetime
 from data.party.constants import (
     MAX_TEMP_PARTY_SECONDS,
     MIN_TEMP_PARTY_SECONDS,
@@ -40,6 +39,7 @@ from services.party.errors import PartyError
 from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES
 from utils.discord import validate_guild_channel_selection
 from utils.duration import DurationErrorCode
+from utils.validation import ensure_utc_datetime
 
 _PARTY_CATEGORY_ADAPTER: Final[TypeAdapter[PartyCategory]] = TypeAdapter(PartyCategoryField)
 _PARTY_ACCESS_ADAPTER: Final[TypeAdapter[PartyAccess]] = TypeAdapter(PartyAccessField)

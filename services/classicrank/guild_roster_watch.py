@@ -24,7 +24,6 @@ from data.classicrank.validators import (
     normalize_classicrank_guild_path_name,
     normalize_classicrank_world,
 )
-from data.common.validators import ensure_utc_datetime
 from data.guild_roster_watch.models import ServerGuildRosterWatchConfig, ServerGuildRosterWatchGuild
 from data.guild_roster_watch.queries import get_active_guild_roster_watch_configs
 from data.user_characters.models import UserCharacter
@@ -39,7 +38,7 @@ from services.classicrank.guild_roster_watch_types import (
 )
 from services.common import resolve_now
 from utils.user import resolve_display_names
-from utils.validation import require_plain_date
+from utils.validation import ensure_utc_datetime, require_plain_date
 
 logger = logging.getLogger(__name__)
 

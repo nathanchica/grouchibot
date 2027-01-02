@@ -21,7 +21,6 @@ from data.classicrank.validators import (
     normalize_classicrank_world,
 )
 from data.client import is_client_initialized
-from data.common.validators import ensure_utc_datetime
 from data.guild_roster_watch.models import ServerGuildRosterWatchConfig
 from data.guild_roster_watch.mutations import create_guild_roster_watch_post
 from data.guild_roster_watch.queries import (
@@ -62,7 +61,7 @@ from services.classicrank.scheduler_common import (
 )
 from services.common import resolve_now
 from services.server_config.guild_roster_watch import is_guild_roster_watch_enabled
-from utils.validation import require_positive_float
+from utils.validation import ensure_utc_datetime, require_positive_float
 
 logger = logging.getLogger(__name__)
 

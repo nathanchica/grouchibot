@@ -6,7 +6,6 @@ from datetime import datetime, timedelta
 from typing import Final
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import (
     RotationBlockSource,
     RotationBlockState,
@@ -107,6 +106,7 @@ from services.rotation_v2.shift_helpers import (
     scoped_preload_candidates,
 )
 from services.rotation_v2.vacate import reconcile_partial_holder_fills_in_uow
+from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 _CHECKIN_LEAD_DELTA: Final[timedelta] = timedelta(minutes=CHECKIN_LEAD_MINUTES)
 
@@ -480,7 +480,7 @@ async def assign_slot(
 ) -> AssignSlotResult:
     """Locks a roster member onto a running slot starting immediately or at a future block."""
     build_get_rotation_input(server_id=server_id, ref=rotation)
-    validate_positive_snowflake(value=user_id, field_name="user_id")
+    require_positive_snowflake(value=user_id, name="user_id")
     validate_membership_server(server_id=server_id, membership=membership)
     read_now = resolve_utc_now(curr_time=now_utc)
 

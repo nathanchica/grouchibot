@@ -7,7 +7,6 @@ from datetime import datetime, timedelta
 from typing import Final
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import (
     RotationBlockState,
     RotationStatus,
@@ -72,6 +71,7 @@ from services.rotation_v2.grid import (
     resolve_utc_now,
 )
 from services.rotation_v2.sticky import ClaimableGapDescriptor
+from utils.validation import ensure_utc_datetime, require_positive_snowflake
 
 logger = logging.getLogger(__name__)
 
@@ -290,7 +290,7 @@ def _validate_preload_args(
     min_schedule_start_utc: datetime | None,
 ) -> tuple[datetime | None, datetime | None]:
     """Validates common preload arguments upfront before opening any DB transaction."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     explicit_now = ensure_utc_datetime(now_utc) if now_utc is not None else None
     validated_min_start = (
@@ -582,11 +582,11 @@ async def fill_open_blocks_in_uow(
     preload. Callers performing join/member-add flows should include the new user(s) in any
     preloaded candidate set or pass `preloaded_candidates=None`.
     """
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     frozen_excluded = frozenset(excluded_user_ids)
     for uid in frozen_excluded:
-        validate_positive_snowflake(value=uid, field_name="excluded_user_id")
+        require_positive_snowflake(value=uid, name="excluded_user_id")
     now = ensure_utc_datetime(now_utc)
     if locked_rotation is not None:
         _validate_locked_rotation(locked_rotation=locked_rotation, server_id=server_id, rotation_id=rotation_id)
@@ -817,7 +817,7 @@ async def read_preload_inputs_in_uow(
     members: Sequence[RotationMemberRecord] | None = None,
 ) -> RotationPreloadInputs | None:
     """Reads the target preload window and roster inside an unlocked UoW for a running rotation."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     normalized_now = ensure_utc_datetime(read_now)
     validated_min_start = (
         require_30m_grid(value=min_schedule_start_utc, field_name="min_schedule_start_utc")
@@ -887,7 +887,7 @@ async def load_preloaded_candidates(
     use_cache: bool = True,
 ) -> PreloadedRotationCandidates | None:
     """Projects candidate availability outside any DB transaction using `preload_inputs`."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     if preload_inputs is None or not preload_inputs.roster_loaded:
         return None
@@ -991,7 +991,7 @@ async def compute_sticky_claimable_gaps_in_uow(
     locked_rotation: RotationRecord | None = None,
 ) -> tuple[ClaimableGapDescriptor, ...]:
     """Loads active/imminent rotation state and returns ordered sticky claim board gap descriptors."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     now = ensure_utc_datetime(now_utc)
     if locked_rotation is not None:
         _validate_locked_rotation(locked_rotation=locked_rotation, server_id=server_id, rotation_id=rotation_id)

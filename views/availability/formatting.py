@@ -45,13 +45,8 @@ from services.availability.types import (
     UserAvailabilityState,
 )
 from utils.constants import GUILD_ONLY_ERROR
-from utils.text import (
-    escape_discord_text,
-    format_code_preview,
-    format_discord_timestamp,
-    format_english_list,
-    normalize_single_line,
-)
+from utils.discord_text import escape_discord_text, format_code_preview, format_discord_timestamp
+from utils.text import format_english_list, normalize_single_line
 from utils.validation import require_positive_int
 
 AVAILABILITY_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value

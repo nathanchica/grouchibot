@@ -62,9 +62,9 @@ Pure Leaf Utilities:       utils/{constants,duration,emoji,pagination,text,types
 
 - **Stays in `utils/` (generic technical utilities, not domain rules):**
   - **Pure leaf `utils/` (zero `discord.py`/DB/`pydantic`/`os.environ`/I/O; importable by `domain/` and `data/`):**
-    - `utils/validation.py`: runtime guards (`is_*` / `require_*`), plus generic `ensure_utc_datetime`, `require_positive_snowflake` (renamed from `validate_positive_snowflake`, returning `int` and aligning parameter `field_name` -> `name` to match `utils/validation.py` conventions), and `normalize_http_url`.
+    - `utils/validation.py`: runtime guards (`is_*` / `require_*`), plus generic `ensure_utc_datetime` and `require_positive_snowflake` (renamed from `validate_positive_snowflake`, returning `int` and aligning parameter `field_name` -> `name` to match `utils/validation.py` conventions).
     - `utils/types.py`: generic type aliases (including `SnowflakeInput`, `UUIDInput`).
-    - `utils/text.py`: pure string/Unicode normalization (`strip_unsafe_chars`, `has_visible_chars`, `normalize_single_line`, `clean_multiline`, `normalize_multiline`, `normalize_nfc_name*`, `contains_url_or_invite`, `normalize_user_message`, `InvalidUserMessageError`, `UserMessageErrorCode`, `format_english_list`).
+    - `utils/text.py`: pure string/Unicode normalization (`strip_unsafe_chars`, `has_visible_chars`, `normalize_single_line`, `clean_multiline`, `normalize_multiline`, `normalize_nfc_name*`, `normalize_http_url`, `contains_url_or_invite`, `normalize_user_message`, `InvalidUserMessageError`, `UserMessageErrorCode`, `format_english_list`).
     - `utils/emoji.py`: pure emoji validation/normalization (zero `discord` imports).
     - `utils/pagination.py`: `PageBounds` and `compute_page_bounds` validated with pure `utils/validation.py` + `utils/constants.py` guards raising plain `ValueError` (replacing `_PageBoundsInput(DataInputModel)`).
     - `utils/constants.py`: numeric/technical bounds (`MIN_BIGINT`, `MAX_BIGINT`, etc.; note `domain/` must never import user-facing Discord error copy strings from `utils/constants.py`, and those copy strings may be split out later).
@@ -141,8 +141,8 @@ flowchart TD
      - Move Discord display/escaping helpers (`DEFAULT_CODE_PREVIEW_LENGTH`, `escape_discord_mentions`, `escape_discord_text`, `format_bounded_discord_text`, `format_code_preview`, `format_discord_timestamp`) out of `utils/text.py` into `utils/discord_text.py` so `utils/text.py` becomes a 100% pure leaf utility (`strip_unsafe_chars`, `has_visible_chars`, `normalize_single_line`, `clean_multiline`, `normalize_multiline`, `contains_url_or_invite`, `normalize_user_message`, `InvalidUserMessageError`, `UserMessageErrorCode`, `format_english_list`), and delete the duplicated copies in `data/common/validators.py`.
      - Move `extract_reaction_emoji` from `utils/emoji.py` to `utils/discord.py`, removing the `TYPE_CHECKING` `discord` import from `utils/emoji.py`.
   4. **Shared pure leaf `utils/` primitives (can split into Phase 0B if keeping Phase 0A smaller, though landing before Phase 1 lets `domain/activity/` reuse them directly):**
-     - Move `ensure_utc_datetime`, `require_positive_snowflake` (renamed from `validate_positive_snowflake`, returning `int` with parameter `name: str` matching `utils/validation.py`), and `normalize_http_url` from `data/common/validators.py` into `utils/validation.py`.
-     - Move `normalize_nfc_name*` from `data/common/validators.py` into `utils/text.py` (adjacent to `normalize_single_line`).
+     - Move `ensure_utc_datetime` and `require_positive_snowflake` (renamed from `validate_positive_snowflake`, returning `int` with parameter `name: str` matching `utils/validation.py`) from `data/common/validators.py` into `utils/validation.py`.
+     - Move `normalize_nfc_name*` and `normalize_http_url` from `data/common/validators.py` into `utils/text.py` (adjacent to `normalize_single_line` and `contains_url_or_invite`).
      - Move `SnowflakeInput` and `UUIDInput` from `data/common/types.py` into `utils/types.py` (deleting the emptied `data/common/types.py`).
      - Move `PageBounds` and `compute_page_bounds` from `data/common/pagination.py` into `utils/pagination.py` (deleting the emptied `data/common/pagination.py`), replacing `_PageBoundsInput(DataInputModel)` with pure `utils/validation.py` + `utils/constants.py` guards raising plain `ValueError`.
 - **Exit Criteria:**

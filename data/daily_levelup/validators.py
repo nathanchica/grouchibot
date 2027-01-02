@@ -9,13 +9,13 @@ from data.common.validators import (
     UniqueSnowflakes,
     UtcDatetime,
     build_field_error,
-    normalize_multiline,
     unset_aware_before_validator,
 )
 from data.daily_levelup.constants import (
     DAILY_LEVELUP_MAX_ALLOWED_ROLES,
     DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
 )
+from utils.text import normalize_multiline
 from utils.types import UNSET, UnsetType
 
 

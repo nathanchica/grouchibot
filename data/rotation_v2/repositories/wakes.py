@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from data.common.models import UTCDateTime
-from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.constants import (
     WAKE_KIND_PRIORITY,
     RotationBlockState,
@@ -31,6 +30,7 @@ from data.rotation_v2.models import (
 )
 from data.rotation_v2.types import NextWakeDescriptor, RotationPruneResult
 from data.rotation_v2.validators import PruneHistoryInput
+from utils.validation import ensure_utc_datetime
 
 DEFAULT_CHECKIN_LEAD: Final[timedelta] = timedelta(minutes=15)
 DEFAULT_HORIZON_REPLENISH_THRESHOLD: Final[timedelta] = timedelta(hours=18)

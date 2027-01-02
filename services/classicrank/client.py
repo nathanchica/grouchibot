@@ -33,9 +33,6 @@ from data.classicrank.validators import (
     normalize_classicrank_text,
     normalize_classicrank_world,
 )
-from data.common.validators import (
-    normalize_http_url,
-)
 from services.classicrank.constants import (
     CLASSICRANK_API_KEY_ENV_VAR,
     CLASSICRANK_BASE_URL,
@@ -62,6 +59,7 @@ from services.classicrank.types import (
     ClassicRankGuildSearchResult,
 )
 from utils.constants import MAX_BIGINT, MIN_BIGINT
+from utils.text import normalize_http_url
 from utils.validation import is_strict_number, require_non_negative_float, require_positive_float, require_positive_int
 
 _UNSAFE_UNICODE_CATEGORIES: Final[frozenset[str]] = frozenset({"Cc", "Cf", "Cs"})

@@ -25,8 +25,6 @@ from data.common.validators import (
     UnsetOrUniqueSnowflakeTuple,
     UtcDatetime,
     coerce_non_string_iterable,
-    normalize_multiline,
-    normalize_single_line,
     str_enum_validator,
     unset_aware_before_validator,
 )
@@ -50,6 +48,7 @@ from data.guild_applications.constants import (
 from data.guild_applications.validators import GuildApplicationStatusField
 from data.user_settings.constants import USER_TIMEZONE_MAX_LENGTH, USER_TIMEZONE_PATTERN
 from utils.constants import MAX_BIGINT
+from utils.text import normalize_multiline, normalize_single_line
 from utils.types import UNSET, UnsetType
 from utils.validation import is_strict_int
 

@@ -3,7 +3,8 @@ from typing import Final, assert_never
 
 from services.user_settings.errors import UserSettingsError
 from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResult
-from utils.text import format_code_preview, format_english_list
+from utils.discord_text import format_code_preview
+from utils.text import format_english_list
 from utils.timezone import (
     MAX_TIMEZONE_INPUT_LENGTH,
     TimezoneErrorCode,

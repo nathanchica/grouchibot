@@ -3,19 +3,12 @@ from typing import Annotated
 
 from pydantic import BeforeValidator
 
-from data.common.validators import (
-    DataInputModel,
-    SnowflakeId,
-    UniqueSnowflakes,
-    UtcDatetime,
-    build_field_error,
-    normalize_nfc_name,
-    normalize_nfc_name_key,
-)
+from data.common.validators import DataInputModel, SnowflakeId, UniqueSnowflakes, UtcDatetime, build_field_error
 from data.user_characters.constants import (
     USER_CHARACTER_NAME_MAX_LENGTH,
     USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH,
 )
+from utils.text import normalize_nfc_name, normalize_nfc_name_key
 
 
 class UserCharacterFieldErrorType(StrEnum):

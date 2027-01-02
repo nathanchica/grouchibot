@@ -4,7 +4,6 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.common.pagination import compute_page_bounds
 from data.common.retry import run_read
 from data.party import executors
 from data.party.constants import DEFAULT_PARTY_MEMBERS_PAGE_SIZE, DEFAULT_PARTY_PAGE_SIZE, PartyCategory
@@ -18,6 +17,7 @@ from data.party.validators import (
     GetPartyRoleSnapshotInput,
     GetPartySummaryInput,
 )
+from utils.pagination import compute_page_bounds
 
 
 async def handle_get_party(

@@ -15,7 +15,6 @@ from data.classicrank.constants import (
     CLASSICRANK_WORLD_PATTERN,
 )
 from data.classicrank.validators import normalize_classicrank_guild_name_key
-from data.common.validators import ensure_utc_datetime
 from data.guild_applications.constants import (
     ACTIVE_GUILD_APPLICATION_STATUSES,
     GUILD_APPLICATION_DISCORD_NAME_MAX_LENGTH,
@@ -30,7 +29,13 @@ from data.guild_applications.models import (
     ServerApplicationConfig,
     ServerApplicationGuild,
 )
-from utils.validation import is_datetime, is_enum_member, require_non_negative_int, require_positive_int
+from utils.validation import (
+    ensure_utc_datetime,
+    is_datetime,
+    is_enum_member,
+    require_non_negative_int,
+    require_positive_int,
+)
 
 _WORLD_REGEX = re.compile(CLASSICRANK_WORLD_PATTERN)
 _USER_RESOLVED_STATUSES: tuple[GuildApplicationStatus, ...] = (

@@ -27,7 +27,7 @@ from data.classicrank.models import (
     ClassicRankGuildRosterMemberRecord,
 )
 from data.client import UnsupportedPostgreSQLVersionError
-from data.common.models import Base, UTCDateTime, ensure_utc_datetime
+from data.common.models import Base, UTCDateTime
 from data.fame.constants import MENTION_COMMAND_FAME_SOURCES, FameSource
 from data.fame.models import FameMessage, FameMessageTarget
 from data.guild_roster_watch.models import (
@@ -201,7 +201,6 @@ def test_all_datetime_columns_use_utc_normalization():
     pst_dt = datetime(2026, 12, 7, 4, 30, 0, tzinfo=timezone(timedelta(hours=-8)))
     expected_utc = datetime(2026, 12, 7, 12, 30, 0, tzinfo=UTC)
 
-    assert ensure_utc_datetime(naive_dt) == expected_utc
     assert bind_proc(naive_dt) == expected_utc
     assert bind_proc(pst_dt) == expected_utc
     assert bind_proc(expected_utc) == expected_utc

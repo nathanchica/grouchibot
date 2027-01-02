@@ -52,14 +52,9 @@ from services.party.types import (
     UpdatePartySelfResult,
 )
 from utils.constants import GUILD_ONLY_ERROR
+from utils.discord_text import escape_discord_text, format_code_preview, format_discord_timestamp
 from utils.duration import DurationErrorCode, DurationErrorContext
-from utils.text import (
-    escape_discord_text,
-    format_code_preview,
-    format_discord_timestamp,
-    format_english_list,
-    normalize_single_line,
-)
+from utils.text import format_english_list, normalize_single_line
 from utils.validation import require_positive_int
 from views.formatting import (
     MAX_USER_DISPLAY_NAME_LENGTH,

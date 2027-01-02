@@ -2,7 +2,6 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.common.pagination import compute_page_bounds
 from data.common.retry import run_read
 from data.fame import executors
 from data.fame.constants import DEFAULT_FAME_BOARD_LOOKBACK, DEFAULT_FAME_BOARD_PAGE_SIZE
@@ -14,6 +13,7 @@ from data.fame.validators import (
     GetUserFameTotalsInput,
     HasFameTransactionInput,
 )
+from utils.pagination import compute_page_bounds
 
 
 async def handle_get_user_fame_total(

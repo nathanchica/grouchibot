@@ -8,7 +8,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.errors import is_exclusion_violation, is_foreign_key_violation, is_unique_violation
-from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.constants import RotationFillStatus, RotationStatus
 from data.rotation_v2.errors import (
     RotationFillConflictKind,
@@ -26,6 +25,7 @@ from data.rotation_v2.validators import (
     UpdateFillRequestProgressInput,
 )
 from utils.types import UnsetType
+from utils.validation import ensure_utc_datetime
 
 
 class SqlAlchemyRotationFillRequestRepository:

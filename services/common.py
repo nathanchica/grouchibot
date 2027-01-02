@@ -9,7 +9,7 @@ from typing import Any, Final
 import discord
 from pydantic import TypeAdapter, ValidationError
 
-from data.common.validators import DataInputModel, ensure_utc_datetime
+from data.common.validators import DataInputModel
 from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.server_config.models import ServerConfig
 from data.server_config.queries import get_server_config
@@ -20,7 +20,7 @@ from services.context import GuildContext
 from services.errors import RestrictionVerificationError, ServerConfigLookupError, TimeoutLookupError
 from utils.perms import has_member_role_data, is_role_blocked, is_server_admin
 from utils.user import is_guild_chunked
-from utils.validation import is_strict_int
+from utils.validation import ensure_utc_datetime, is_strict_int
 
 logger = logging.getLogger(__name__)
 

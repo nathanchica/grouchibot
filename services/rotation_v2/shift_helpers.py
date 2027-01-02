@@ -8,7 +8,6 @@ from typing import Final, assert_never
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.constants import (
     BLOCK_DURATION_SECONDS,
     RotationBlockState,
@@ -39,7 +38,7 @@ from services.rotation_v2.grid import compute_auto_schedule_start_utc, order_slo
 from services.rotation_v2.playtime import close_playtime_session_in_uow, trace_session_continuity
 from services.rotation_v2.scheduling import PreloadedRotationCandidates
 from utils.duration import DurationErrorCode, InvalidDurationError, parse_duration
-from utils.validation import is_strict_int
+from utils.validation import ensure_utc_datetime, is_strict_int
 
 _CHECKIN_LEAD_DELTA: Final[timedelta] = timedelta(minutes=CHECKIN_LEAD_MINUTES)
 _MIN_COVER_DURATION_SECONDS: Final[int] = 60

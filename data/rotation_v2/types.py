@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.constants import (
     RotationAccess,
     RotationBlockSource,
@@ -18,6 +17,7 @@ from data.rotation_v2.constants import (
     RotationWakeKind,
 )
 from data.rotation_v2.grid import BLOCK_STEP
+from utils.validation import ensure_utc_datetime
 
 
 @dataclass(frozen=True, slots=True)

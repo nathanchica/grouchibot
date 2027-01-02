@@ -3,7 +3,6 @@
 from datetime import datetime
 from typing import assert_never
 
-from data.common.validators import ensure_utc_datetime
 from services.rotation_v2.constants import (
     MAX_ROTATION_TEAMS,
     MAX_SHIFT_BLOCKS,
@@ -16,6 +15,7 @@ from services.rotation_v2.constants import (
     ROTATION_RESERVED_ALIASES,
 )
 from services.rotation_v2.errors import RotationLastSlotTargetKind, RotationV2ServiceError
+from utils.validation import ensure_utc_datetime
 
 
 def ensure_alias_not_reserved(*, alias: str) -> str:

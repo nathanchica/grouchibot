@@ -1,7 +1,7 @@
 from datetime import datetime
 
-from data.common.validators import ensure_utc_datetime
 from services.classicrank.constants import CLASSICRANK_SITE_URL
+from utils.validation import ensure_utc_datetime
 
 
 def format_classicrank_source_footer(*, timestamp: datetime, include_time: bool = True) -> str:

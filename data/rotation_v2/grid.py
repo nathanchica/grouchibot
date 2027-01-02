@@ -3,8 +3,8 @@
 from datetime import datetime, timedelta
 from typing import Final
 
-from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.constants import BLOCK_DURATION_MINUTES
+from utils.validation import ensure_utc_datetime
 
 BLOCK_STEP: Final[timedelta] = timedelta(minutes=BLOCK_DURATION_MINUTES)
 

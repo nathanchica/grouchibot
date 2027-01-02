@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from data.common.errors import is_foreign_key_violation, is_unique_violation
-from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.constants import RotationStatus
 from data.rotation_v2.errors import (
     RotationBlockConflictError,
@@ -54,6 +53,7 @@ from data.rotation_v2.validators import (
     UpdateBlocksStateInput,
     UpsertBlocksInput,
 )
+from utils.validation import ensure_utc_datetime
 
 
 class SqlAlchemyRotationScheduleRepository:

@@ -5,8 +5,8 @@ from enum import StrEnum
 
 from data.classicrank.types import ClassicRankCharacter as ClassicRankCharacter
 from data.classicrank.validators import normalize_classicrank_character_name_key
-from data.common.validators import normalize_nfc_name_key
 from services.classicrank.errors import ClassicRankError
+from utils.text import normalize_nfc_name_key
 
 
 class ClassicRankLookupSource(StrEnum):

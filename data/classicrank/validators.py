@@ -31,11 +31,8 @@ from data.common.validators import (
     SnowflakeId,
     UtcDatetime,
     coerce_non_string_iterable,
-    normalize_http_url,
-    normalize_nfc_name,
-    normalize_nfc_name_key,
-    normalize_single_line,
 )
+from utils.text import normalize_http_url, normalize_nfc_name, normalize_nfc_name_key, normalize_single_line
 from utils.validation import is_strict_number, require_non_negative_float
 
 _WORLD_REGEX = re.compile(CLASSICRANK_WORLD_PATTERN)

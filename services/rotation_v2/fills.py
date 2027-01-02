@@ -6,7 +6,6 @@ from datetime import datetime, timedelta
 from typing import Final
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.rotation_v2.constants import (
     RotationBlockState,
     RotationFillReason,
@@ -66,7 +65,7 @@ from services.rotation_v2.grid import (
     resolve_fill_ping_target_block,
 )
 from services.rotation_v2.scheduling import resolve_candidates_for_snapshot
-from utils.validation import is_enum_member, require_positive_int
+from utils.validation import ensure_utc_datetime, is_enum_member, require_positive_int, require_positive_snowflake
 
 _FILL_PING_INTERVAL_DELTA: Final[timedelta] = timedelta(minutes=FILL_PING_INTERVAL_MINUTES)
 _FAIRNESS_WINDOW_DELTA: Final[timedelta] = timedelta(days=PLAYTIME_FAIRNESS_WINDOW_DAYS)
@@ -100,13 +99,13 @@ class FillRankingTarget:
             require_30m_grid(value=self.target_block_utc, field_name="target_block_utc"),
         )
         if self.holder_user_id is not None:
-            validate_positive_snowflake(value=self.holder_user_id, field_name="holder_user_id")
+            require_positive_snowflake(value=self.holder_user_id, name="holder_user_id")
         frozen_excluded = frozenset(self.excluded_user_ids)
         for uid in frozen_excluded:
-            validate_positive_snowflake(value=uid, field_name="excluded_user_id")
+            require_positive_snowflake(value=uid, name="excluded_user_id")
         frozen_pinged = frozenset(self.already_pinged_user_ids)
         for uid in frozen_pinged:
-            validate_positive_snowflake(value=uid, field_name="already_pinged_user_id")
+            require_positive_snowflake(value=uid, name="already_pinged_user_id")
         require_positive_int(value=self.batch_size, name="batch_size")
         object.__setattr__(self, "excluded_user_ids", frozen_excluded)
         object.__setattr__(self, "already_pinged_user_ids", frozen_pinged)
@@ -252,7 +251,7 @@ async def rank_fill_candidates_batch_in_uow(
     use_cache: bool = True,
 ) -> dict[tuple[UUID, datetime], FillCandidateRankingResult]:
     """Ranks eligible fill candidates for multiple slot gaps using a single scheduling snapshot read."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     now = ensure_utc_datetime(now_utc)
     if not targets:
@@ -422,27 +421,27 @@ async def open_imminent_open_fills_in_uow(
     use_cache: bool = True,
 ) -> OpenImminentFillsResult:
     """Opens bounded imminent OPEN fill requests and ranks initial ping batches in one snapshot read."""
-    validate_positive_snowflake(value=server_id, field_name="server_id")
+    require_positive_snowflake(value=server_id, name="server_id")
     validate_membership_server(server_id=server_id, membership=membership)
     now = ensure_utc_datetime(now_utc)
     if not is_enum_member(reason, RotationFillReason):
         raise ValueError(f"Unsupported fill reason: {reason!r}")
     if requested_by_user_id is not None:
-        validate_positive_snowflake(value=requested_by_user_id, field_name="requested_by_user_id")
+        require_positive_snowflake(value=requested_by_user_id, name="requested_by_user_id")
     # Validate excluded snowflakes upfront so invalid inputs never fail after Phase 1 closes stale fills.
     normalized_excluded_by_slot: dict[UUID, frozenset[int]] = {}
     if excluded_user_ids_by_slot:
         for slot_id, raw_uids in excluded_user_ids_by_slot.items():
             frozen_uids = frozenset(raw_uids)
             for uid in frozen_uids:
-                validate_positive_snowflake(value=uid, field_name="excluded_user_id")
+                require_positive_snowflake(value=uid, name="excluded_user_id")
             normalized_excluded_by_slot[slot_id] = frozen_uids
     normalized_unsent_by_fill: dict[UUID, frozenset[int]] = {}
     if unsent_ping_user_ids_by_fill:
         for fill_id, raw_uids in unsent_ping_user_ids_by_fill.items():
             frozen_uids = frozenset(raw_uids)
             for uid in frozen_uids:
-                validate_positive_snowflake(value=uid, field_name="unsent_ping_user_id")
+                require_positive_snowflake(value=uid, name="unsent_ping_user_id")
             normalized_unsent_by_fill[fill_id] = frozen_uids
     if locked_rotation.server_id != server_id:
         raise ValueError(

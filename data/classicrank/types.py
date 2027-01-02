@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
-from data.common.validators import normalize_nfc_name_key
+from utils.text import normalize_nfc_name_key
 
 
 @dataclass(frozen=True, slots=True)

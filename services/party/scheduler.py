@@ -5,8 +5,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Final
 
-from data.common.validators import ensure_utc_datetime
-from utils.validation import require_positive_float
+from utils.validation import ensure_utc_datetime, require_positive_float
 
 logger = logging.getLogger(__name__)
 

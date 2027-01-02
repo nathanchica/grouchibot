@@ -17,7 +17,7 @@ from services.server_config.guild_roster_watch import (
     UnavailableWatchedGuildRegistration,
     resolve_guild_roster_watch_status,
 )
-from utils.text import escape_discord_text, format_bounded_discord_text, format_code_preview
+from utils.discord_text import escape_discord_text, format_bounded_discord_text, format_code_preview
 from views.classicrank.formatting import format_classicrank_source_footer
 from views.server_config.formatting import format_channel_permission_names
 

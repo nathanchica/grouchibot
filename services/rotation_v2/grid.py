@@ -6,7 +6,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Final, Protocol
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime
 from data.rotation_v2.constants import RotationBlockSource, RotationBlockState, RotationFillStatus
 from data.rotation_v2.grid import BLOCK_STEP, ceil_30m, floor_30m, require_30m_grid
 from data.rotation_v2.types import (
@@ -26,6 +25,7 @@ from services.rotation_v2.constants import (
 )
 from services.rotation_v2.sticky import ClaimableGapDescriptor
 from services.rotation_v2.types import RotationShiftRun
+from utils.validation import ensure_utc_datetime
 
 _IMMINENT_CUTOFF_DELTA: Final[timedelta] = timedelta(minutes=IMMINENT_CUTOFF_MINUTES)
 _MIN_FILL_PING_REMAINING_DELTA: Final[timedelta] = timedelta(minutes=MIN_FILL_PING_REMAINING_MINUTES)

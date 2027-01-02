@@ -15,8 +15,6 @@ from data.common.validators import (
     UniqueSnowflakes,
     UtcDatetime,
     build_field_error,
-    ensure_utc_datetime,
-    normalize_single_line,
     str_enum_validator,
     unset_aware_before_validator,
 )
@@ -43,8 +41,9 @@ from data.party.types import (
     TemporaryMembership,
 )
 from utils.duration import InvalidDurationError, parse_duration
+from utils.text import normalize_single_line
 from utils.types import UNSET, UnsetType
-from utils.validation import is_datetime
+from utils.validation import ensure_utc_datetime, is_datetime
 
 _PARTY_ALIAS_RE = re.compile(PARTY_ALIAS_PATTERN)
 

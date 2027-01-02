@@ -261,3 +261,21 @@ async def resolve_guild_channel(
         status=GuildChannelStatus.OK,
         channel=channel,
     )
+
+
+def extract_reaction_emoji(*, payload: discord.RawReactionActionEvent) -> str | None:
+    """Extracts a custom emoji ID string or standard Unicode emoji from a reaction payload."""
+    reaction_emoji = getattr(payload, "emoji", None)
+    if reaction_emoji is None:
+        return None
+    if isinstance(reaction_emoji, str):
+        stripped = reaction_emoji.strip()
+        return stripped or None
+    emoji_id = getattr(reaction_emoji, "id", None)
+    if emoji_id is not None:
+        return str(emoji_id)
+    emoji_name = getattr(reaction_emoji, "name", None)
+    if isinstance(emoji_name, str):
+        stripped = emoji_name.strip()
+        return stripped or None
+    return None

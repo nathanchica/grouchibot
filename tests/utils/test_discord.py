@@ -11,6 +11,7 @@ from utils.discord import (
     GuildLookupStatus,
     channel_belongs_to_guild,
     extract_channel_guild_ids,
+    extract_reaction_emoji,
     is_thread_channel,
     is_transient_discord_http_error,
     resolve_cached_guild,
@@ -209,3 +210,38 @@ def test_validate_guild_channel_selection() -> None:
         guild_id=111,
         allowed_types=allowed,
     ) == GuildChannelSelectionResult(is_valid=True, channel_id=777)
+
+
+@pytest.mark.parametrize(
+    ("emoji", "expected"),
+    [
+        (discord.PartialEmoji(name="⭐"), "⭐"),
+        (discord.PartialEmoji(name="⭐️"), "⭐️"),
+        (discord.PartialEmoji(name="plusfame", id=123456789012345678), "123456789012345678"),
+        (discord.PartialEmoji(name="party", id=987654321, animated=True), "987654321"),
+        (" ⭐ ", "⭐"),
+        ("   ", None),
+        (None, None),
+    ],
+)
+def test_extract_reaction_emoji_handles_partial_emoji_and_edge_cases(
+    emoji: discord.PartialEmoji | str | None,
+    expected: str | None,
+) -> None:
+    payload = MagicMock()
+    payload.emoji = emoji
+    assert extract_reaction_emoji(payload=payload) == expected
+
+
+def test_extract_reaction_emoji_handles_missing_attr_and_blank_or_non_string_name() -> None:
+    assert extract_reaction_emoji(payload=MagicMock(spec=[])) is None
+
+    blank_name = MagicMock()
+    blank_name.emoji = MagicMock(id=None)
+    blank_name.emoji.name = "   "
+    assert extract_reaction_emoji(payload=blank_name) is None
+
+    non_str_name = MagicMock()
+    non_str_name.emoji = MagicMock(id=None)
+    non_str_name.emoji.name = None
+    assert extract_reaction_emoji(payload=non_str_name) is None
