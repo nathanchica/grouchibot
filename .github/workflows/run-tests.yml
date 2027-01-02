@@ -59,7 +59,7 @@ jobs:
           COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
           COMMENT_AUTHOR_TYPE: ${{ github.event.comment.user.type }}
           PR_NUMBER: ${{ github.event.issue.number }}
-        run: python3 scripts/pr_command_gate.py gate --command run-tests
+        run: python3 -m scripts.pr_command_gate gate --command run-tests
 
   ci:
     needs: gate
@@ -97,4 +97,4 @@ jobs:
           CI_RESULT: ${{ needs.ci.result }}
           TARGET_SHA: ${{ needs.gate.outputs.target_sha || '' }}
           MERGE_ON_GREEN: ${{ needs.gate.outputs.merge_on_green || 'false' }}
-        run: python3 scripts/pr_command_gate.py notify-tests
+        run: python3 -m scripts.pr_command_gate notify-tests
