@@ -4,7 +4,7 @@ import discord
 import pytest
 
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH
-from services.errors import CommonErrorCode
+from domain.errors import CommonErrorCode
 from services.user_characters import parser
 from services.user_characters.errors import UserCharactersError, UserCharactersErrorCode
 

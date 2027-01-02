@@ -2,8 +2,8 @@ from datetime import UTC, datetime
 
 import pytest
 
+from data.common.errors import DatabaseUnavailableError
 from services.common import BlockedRoleRestriction, TimeoutRestriction
-from services.errors import DatabaseUnavailableError
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR
 from utils.duration import DurationErrorCode, DurationErrorContext
 from views.formatting import (

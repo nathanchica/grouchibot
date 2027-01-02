@@ -14,6 +14,7 @@ from data.metrics.constants import MetricOutcome
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party
 from data.party.types import PartyListEntry, PartyListPage, PartySummary
+from domain.errors import AdminPermissionError
 from handlers.common import get_command_metric_outcome
 from handlers.party.slash import (
     handle_slash_party_add,
@@ -37,7 +38,6 @@ from handlers.party.slash import (
 )
 from services.availability.errors import AvailabilityError, AvailabilityFindTimeReason
 from services.context import GuildContext
-from services.errors import AdminPermissionError
 from services.party.errors import PartyError
 from services.party.types import (
     AddPartyMembersOutcome,
@@ -983,7 +983,7 @@ async def test_slash_ephemeral_self_and_delete_handlers():
     err_del_ix.edit_original_response.assert_awaited_once()
     assert err_del_ix.edit_original_response.await_args.kwargs["content"] == GENERIC_ERROR
 
-    # Leaked non-PartyError ServiceError falls through `except PartyError` to generic handling.
+    # Leaked non-PartyError DomainError falls through `except PartyError` to generic handling.
     foreign_del_ix = _make_interaction(response_done=True)
     with patch(
         "handlers.party.slash.prepare_party_delete",

@@ -5,7 +5,7 @@ from typing import Literal
 
 import discord
 
-from data.common.errors import DuplicateRecordError
+from data.common.errors import DatabaseUnavailableError, DuplicateRecordError
 from data.fame.constants import FameSource
 from data.fame.mutations import (
     decrement_users_fame,
@@ -17,7 +17,7 @@ from data.metrics.constants import MetricName, MetricUserType
 from data.server_config.models import ServerConfig
 from data.server_config.queries import get_server_config
 from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, check_user_restriction
-from services.errors import DatabaseUnavailableError, RestrictionVerificationError
+from services.errors import RestrictionVerificationError
 from services.fame.common import DEFAULT_FAME_JOIN_EMOJI, get_available_guild_emoji
 from services.fame.errors import FameError
 from utils.emoji import emoji_comparison_key

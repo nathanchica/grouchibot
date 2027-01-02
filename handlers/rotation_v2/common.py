@@ -17,6 +17,7 @@ from data.rotation_v2.protocols import (
 from data.rotation_v2.types import CachedRotationChannelBinding
 from data.rotation_v2.uow import run_uow_with_retry
 from data.rotation_v2.validators import GetRotationInput
+from domain.errors import AdminPermissionError
 from handlers.common import (
     MAX_AUTOCOMPLETE_CHOICES,
     build_autocomplete_choice,
@@ -26,7 +27,6 @@ from handlers.common import (
     validate_interaction_guild,
 )
 from services.availability.errors import AvailabilityError
-from services.errors import AdminPermissionError
 from services.rotation_v2.common import RotationActor, RotationRef
 from services.rotation_v2.effects import RotationEffectDispatcher
 from services.rotation_v2.errors import RotationV2ServiceError

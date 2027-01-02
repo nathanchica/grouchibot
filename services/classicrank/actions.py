@@ -20,6 +20,7 @@ from data.classicrank.validators import (
     normalize_classicrank_character_name_key,
     normalize_classicrank_world,
 )
+from data.common.errors import is_database_error
 from data.common.validators import ensure_utc_datetime
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from services.classicrank.client import (
@@ -48,7 +49,6 @@ from services.classicrank.types import (
     ClassicRankLookupSource,
 )
 from services.common import resolve_now
-from services.errors import is_database_error
 from utils.metrics import increment_metric
 from utils.validation import is_strict_int
 

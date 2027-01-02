@@ -5,13 +5,14 @@ from typing import Final, Literal, NoReturn
 
 import discord
 
-from data.common.errors import RoleOverlapError
+from data.common.errors import DatabaseUnavailableError, RoleOverlapError, is_database_error
 from data.party.queries import get_party_role_ids
 from data.server_config.cache import peek_cached_server_config
 from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from data.server_config.models import ServerConfig
 from data.server_config.mutations import update_server_config
 from data.server_config.queries import get_server_config
+from domain.errors import AdminPermissionError
 from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     UserRestriction,
@@ -20,12 +21,7 @@ from services.common import (
     resolve_now,
 )
 from services.context import GuildContext
-from services.errors import (
-    AdminPermissionError,
-    DatabaseUnavailableError,
-    RestrictionVerificationError,
-    is_database_error,
-)
+from services.errors import RestrictionVerificationError
 from services.rotation_hooks import notify_rotation_server_config_updated
 from services.server_config.common import (
     build_updated_fame_emojis,

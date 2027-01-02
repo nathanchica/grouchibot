@@ -3,7 +3,7 @@ from enum import StrEnum
 from typing import Final, Literal, Self
 
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
-from services.errors import CommonErrorCode, ServiceError
+from domain.errors import CommonErrorCode, DomainError
 
 
 class UserCharactersErrorCode(StrEnum):
@@ -64,7 +64,7 @@ class UserCharactersErrorContext:
 UserCharactersCode = UserCharactersErrorCode | Literal[CommonErrorCode.GUILD_ONLY]
 
 
-class UserCharactersError(ServiceError[UserCharactersCode, UserCharactersErrorContext]):
+class UserCharactersError(DomainError[UserCharactersCode, UserCharactersErrorContext]):
     """Domain and validation exception for user characters commands."""
 
     @classmethod

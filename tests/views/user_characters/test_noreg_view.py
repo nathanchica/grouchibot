@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
+from domain.errors import AdminPermissionError
 from services.common import BlockedRoleRestriction, TimeoutRestriction
-from services.errors import AdminPermissionError
 from services.user_characters.types import (
     UnregisteredServerMemberEntry,
     UnregisteredServerMembersSnapshot,

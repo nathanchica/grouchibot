@@ -19,6 +19,7 @@ from core.command_resolution import (
     resolve_guild_id,
     resolve_interaction_command_name,
 )
+from data.common.errors import DatabaseUnavailableError, is_database_error
 from data.metrics.constants import (
     MetricOutcome,
     MetricUserType,
@@ -34,7 +35,7 @@ from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     check_user_restriction,
 )
-from services.errors import DatabaseUnavailableError, RestrictionVerificationError, is_database_error
+from services.errors import RestrictionVerificationError
 from services.metrics import resolve_metric_user_type
 from utils.constants import GENERIC_ERROR
 from utils.interactions import (

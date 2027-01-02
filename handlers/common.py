@@ -7,12 +7,13 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from data.common.errors import is_database_error
 from data.metrics.constants import MetricOutcome
 from data.party.constants import PartyAccess
 from data.server_config.models import ServerConfig
+from domain.errors import AdminPermissionError
 from services.common import authorize_server_admin, get_embed_color
 from services.context import GuildContext
-from services.errors import AdminPermissionError, is_database_error
 from utils.constants import ADMIN_PERMISSION_ERROR, GUILD_ONLY_ERROR, SERVER_CONFIG_LOAD_ERROR
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
 from utils.interactions import (

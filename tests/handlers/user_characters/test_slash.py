@@ -7,9 +7,11 @@ import discord
 import pytest
 from discord import app_commands
 
+from data.common.errors import DatabaseUnavailableError
 from data.metrics.constants import MetricOutcome
 from data.server_config.constants import EmbedColor
 from data.user_characters.models import UserCharacter
+from domain.errors import AdminPermissionError
 from handlers.common import get_command_metric_outcome
 from handlers.user_characters.slash import (
     handle_slash_characters_add,
@@ -30,7 +32,6 @@ from services.classicrank.types import (
     ClassicRankLookupSource,
 )
 from services.context import GuildContext
-from services.errors import AdminPermissionError, DatabaseUnavailableError
 from services.user_characters.errors import UserCharactersError
 from services.user_characters.types import (
     CharacterOwnerLookupResult,
@@ -847,7 +848,6 @@ async def test_handle_slash_characters_admin_target_add_and_remove():
 
 
 async def test_handle_slash_characters_admin_target_rejections_and_self():
-    from services.errors import AdminPermissionError
     from utils.constants import ADMIN_PERMISSION_ERROR
 
     target = _make_target()
@@ -979,7 +979,6 @@ async def test_handle_slash_characters_remove_autocomplete_uses_namespace_user()
     assert mock_search.await_args.kwargs["actor"] is interaction.user
 
     # Non-admins get no suggestions for other members and no error outcome is recorded
-    from services.errors import AdminPermissionError
 
     interaction = _make_interaction(guild_id=111, actor_id=222)
     interaction.namespace = MagicMock()

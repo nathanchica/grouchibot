@@ -28,11 +28,11 @@ from data.party.types import (
     PartySummary,
 )
 from data.server_config.constants import DEFAULT_EMBED_COLOR
+from domain.errors import CommonErrorCode
 from services.availability.types import (
     AVAILABILITY_FIND_LOOKAHEAD_DAYS,
     MINUTES_PER_DAY,
 )
-from services.errors import CommonErrorCode
 from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
 from services.party.types import (
     PARTY_AVAILABILITY_PAGE_SIZE,

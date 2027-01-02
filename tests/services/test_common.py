@@ -13,6 +13,7 @@ from pydantic_core import PydanticCustomError
 
 from data.common.validators import DataInputModel
 from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
+from domain.errors import AdminPermissionError, DomainError
 from services.common import (
     AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS,
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
@@ -32,13 +33,7 @@ from services.common import (
     map_pydantic_validation_error,
     validate_field_with_adapter,
 )
-from services.errors import (
-    AdminPermissionError,
-    RestrictionVerificationError,
-    ServerConfigLookupError,
-    ServiceError,
-    TimeoutLookupError,
-)
+from services.errors import RestrictionVerificationError, ServerConfigLookupError, TimeoutLookupError
 from tests.factories import make_server_config, make_user_timeout
 
 
@@ -540,7 +535,7 @@ def test_pydantic_ctx_extractors_and_validation_helpers():
         BAD_A = "bad_a"
         BAD_B = "bad_b"
 
-    class _FakeError(ServiceError[_ErrCode, str]):
+    class _FakeError(DomainError[_ErrCode, str]):
         pass
 
     ctx: dict[str, object] = {

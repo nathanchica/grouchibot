@@ -4,7 +4,7 @@ from typing import assert_never
 import discord
 
 from data.user_characters.models import UserCharacter
-from services.errors import AdminPermissionError
+from domain.errors import AdminPermissionError
 from services.user_characters.actions import add_user_character
 from services.user_characters.errors import UserCharactersError, UserCharactersErrorCode
 from services.user_characters.types import (

@@ -4,6 +4,7 @@ import discord
 from discord import app_commands
 
 from data.metrics.constants import MetricOutcome
+from domain.errors import AdminPermissionError
 from handlers.common import (
     extract_namespace_user_id,
     mark_command_error_outcome,
@@ -17,7 +18,6 @@ from services.classicrank.client import normalize_classicrank_lookup_name
 from services.classicrank.errors import ClassicRankError
 from services.common import get_embed_color
 from services.context import GuildContext
-from services.errors import AdminPermissionError
 from services.user_characters.actions import (
     load_server_characters,
     load_unregistered_server_members,

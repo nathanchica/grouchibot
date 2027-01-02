@@ -7,18 +7,14 @@ from sqlalchemy.exc import OperationalError
 
 from data.common.errors import RoleOverlapError
 from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
+from domain.errors import AdminPermissionError
 from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     BlockedRoleRestriction,
     TimeoutRestriction,
 )
 from services.context import GuildContext
-from services.errors import (
-    AdminPermissionError,
-    RestrictionVerificationError,
-    ServerConfigLookupError,
-    TimeoutLookupError,
-)
+from services.errors import RestrictionVerificationError, ServerConfigLookupError, TimeoutLookupError
 from services.server_config.actions import (
     clear_fame_emoji,
     process_emoji_picker_reaction,

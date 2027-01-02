@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 import discord
 import pytest
 
-from services.errors import CommonErrorCode
+from domain.errors import CommonErrorCode
 from services.party.errors import PartyError, PartyErrorContext
 from services.party.types import (
     ALLOWED_PARTY_CHANNEL_TYPES,

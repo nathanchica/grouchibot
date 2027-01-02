@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal, Self
 
-from services.errors import ServiceError
+from domain.errors import DomainError
 
 
 class ServerConfigErrorCode(StrEnum):
@@ -51,7 +51,7 @@ class ServerConfigErrorContext:
     max_guilds: int | None = None
 
 
-class ServerConfigError(ServiceError[ServerConfigErrorCode, ServerConfigErrorContext]):
+class ServerConfigError(DomainError[ServerConfigErrorCode, ServerConfigErrorContext]):
     """Domain and validation exception for expected server configuration rejections."""
 
     @classmethod

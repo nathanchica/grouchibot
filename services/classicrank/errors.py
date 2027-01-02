@@ -2,8 +2,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final, Self
 
+from domain.errors import DomainError
 from services.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
-from services.errors import ServiceError
 
 
 class ClassicRankErrorCode(StrEnum):
@@ -37,7 +37,7 @@ class ClassicRankErrorContext:
     reason: str | None = None
 
 
-class ClassicRankError(ServiceError[ClassicRankErrorCode, ClassicRankErrorContext]):
+class ClassicRankError(DomainError[ClassicRankErrorCode, ClassicRankErrorContext]):
     """Exception raised for ClassicRank lookup validation, HTTP, and payload failures."""
 
     @property

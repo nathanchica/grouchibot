@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Self
 
-from services.errors import ServiceError
+from domain.errors import DomainError
 
 
 class WaitlistErrorCode(StrEnum):
@@ -31,7 +31,7 @@ class WaitlistErrorContext:
     raw_position: str | None = None
 
 
-class WaitlistError(ServiceError[WaitlistErrorCode, WaitlistErrorContext]):
+class WaitlistError(DomainError[WaitlistErrorCode, WaitlistErrorContext]):
     """Domain validation error raised for invalid guild application waitlist operations."""
 
     @classmethod

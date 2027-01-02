@@ -19,18 +19,14 @@ from core.command_errors import (
 )
 from core.command_tree import GrouchiCommandTree
 from core.metrics_hooks import RESTRICTED_REPLY_DELETE_AFTER_SECONDS
+from data.common.errors import DatabaseUnavailableError
 from handlers.common import mark_mention_command_succeeded
 from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     BlockedRoleRestriction,
     TimeoutRestriction,
 )
-from services.errors import (
-    DatabaseUnavailableError,
-    RestrictionVerificationError,
-    ServerConfigLookupError,
-    TimeoutLookupError,
-)
+from services.errors import RestrictionVerificationError, ServerConfigLookupError, TimeoutLookupError
 from tests.factories import (
     make_mock_context,
     make_mock_guild,

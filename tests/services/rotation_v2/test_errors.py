@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from data.rotation_v2.constants import RotationCheckinStatus, RotationFillStatus
-from services.errors import ServiceError
+from domain.errors import DomainError
 from services.rotation_v2.eligibility import RotationEligibilityFailure
 from services.rotation_v2.errors import (
     RotationDurationErrorReason,
@@ -16,7 +16,7 @@ from services.rotation_v2.errors import (
 
 def test_service_error_constructors_and_codes():
     err = RotationV2ServiceError.alias_reserved(alias="cover")
-    assert isinstance(err, ServiceError)
+    assert isinstance(err, DomainError)
     assert err.code is RotationV2ErrorCode.ALIAS_RESERVED
     assert err.context.alias == "cover"
 

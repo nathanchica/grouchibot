@@ -6,11 +6,12 @@ import pytest
 
 import views.user_characters.confirm_view as confirm_module
 from data.classicrank.types import ClassicRankCharacter
+from data.common.errors import DatabaseUnavailableError
 from data.user_characters.models import UserCharacter
+from domain.errors import AdminPermissionError
 from services.classicrank.constants import CLASSICRANK_SITE_URL
 from services.classicrank.types import ClassicRankLookupResult, ClassicRankLookupSource
 from services.context import GuildContext
-from services.errors import DatabaseUnavailableError
 from services.user_characters.errors import UserCharactersError
 from services.user_characters.types import (
     AddUserCharacterResult,
@@ -580,7 +581,6 @@ async def test_confirm_view_admin_target_terminal_errors_resolve_card(
 async def test_confirm_view_admin_target_reauthorizes_at_confirm(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from services.errors import AdminPermissionError
     from utils.constants import ADMIN_PERMISSION_ERROR
 
     prepared = MissingCharacterRegistration(character_name="Asianeu")

@@ -5,21 +5,17 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
+from data.common.errors import DatabaseUnavailableError
 from data.metrics.constants import MetricName, MetricUserType
 from data.metrics.types import FlushUsageMetricsResult
+from domain.errors import AdminPermissionError
 from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     BlockedRoleRestriction,
     TimeoutRestriction,
     UserRestriction,
 )
-from services.errors import (
-    AdminPermissionError,
-    DatabaseUnavailableError,
-    RestrictionVerificationError,
-    ServerConfigLookupError,
-    TimeoutLookupError,
-)
+from services.errors import RestrictionVerificationError, ServerConfigLookupError, TimeoutLookupError
 from tests.factories import make_server_config
 from utils import interactions as utils_interactions
 from utils.constants import (

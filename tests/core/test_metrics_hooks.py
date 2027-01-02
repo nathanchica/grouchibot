@@ -16,16 +16,13 @@ from core.command_errors import (
     UserRestrictedCheckFailure,
 )
 from core.metrics_hooks import MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH, RESTRICTED_REPLY_DELETE_AFTER_SECONDS
+from data.common.errors import DatabaseUnavailableError
 from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     BlockedRoleRestriction,
     TimeoutRestriction,
 )
-from services.errors import (
-    DatabaseUnavailableError,
-    RestrictionVerificationError,
-    TimeoutLookupError,
-)
+from services.errors import RestrictionVerificationError, TimeoutLookupError
 from tests.factories import make_mock_context, make_mock_guild, make_mock_interaction
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR
 from views.formatting import format_timeout_notice

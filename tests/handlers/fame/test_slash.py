@@ -7,6 +7,7 @@ import pytest
 from data.fame.constants import FameSource
 from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
 from data.server_config.constants import EmbedColor
+from domain.errors import AdminPermissionError
 from handlers.fame.slash import (
     handle_slash_adjust_fame,
     handle_slash_check_fame,
@@ -14,7 +15,6 @@ from handlers.fame.slash import (
     handle_slash_set_fame,
 )
 from services.context import GuildContext
-from services.errors import AdminPermissionError
 from services.fame.actions import AdminSetFameResult, FameActionResult
 from services.fame.common import (
     SLASH_DROP_FAME,

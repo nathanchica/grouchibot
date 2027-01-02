@@ -30,6 +30,7 @@ from core.command_resolution import (
     resolve_mention_command_name,
 )
 from core.command_tree import GrouchiCommandTree
+from data.common.errors import DatabaseUnavailableError, is_database_error
 from data.metrics.constants import (
     LATENCY_MENTION_PREFIX,
     LATENCY_SLASH_PREFIX,
@@ -44,7 +45,7 @@ from services.common import (
     UserRestriction,
     check_user_restriction,
 )
-from services.errors import DatabaseUnavailableError, RestrictionVerificationError, is_database_error
+from services.errors import RestrictionVerificationError
 from services.metrics import resolve_metric_user_type
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_non_pinging_reply

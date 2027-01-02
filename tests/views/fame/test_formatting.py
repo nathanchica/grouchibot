@@ -6,7 +6,7 @@ import pytest
 
 from data.fame.constants import FameSource
 from data.fame.types import UserFameTotalEntry
-from services.errors import CommonErrorCode
+from domain.errors import CommonErrorCode
 from services.fame.errors import FameCode, FameError, FameErrorCode, FameErrorContext
 from utils.constants import GUILD_ONLY_ERROR
 from views.fame.formatting import (

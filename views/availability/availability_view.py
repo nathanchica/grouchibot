@@ -2,6 +2,7 @@ import logging
 
 import discord
 
+from domain.errors import AdminPermissionError
 from services.availability.actions import (
     load_availability_view,
     load_user_availability,
@@ -16,7 +17,6 @@ from services.availability.types import (
     EffectiveAvailabilityView,
     SaveAvailabilityResult,
 )
-from services.errors import AdminPermissionError
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import (
     DeferredNoticeMode,

@@ -4,13 +4,13 @@ from typing import Any
 import discord
 
 from data.metrics.constants import MetricOutcome
+from domain.errors import AdminPermissionError
 from handlers.common import (
     mark_command_error_outcome,
     set_command_metric_outcome,
     validate_interaction_guild,
 )
 from services.context import GuildContext
-from services.errors import AdminPermissionError
 from services.fame.actions import adjust_user_fame, set_user_fame_as_admin
 from services.fame.common import (
     FameActionSpec,

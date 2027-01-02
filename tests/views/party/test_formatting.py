@@ -11,7 +11,7 @@ from data.classicrank.types import ClassicRankCharacter
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party, PartyMember
 from data.party.types import PartyListEntry, PartyListPage, PartyMembersPage, PartySummary
-from services.errors import CommonErrorCode
+from domain.errors import CommonErrorCode
 from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
 from services.party.types import (
     AddPartyMembersOutcome,

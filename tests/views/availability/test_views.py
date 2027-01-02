@@ -10,6 +10,8 @@ from data.availability.types import (
     OverrideAvailabilityWindow,
     UserAvailabilitySnapshot,
 )
+from data.common.errors import DatabaseUnavailableError
+from domain.errors import AdminPermissionError
 from services.availability.errors import AvailabilityError
 from services.availability.types import (
     AvailabilityClearScope,
@@ -23,7 +25,6 @@ from services.availability.types import (
     UpdateAvailabilityPauseResult,
     UserAvailabilityState,
 )
-from services.errors import AdminPermissionError, DatabaseUnavailableError
 from tests.views.helpers import (
     assert_non_pinging_view_edit,
     defer_auth_ok,
